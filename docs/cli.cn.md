@@ -44,7 +44,7 @@
 
 `fgcapture [模式] [选项] [-- COMMAND ARGS...]`。默认内核模式把参数交给 `fgcapture.sh`。**内核和混合采集需要 root 和可用的 tracefs**；用户态采集需要匹配的插桩和 uftrace，不访问 tracefs。建议用短、可重复的工作负载，从少量事件开始。完整例子见[采集指南](capture.cn.md)。
 
-内核和混合模式在 `tracing_on` 不为 `0` 时拒绝采集，不接管已有会话。
+内核文本和混合采集在 `tracing_on` 不为 `0` 时拒绝采集，不接管已有会话。`--raw` 使用独立实例。
 
 | 参数 | 模式与作用 |
 | --- | --- |
@@ -73,6 +73,22 @@
 
 `fgcapture.sh` 保留上述内核接口，也接受 `-e` / `--event`（包括 `--event=SELECTOR`），并把 `--user` / `--mixed` 委派给 `fgcapture`。内核脚本可用 `FG_TRACEFS` 指定 tracefs 路径；混合模式使用自己探测到的 tracefs。
 
+### 二进制内核采集
+
+| 参数 | `fgcapture --raw` 下的作用 |
+| --- | --- |
+| `--raw` | 输出 `trace.dat` 而非文本。默认全系统采集调度及可用的唤醒、阻塞原因、exec 和 exit 事件；需要 root、tracefs 实例和 `trace-cmd`。 |
+| `-o FILE` / `--output FILE` | 输出到新文件，默认 `trace.dat`；不覆盖已有文件。 |
+| `-d SECONDS` | 不执行命令时的采集时长，默认 1 秒，支持小数。 |
+| `-- COMMAND ARGS...` | 与 `-d` 二选一。以采集进程的权限运行命令，命令只决定采集时长，不限制 PID。命令失败但导出成功时保留记录，并返回命令的退出状态。 |
+| `-b KB` | 每 CPU 环形缓冲区大小（KiB），默认沿用内核实例的大小。缓冲区满时可能覆盖旧事件。 |
+| `-e SELECTOR` / `--event SELECTOR` | 增加一个事件、整个子系统或带引号的通配表达式；可重复。 |
+| `--function-graph` | 同时采集函数调用；必须指定 `-g`，且内核支持实例内的函数图控制。不回退到主缓冲区。 |
+| `-g FUNC[,FUNC]` / `--graph LIST` | 指定函数图的根，支持名称和通配表达式。 |
+| `--kernel-depth N` | 函数图最大深度，默认 8；仅用于 `--function-graph`。 |
+| `--trace-cmd-bin PATH` | 指定采集工具，否则使用 `PATH` 上的 `trace-cmd`。 |
+| `-h` / `--help` | 查看 raw 采集帮助。 |
+
 ## funcgraph
 
 底层转换器；没有 `fgreport` 的隐式 Timeline、折叠和筛选选项。`fgreport` 后的 `--` 适合传递下列选项，不必换入口。
@@ -83,7 +99,7 @@
 | `--input-format auto/text/raw/uftrace` | 默认 `auto` 自动识别；也可明确指定解码类型。`uftrace` 文件指 FuncGraph JSONL，不是采集目录。 |
 | `--uftrace DIR` | 用补丁版 uftrace 解出目录记录，不能与位置输入混用。 |
 | `--uftrace-bin PATH` | 覆盖 uftrace 可执行文件。默认先找安装包内置版本，再找 PATH。 |
-| `--raw-instance NAME` | 选择 trace-cmd 命名缓冲区，而非顶层缓冲区；也用于读 Compare 的基线。 |
+| `--raw-instance NAME` | 覆盖 [trace-cmd 缓冲区自动选择](raw-input.cn.md#使用方法)；也用于读 Compare 的基线。 |
 | `--config FILE` | 指定 INI；否则依次查当前目录的 `funcgraph.ini` 和 `~/.config/funcgraph/config.ini`。 |
 | `--preset NAME` | 加载 INI 的 `[preset NAME]`；显式命令参数优先于预设值。 |
 | `--no-config` | 不加载任何配置文件。 |

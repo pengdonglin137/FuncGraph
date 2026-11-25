@@ -6,14 +6,23 @@ English：[raw-input.md](raw-input.md)。
 
 ## 使用方法
 
-采集端可通过 trace-cmd 保存 function_graph 数据。例如，在没有其它 tracing 会话的实验环境中以 root 运行：
+采集端先安装 `trace-cmd`（已验证 3.4），再采集一段全系统调度记录。可在采集期间操作待测应用：
+
+```bash
+sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat
+fgreport --open sched.dat
+```
+
+`fgcapture --raw` 使用独立 tracefs 实例，停止跟踪后通过 `trace-cmd extract` 导出标准容器，不配置主缓冲区。历史长度受每 CPU 环形缓冲区限制；遇到事件丢失时，缩短采集时间、减少事件或增大 `-b KB`。参见[完整参数](cli.cn.md#二进制内核采集)和可选的 [KernelShark 菜单](../integrations/kernelshark/README.md)。
+
+只有内核在独立实例中提供函数根过滤和深度控制时，才能加 `--function-graph -g vfs_read`。不支持时会报错，不会自动改用主缓冲区。若内核只能在主缓冲区配置函数根，可在没有其他跟踪会话的专用测试机上以 root 直接运行：
 
 ```bash
 trace-cmd record -p function_graph -C mono -g vfs_read \
   -e sched:sched_switch -e sched:sched_waking -o trace.dat -- cat /etc/hostname
 ```
 
-采集命令会修改 tracefs；已有 tracing 会话时不要直接覆盖，应使用隔离 instance 的采集流程。FuncGraph 本身只读取文件，不需要 root，也不修改 tracefs。
+这条直接调用 `trace-cmd record` 的命令会修改主缓冲区配置，不要在已有跟踪会话上运行。分析现有文件不需要 root，也不修改 tracefs。
 
 分析端安装下述可选依赖后：
 
@@ -36,7 +45,7 @@ fgview trace-report
 
 默认 `--input-format auto` 自动识别；`raw` 强制要求 trace-cmd 容器，`text` 遇到二进制容器则明确报错。`--compare` 的文件独立自动识别，可以混合对比 raw 和文本。
 
-默认读取顶层 buffer。`--raw-instance NAME` 选择一个命名 buffer，也用于 raw 格式的比较基线，不会静默合并多个 instance。当前 buffer 没有调用、调度或 KVM 事件时，错误会列出可选实例。
+通常读取主缓冲区；如果主缓冲区为空，且唯一的命名实例符合 `fgcapture --raw` 的命名规则，则自动读取它。`--raw-instance NAME` 可以显式选择实例，也用于 raw 格式的比较基线。不会自动合并实例；如果选中的缓冲区没有调用、调度或 KVM 事件，错误会列出可选实例。
 
 支持 `.gz/.xz/.lzma/.bz2` 和二进制标准输入。压缩容器与 stdin 会先写入私有临时文件，以满足 libtracecmd 的随机访问要求；多输入按纳秒时间戳合并。`fgreport trace.dat -- --raw-instance NAME` 可透传参数；它不会把二进制中的换行字节当作文本行数。大型 raw 报告请显式预过滤或使用 `--no-text-view`。
 
@@ -108,7 +117,9 @@ export PKG_CONFIG_PATH="$HOME/.local/funcgraph-raw/lib/pkgconfig${PKG_CONFIG_PAT
 export LD_LIBRARY_PATH="$HOME/.local/funcgraph-raw/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
 
-构建脚本只向指定绝对路径安装头文件/库，不使用 sudo，并禁用上游安装中的系统 ldconfig 修改。libtraceevent 1.9 要求包含 `struct btf_enum64` 的较新、**已导出** Linux UAPI 头文件；旧系统可更新 linux-libc-dev，或构建时设置 `EXTRA_CFLAGS=-I/已导出头文件/include`。不能直接把未经清理的内核 `include/uapi` 当作完整用户态头文件。库构建时的 zstd/zlib 支持决定可读的内部压缩容器类型。
+构建脚本默认向指定绝对路径安装头文件和库，不使用 sudo，并禁用上游安装中的系统 ldconfig 修改。libtraceevent 1.9 要求包含 `struct btf_enum64` 的较新、**已导出** Linux UAPI 头文件；旧系统可更新 linux-libc-dev，或构建时设置 `EXTRA_CFLAGS=-I/已导出头文件/include`。不能直接把未经清理的内核 `include/uapi` 当作完整用户态头文件。库构建时的 zstd/zlib 支持决定可读的内部压缩容器类型。
+
+只有采集端需要 `trace-cmd` 可执行文件。可以安装系统包，也可以在构建命令的安装路径后追加 `--with-trace-cmd`，把锁定版本安装到 `PREFIX/bin/trace-cmd`。用 `fgcapture --raw --trace-cmd-bin PATH` 显式选择此版本，并确保以 root 运行时，动态加载器仍可找到匹配的库。
 
 桥接器通过 libtraceevent 按字段读取，不用 ctypes 猜测结构体 ABI。时钟检查使用 libtracecmd 导出的 `tracecmd_get_trace_clock`：固定版本的已安装公共头文件未声明该接口，因此桥接器保留其函数声明。升级子模块时必须重新核对该接口并运行原生测试。
 

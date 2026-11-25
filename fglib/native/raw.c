@@ -358,6 +358,16 @@ malformed:
     return -1;
 }
 
+static int found_record(struct tracecmd_input *input, struct tep_record *record,
+                        int cpu, void *data)
+{
+    (void)input;
+    (void)record;
+    (void)cpu;
+    (void)data;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 3)
@@ -370,16 +380,40 @@ int main(int argc, char **argv)
     int status = 1;
     struct decoder state = {.lazy_resched = -1};
     struct tracecmd_input *selected = root;
-    if (argc == 3) {
+    const char *instance = argc == 3 ? argv[2] : NULL;
+    int instances = tracecmd_buffer_instances(root);
+    if (!instance && instances == 1) {
+        const char *name = tracecmd_buffer_instance_name(root, 0);
+        const char prefix[] = "funcgraph-";
+        if (name && !strncmp(name, prefix, sizeof(prefix) - 1)) {
+            const char *suffix = name + sizeof(prefix) - 1;
+            if (strlen(suffix) == 16 && strspn(suffix, "0123456789abcdef") == 16) {
+                int result = tracecmd_iterate_events(root, NULL, 0, found_record, NULL);
+                if (result < 0)
+                    goto done;
+                if (!result) {
+                    instance = name;
+                } else {
+                    tracecmd_close(root);
+                    root = selected = tracecmd_open(argv[1], TRACECMD_FL_LOAD_NO_PLUGINS);
+                    if (!root) {
+                        fprintf(stderr, "cannot reopen trace-cmd container\n");
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    if (instance) {
         selected = NULL;
-        for (int index = 0; index < tracecmd_buffer_instances(root); index++) {
-            if (!strcmp(argv[2], tracecmd_buffer_instance_name(root, index))) {
+        for (int index = 0; index < instances; index++) {
+            if (!strcmp(instance, tracecmd_buffer_instance_name(root, index))) {
                 selected = tracecmd_buffer_instance_handle(root, index);
                 break;
             }
         }
         if (!selected) {
-            fprintf(stderr, "raw instance not found: %s\n", argv[2]);
+            fprintf(stderr, "raw instance not found: %s\n", instance);
             goto done;
         }
     }

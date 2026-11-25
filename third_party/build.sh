@@ -3,6 +3,10 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 prefix=${1:-"$HOME/.local/funcgraph-raw"}
+case ${2:-} in
+    ''|--with-trace-cmd) ;;
+    *) printf 'Usage: %s [ABSOLUTE_PREFIX [--with-trace-cmd]]\n' "$0" >&2; exit 1 ;;
+esac
 case "$prefix" in
     /*) ;;
     *) printf 'Installation prefix must be absolute\n' >&2; exit 1 ;;
@@ -31,6 +35,11 @@ for library in libtraceevent libtracefs trace-cmd; do
     make -C "$root/$library" -W "$pkgconfig_template" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
         pkgconfig_dir="$prefix/lib/pkgconfig" NO_PYTHON=1 DESTDIR=/ install_libs
 done
+if [[ ${2:-} == --with-trace-cmd ]]; then
+    make -C "$root/trace-cmd" -j"${JOBS:-2}" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
+        pkgconfig_dir="$prefix/lib/pkgconfig" NO_PYTHON=1 DESTDIR=/ install_cmd
+    printf 'Recorder: %s/bin/trace-cmd\n' "$prefix"
+fi
 printf '\nUse these variables when running FuncGraph:\n'
 printf 'export PKG_CONFIG_PATH=%q\n' "$PKG_CONFIG_PATH"
 printf 'export LD_LIBRARY_PATH=%q\n' "$LD_LIBRARY_PATH"

@@ -132,12 +132,13 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 | What do you need to record? | Mode | Output and requirements |
 | --- | --- | --- |
 | Kernel only, without rebuilding the app | `fgcapture` (default) | Text file; Linux tracefs and root. |
+| System-wide scheduling, or one file for both FuncGraph and KernelShark | `fgcapture --raw` | `trace.dat`; Linux tracefs, root and `trace-cmd` on the capture host. |
 | User-space calls only | `fgcapture --user` | uftrace directory; application instrumentation and patched uftrace, no root. |
 | User and kernel calls from the same run | `fgcapture --mixed` | uftrace directory; user-mode requirements plus root and idle dedicated tracefs. |
 
 For scheduling and wakeup analysis, add `--sched` before `--` in the kernel-only capture command. For user or mixed capture, use a new recording directory for each run and open it with `fgreport --open --uftrace DIR`.
 On Android kernels exposing `sched:sched_blocked_reason`, scheduling capture also records it automatically. Click an off-CPU segment in Timeline to see the recorded blocking function and I/O-wait flag in **Wait chain**.
-If the device has no `function_graph` tracer, [record scheduling events alone](docs/raw-input.md#android-scheduling-without-function_graph) to inspect waits without kernel call stacks.
+For a short system-wide scheduling capture, run `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`, then `fgreport --open sched.dat`. This does not need `function_graph`. See [binary capture and setup](docs/raw-input.md) and the optional [KernelShark menu](integrations/kernelshark/README.md).
 See the [user and mixed capture walkthrough](docs/capture.md#quick-start) for commands from build and instrumentation through report generation, or [recording extra events](docs/capture.md#record-functions-and-extra-events-together) for event selection.
 
 ## Source and type information

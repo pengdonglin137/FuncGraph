@@ -6,14 +6,23 @@ FuncGraph accepts **trace-cmd `trace.dat` containers**, detected by their magic 
 
 ## Quick start
 
-On the capture machine, use trace-cmd with the function_graph tracer. For example, as root on an otherwise unused tracing setup:
+On the capture machine, install `trace-cmd` (tested with 3.4) and record a short system-wide scheduling trace. Exercise the workload during the capture:
+
+```bash
+sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat
+fgreport --open sched.dat
+```
+
+`fgcapture --raw` creates its own tracefs instance, stops it, then uses `trace-cmd extract` to write a standard container. It does not configure the top-level buffer. Capture history is limited by the per-CPU ring buffers: use a shorter capture, choose fewer events, or increase `-b KB` if events are lost. See [all raw options](cli.md#binary-kernel-capture) and the [optional KernelShark menu](../integrations/kernelshark/README.md).
+
+Add `--function-graph -g vfs_read` only on kernels with per-instance graph roots and depth controls. Otherwise `fgcapture` refuses to capture the graph and does not fall back to the top-level buffer. To capture a raw function graph on a dedicated, otherwise idle test host whose kernel only exposes graph filters at the top level, you can use `trace-cmd` directly as root:
 
 ```bash
 trace-cmd record -p function_graph -C mono -g vfs_read \
   -e sched:sched_switch -e sched:sched_waking -o trace.dat -- cat /etc/hostname
 ```
 
-Recording changes tracefs state. Do not run this example over another tracing session. Use your normal isolated-instance capture procedure when tracing is already in use; FuncGraph itself only reads the resulting file, requires no root and does not touch tracefs.
+That direct `trace-cmd record` example does change the top-level tracefs state. Do not run it over another tracing session. Analyzing an existing file does not require root and does not touch tracefs.
 
 On the analysis machine, install the optional native dependencies described below, then:
 
@@ -34,7 +43,7 @@ fgview trace-report
 
 Serve the directory with `fgview` instead of opening its `index.html` through `file://`. For explicit size-based selection, use `--report-mode auto --sidecar-threshold BYTES`; the threshold is the complete generated HTML size, not the raw file size or a count of binary newline bytes. Sidecar defers browser delivery of Text and source bodies, but does not make raw decoding streaming or bounded-memory. See the [viewer guide](viewer.md).
 
-`--input-format auto` is the default; `raw` requires a valid trace-cmd container, and `text` rejects one rather than decoding binary bytes as replacement characters. The comparison file is auto-detected independently, so raw and text can be compared. `--raw-instance NAME` selects one named buffer instead of the default top-level buffer; it also applies to raw comparison inputs. Buffers are never silently combined. If the selected buffer has no graph, scheduling or KVM events, the error lists available named instances.
+`--input-format auto` is the default; `raw` requires a valid trace-cmd container, and `text` rejects one rather than decoding binary bytes as replacement characters. The comparison file is auto-detected independently, so raw and text can be compared. `--raw-instance NAME` selects one named buffer; it also applies to raw comparison inputs. Normally the reader selects the top-level buffer. If it is empty and the only named buffer matches the `fgcapture --raw` instance naming scheme, FuncGraph selects that instance. Buffers are never combined implicitly, and an unsupported buffer lists available instance names.
 
 Normal compressed inputs (`.gz`, `.xz`, `.lzma`, `.bz2`) and binary stdin work. Compressed containers/stdin are spooled into a private temporary file because libtracecmd needs seekable input. Multiple inputs use the existing chronological merge with nanosecond timestamp keys. `fgreport trace.dat -- --raw-instance NAME` passes decoder options through; its line-count shortcut deliberately does not count binary newline bytes. For large raw reports use pre-filtering or `--no-text-view` explicitly.
 
@@ -114,6 +123,8 @@ export LD_LIBRARY_PATH="$HOME/.local/funcgraph-raw/lib${LD_LIBRARY_PATH:+:$LD_LI
 ```
 
 The build script installs libraries/headers under that absolute prefix, does not use sudo, and suppresses upstream system `ldconfig` edits. libtraceevent 1.9 needs recent **exported** Linux UAPI headers containing `struct btf_enum64`. On older systems, install newer development headers or provide `EXTRA_CFLAGS=-I/path/to/exported/headers/include` when building. An unsanitized kernel `include/uapi` directory is not a complete userspace header set. zstd/zlib support in the built libraries controls which internally compressed containers are accepted.
+
+Only the capture host needs the `trace-cmd` executable. Use your system's package or add `--with-trace-cmd` after the prefix in the build command to also install the pinned executable under `PREFIX/bin/trace-cmd`. Use `fgcapture --raw --trace-cmd-bin PATH` to select it explicitly, and ensure the loader can find its matching libraries when running as root.
 
 The bridge reads event fields through libtraceevent, not guessed ctypes layouts. Clock validation uses libtracecmd's exported `tracecmd_get_trace_clock` accessor, which is not declared in the installed public header in the pinned version; its declaration is kept in the bridge. Updating the pinned reader requires rechecking this interface and all native tests.
 

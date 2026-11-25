@@ -6,7 +6,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               symbols=True, bad_depth=False, args=True, module=False,
               sched=False, retval=True, dynamic_args=False, relative_args=False, fixed_args=False,
               address_base=0, kvm=False, kvm_only=False, entry_preempt=1, exit_preempt=1,
-              wakeup_preempt=1, release=None, flag_cases=None, blocked_reason=False):
+              wakeup_preempt=1, release=None, flag_cases=None, blocked_reason=False,
+              instance=None, empty_top=False):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -85,11 +86,15 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     clock_text = ('[' + clock + ']').encode()
     uname = ('Linux test-host ' + release + ' x86_64\0').encode() if release else None
     uname_option = packed('HI', 5, len(uname)) + uname if uname else b''
+    buffer_option = b''
+    if instance:
+        name = instance.encode() + b'\0'
+        buffer_option = packed('HI', 3, len(name) + 8) + packed('Q', 0) + name
     metadata = (b'\x17\x08Dtracing6\0' + bytes([int(endian == '>'), width]) + packed('I', 4096) +
                 b'header_page\0' + sized(header) + b'header_event\0' + sized(b'') +
                 packed('I', 2) + sized(entry) + sized(exiting) + systems +
                 sized(kallsyms, 'I') + sized(b'', 'I') + sized(b'42 worker\n') + packed('I', 1) +
-                b'options\0\0\0' + packed('HI', 4, len(clock_text)) + clock_text + uname_option + packed('H', 0) +
+                b'options\0\0\0' + packed('HI', 4, len(clock_text)) + clock_text + uname_option + buffer_option + packed('H', 0) +
                 b'flyrecord\0')
     base = 1000000000
     def entry_data(address, depth):
@@ -153,5 +158,14 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
             trailer = packed(word, lost)
     page = packed('Q' + word, base, flags) + payload + trailer
     offset = (len(metadata) + 16 + 8 + len(clock_text) + 4095) // 4096 * 4096
-    metadata += packed('QQ', offset, 4096) + sized(clock_text)
-    return metadata.ljust(offset, b'\0') + page.ljust(4096, b'\0')
+    metadata += packed('QQ', 0 if empty_top else offset, 0 if empty_top else 4096) + sized(clock_text)
+    result = metadata.ljust(offset, b'\0') + (b'' if empty_top else page.ljust(4096, b'\0'))
+    if instance:
+        suboffset = len(result)
+        marker = metadata.index(buffer_option) + 6
+        result = result[:marker] + packed('Q', suboffset) + result[marker + 8:]
+        result += b'flyrecord\0' + packed('QQ', suboffset + 4096, 4096)
+        result += sized(clock_text)
+        instance_page = packed('Q', base + 4096) + page[8:]
+        result = result.ljust(suboffset + 4096, b'\0') + instance_page.ljust(4096, b'\0')
+    return result

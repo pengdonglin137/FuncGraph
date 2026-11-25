@@ -1,21 +1,25 @@
-"""Convenient user/mixed recording with an idle-tracefs restoration boundary."""
+"""Kernel, user and mixed capture entry point."""
 import argparse
 import contextlib
 import fcntl
 import fnmatch
 import json
+import math
 import os
 from pathlib import Path
 import platform
 import re
+import secrets
 import shutil
 import shlex
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 
 from . import uftrace_runtime
+from .raw import MAGIC as RAW_MAGIC
 
 
 SCHED_EVENTS = ('sched_switch', 'sched_waking', 'sched_wakeup')
@@ -232,6 +236,7 @@ def positive(value):
 def parser():
     result = argparse.ArgumentParser(description='Capture kernel, user, or mixed function graphs.',
         epilog='Default kernel mode forwards legacy options to fgcapture.sh. '
+               'Binary kernel capture: fgcapture --raw --help. '
                'User/mixed examples: fgcapture --user -o user.data -- ./app; '
                'sudo fgcapture --mixed -o mixed.data -- ./app. '
                'Applications need instrumentation (-pg -g on x86_64). '
@@ -320,13 +325,139 @@ def tracefs_root():
     for root in (Path('/sys/kernel/tracing'), Path('/sys/kernel/debug/tracing')):
         if (root / 'current_tracer').exists():
             return root
-    raise OSError('tracefs is unavailable; mount tracefs before mixed capture')
+    raise OSError('tracefs is unavailable; mount tracefs before capture')
+
+
+def raw_parser():
+    result = argparse.ArgumentParser(prog='fgcapture --raw', description='Record a trace-cmd container.')
+    result.add_argument('-o', '--output', default='trace.dat', help='new output file (default trace.dat)')
+    result.add_argument('-d', metavar='SECONDS', help='record this long without a command (default 1)')
+    result.add_argument('-b', type=positive, metavar='KB', help='per-CPU buffer size; default is the kernel instance size')
+    result.add_argument('-e', '--event', action='append', default=[], metavar='SYSTEM:EVENT',
+                        help='extra kernel tracepoints; repeat, use SYSTEM or quote SYSTEM:*')
+    result.add_argument('--function-graph', action='store_true', help='add function_graph (requires -g)')
+    result.add_argument('-g', '--graph', metavar='FUNC[,FUNC]', help='graph roots in function-graph mode')
+    result.add_argument('--kernel-depth', type=positive, metavar='N', help='maximum graph depth (default 8)')
+    result.add_argument('--trace-cmd-bin', metavar='PATH', help='recorder override; default trace-cmd on PATH')
+    result.add_argument('command', nargs=argparse.REMAINDER,
+                        help='-- command [arguments...]; the command sets duration, not the PID filter')
+    return result
+
+
+def configure_raw(args, instance):
+    (instance / 'tracing_on').write_text('0\n')
+    tracers = (instance / 'available_tracers').read_text().split()
+    tracer = 'function_graph' if args.function_graph else 'nop'
+    if tracer not in tracers:
+        raise OSError('tracefs tracer unavailable: ' + tracer)
+    clocks = (instance / 'trace_clock').read_text().replace('[', '').replace(']', '').split()
+    if 'mono' not in clocks:
+        raise OSError('tracefs clock unavailable: mono')
+    events = [f'sched:{event}' for event in SCHED_EVENTS + OPTIONAL_SCHED_EVENTS + LIFECYCLE_EVENTS
+              if (instance / 'events/sched' / event / 'enable').exists()]
+    if 'sched:sched_switch' not in events:
+        raise OSError('raw capture requires sched:sched_switch')
+    events = dict.fromkeys(events + resolve_events(instance, args.event))
+    (instance / 'trace_clock').write_text('mono\n')
+    if args.b is not None:
+        (instance / 'buffer_size_kb').write_text(f'{args.b}\n')
+    if args.function_graph:
+        for setting in ('set_graph_function', 'max_graph_depth'):
+            if not (instance / setting).is_file():
+                raise OSError(f'function graph requires per-instance {setting}; refusing to use the top-level buffer')
+        (instance / 'max_graph_depth').write_text(f'{args.kernel_depth or 8}\n')
+        with (instance / 'set_graph_function').open('w', buffering=1) as graph:
+            for name in args.graph.split(','):
+                graph.write(name + '\n')
+        if not normalized('set_graph_function', (instance / 'set_graph_function').read_text()):
+            raise OSError('no function graph roots were installed')
+    (instance / 'current_tracer').write_text(tracer + '\n')
+    for event in events:
+        (instance / 'events' / event.replace(':', '/') / 'enable').write_text('1\n')
+
+
+def record_raw(arguments):
+    parser = raw_parser()
+    boundary = arguments.index('--') if '--' in arguments else len(arguments)
+    args = parser.parse_args([value for value in arguments[:boundary] if value != '--raw'] + arguments[boundary:])
+    if args.command[:1] == ['--']:
+        args.command = args.command[1:]
+        if not args.command:
+            parser.error('missing workload command after --')
+    elif args.command:
+        parser.error('put -- before the workload command')
+    if args.function_graph and not args.graph:
+        parser.error('--function-graph requires -g FUNC[,FUNC]')
+    if not args.function_graph and (args.graph is not None or args.kernel_depth is not None):
+        parser.error('-g and --kernel-depth require --function-graph')
+    if args.graph and any(not re.fullmatch(r'[A-Za-z0-9_.$*?]+', name) for name in args.graph.split(',')):
+        parser.error('invalid function graph root; use comma-separated function names or globs')
+    if args.d is not None:
+        if args.command:
+            parser.error('use either -d or -- COMMAND, not both')
+        try:
+            duration = float(args.d)
+        except ValueError:
+            duration = 0
+        if not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', args.d) or not math.isfinite(duration) or duration <= 0:
+            parser.error('-d must be a positive number of seconds')
+    recorder = shutil.which(args.trace_cmd_bin or 'trace-cmd')
+    if recorder is None:
+        raise OSError('trace-cmd not found; install it or select it with --trace-cmd-bin')
+    if os.geteuid() != 0:
+        raise OSError('raw capture requires root for tracefs')
+    root = tracefs_root()
+    if not (root / 'instances').is_dir():
+        raise OSError('raw capture requires tracefs buffer instances; refusing to use the top-level buffer')
+    output = Path(args.output).absolute()
+    if os.path.lexists(output):
+        raise OSError('refusing to overwrite an existing capture: ' + str(output))
+    instance = 'funcgraph-' + secrets.token_hex(8)
+    instance_path = root / 'instances' / instance
+    workload = args.command or ['sleep', args.d or '1']
+    if shutil.which(workload[0]) is None:
+        raise OSError(f'workload executable not found: {workload[0]}')
+    try:
+        with tempfile.TemporaryDirectory(prefix='.fgcapture-', dir=output.parent) as workspace:
+            staged = Path(workspace) / 'trace.dat'
+            with interruptible():
+                instance_path.mkdir()
+                try:
+                    configure_raw(args, instance_path)
+                    (instance_path / 'tracing_on').write_text('1\n')
+                    try:
+                        workload_status = run_record(workload)
+                    finally:
+                        (instance_path / 'tracing_on').write_text('0\n')
+                    status = run_record([recorder, 'extract', '-B', instance, '-o', str(staged)])
+                finally:
+                    instance_path.rmdir()
+            if status:
+                raise OSError('trace-cmd exited with status {}'.format(status))
+            if not staged.is_file() or staged.stat().st_size <= len(RAW_MAGIC):
+                raise OSError('trace-cmd did not save a trace.dat container')
+            with staged.open('rb') as data:
+                if data.read(len(RAW_MAGIC)) != RAW_MAGIC:
+                    raise OSError('trace-cmd output is not a trace.dat container')
+            os.link(staged, output)
+    except CaptureInterrupted:
+        print('fgcapture: interrupted; raw output was not published', file=sys.stderr)
+        raise
+    print('fgcapture: generate HTML with: fgreport {}'.format(shlex.quote(str(output))), file=sys.stderr)
+    if workload_status:
+        print(f'fgcapture: workload exited with status {workload_status}; trace saved', file=sys.stderr)
+    return 128 - workload_status if workload_status < 0 else workload_status
 
 
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     prefix = arguments[:arguments.index('--')] if '--' in arguments else arguments
     try:
+        if '--raw' in prefix:
+            try:
+                return record_raw(arguments)
+            except CaptureInterrupted as error:
+                return 128 + error.signum
         if not any(value in prefix for value in ('--user', '--mixed', '--help', '-h')):
             return kernel_command(arguments)
         args = parser().parse_args(arguments)

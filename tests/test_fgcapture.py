@@ -5,10 +5,102 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import helpers
+from fglib import capture
+from fglib.raw import MAGIC
 
 SCRIPT = os.path.join(helpers.ROOT, 'fgcapture.sh')
+
+
+class RawCaptureTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='fg-raw-capture-')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.instances = self.root / 'instances'
+        self.instances.mkdir()
+        self.output = self.root / 'trace.dat'
+        for target, value in [(capture, 'tracefs_root'), (capture.os, 'geteuid'), (capture.shutil, 'which')]:
+            patch = mock.patch.object(target, value)
+            self.addCleanup(patch.stop)
+            result = patch.start()
+            if value == 'which':
+                result.side_effect = lambda command: command
+            else:
+                result.return_value = self.root if value == 'tracefs_root' else 0
+
+    def test_event_and_function_configuration(self):
+        instance = self.instances / 'test'
+        settings = {'tracing_on': '1', 'current_tracer': 'nop', 'available_tracers': 'nop function_graph',
+                    'trace_clock': '[local] mono', 'set_graph_function': '', 'max_graph_depth': '0',
+                    'events/sched/sched_switch/enable': '0', 'events/sched/sched_blocked_reason/enable': '0',
+                    'events/kvm/kvm_entry/enable': '0', 'buffer_size_kb': '123'}
+        for name, content in settings.items():
+            path = instance / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        args = capture.raw_parser().parse_args(['--function-graph', '-g', 'vfs_read,foo*', '-b', '128', '-e', 'kvm:*'])
+        capture.configure_raw(args, instance)
+        self.assertEqual((instance / 'tracing_on').read_text(), '0\n')
+        self.assertEqual((instance / 'trace_clock').read_text(), 'mono\n')
+        self.assertEqual((instance / 'current_tracer').read_text(), 'function_graph\n')
+        self.assertEqual((instance / 'set_graph_function').read_text(), 'vfs_read\nfoo*\n')
+        self.assertEqual((instance / 'max_graph_depth').read_text(), '8\n')
+        self.assertEqual((instance / 'buffer_size_kb').read_text(), '128\n')
+        for name in settings:
+            if name.endswith('/enable'):
+                self.assertEqual((instance / name).read_text(), '1\n')
+        (instance / 'set_graph_function').unlink()
+        (instance / 'current_tracer').write_text('nop')
+        with self.assertRaisesRegex(OSError, 'requires per-instance set_graph_function'):
+            capture.configure_raw(args, instance)
+        self.assertEqual((instance / 'current_tracer').read_text(), 'nop')
+
+    def run_capture(self, *args, extractor_status=0, workload_status=0, payload=MAGIC + b'test'):
+        operations = []
+
+        def run(command):
+            operations.append(command)
+            self.assertEqual(len(list(self.instances.iterdir())), 1)
+            if command[0] == 'trace-cmd':
+                self.assertEqual(command[1:3], ['extract', '-B'])
+                self.assertRegex(command[3], r'^funcgraph-[a-f0-9]{16}$')
+                Path(command[-1]).write_bytes(payload)
+                return extractor_status
+            return workload_status
+
+        original = Path.write_text
+
+        def tracefs_write(path, value):
+            if path.name != 'tracing_on':
+                return original(path, value)
+            self.assertEqual(path.parent.parent, self.instances)
+            return len(value)
+
+        with mock.patch.object(capture, 'configure_raw'), mock.patch.object(capture, 'run_record', side_effect=run), \
+                mock.patch.object(Path, 'write_text', tracefs_write):
+            result = capture.main(['--raw', '-o', str(self.output), *args])
+        self.assertEqual(list(self.instances.iterdir()), [])
+        self.assertEqual(list(self.root.glob('.fgcapture-*')), [])
+        return result, operations
+
+    def test_success_preserves_workload_status_and_arguments(self):
+        result, operations = self.run_capture('--', '/bin/example', 'argument; not a shell', workload_status=7)
+        self.assertEqual(result, 7)
+        self.assertEqual(operations[0], ['/bin/example', 'argument; not a shell'])
+        self.assertEqual(self.output.read_bytes(), MAGIC + b'test')
+        self.assertEqual(self.run_capture('-d', '.5'), (1, []))
+        self.assertEqual(self.output.read_bytes(), MAGIC + b'test')
+
+    def test_extractor_failure_and_invalid_magic_are_not_published(self):
+        for options in [{'extractor_status': 1}, {'payload': b'not a trace.dat file'}]:
+            with self.subTest(options=options):
+                result, operations = self.run_capture('-d', '.5', **options)
+                self.assertEqual(operations[0], ['sleep', '.5'])
+                self.assertEqual(result, 1)
+                self.assertFalse(self.output.exists())
 
 
 class FgcaptureTest(unittest.TestCase):

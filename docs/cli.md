@@ -44,7 +44,7 @@ Subcommands:
 
 `fgcapture [MODE] [OPTIONS] [-- COMMAND ARGS...]`. Default kernel mode forwards arguments to `fgcapture.sh`. Kernel and mixed capture require root and tracefs; user mode needs suitable instrumentation and uftrace, not tracefs. Start with a short, repeatable workload and a small set of events. See the [capture guide](capture.md) for complete examples.
 
-Kernel and mixed modes refuse to record when `tracing_on` is not `0`; they do not take over existing sessions.
+Kernel text and mixed capture refuse to record when `tracing_on` is not `0`; they do not take over existing sessions. `--raw` uses a separate instance.
 
 | Argument | Mode and meaning |
 | --- | --- |
@@ -73,6 +73,22 @@ Kernel and mixed modes refuse to record when `tracing_on` is not `0`; they do no
 
 `fgcapture.sh` retains this kernel interface, accepts `-e` / `--event` (including `--event=SELECTOR`), and delegates `--user` / `--mixed` to `fgcapture`. The kernel script accepts the `FG_TRACEFS` environment override; mixed mode locates tracefs separately.
 
+### Binary kernel capture
+
+| Argument | Meaning with `fgcapture --raw` |
+| --- | --- |
+| `--raw` | Save a `trace.dat` instead of text. Records system-wide scheduling and available wakeup, blocked-reason, exec and exit events by default. Requires root, tracefs instances and `trace-cmd`. |
+| `-o FILE` / `--output FILE` | New destination, default `trace.dat`; never overwrites. |
+| `-d SECONDS` | Time to record without a command (default 1; accepts decimals). |
+| `-- COMMAND ARGS...` | Alternative to `-d`; the command runs with the capture process's privileges and sets duration, not a PID filter. A failed workload keeps a successfully exported trace and returns the workload status. |
+| `-b KB` | Ring buffer size per CPU in KiB; defaults to the kernel's instance size. A full buffer can overwrite older entries. |
+| `-e SELECTOR` / `--event SELECTOR` | Add a kernel tracepoint, subsystem or quoted glob; repeatable. |
+| `--function-graph` | Also record function calls; requires `-g` and per-instance kernel graph controls. No top-level fallback. |
+| `-g FUNC[,FUNC]` / `--graph LIST` | Select function-graph roots by name or glob. |
+| `--kernel-depth N` | Maximum graph depth (default 8); only with `--function-graph`. |
+| `--trace-cmd-bin PATH` | Use a specific recorder instead of `trace-cmd` on `PATH`. |
+| `-h` / `--help` | Show raw capture help. |
+
 ## funcgraph
 
 The underlying converter. Unlike `fgreport`, it doesn't automatically enable Timeline, folding or filtering. Pass these options after `--` on `fgreport` instead of switching entry points if you only need an override.
@@ -83,7 +99,7 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | `--input-format auto/text/raw/uftrace` | Auto-detect by default, or choose a decoder. `uftrace` as a file format means FuncGraph JSONL, not a recording directory. |
 | `--uftrace DIR` | Decode a recording directory with patched uftrace, instead of positional input. |
 | `--uftrace-bin PATH` | Override the recorder executable; defaults to the bundled executable, then uftrace on PATH. |
-| `--raw-instance NAME` | Use the named trace-cmd buffer instead of the top-level one; also applies to the Compare baseline. |
+| `--raw-instance NAME` | Override [automatic trace-cmd buffer selection](raw-input.md#quick-start); also applies to the Compare baseline. |
 | `--config FILE` | Use this INI, otherwise look for `./funcgraph.ini` then `~/.config/funcgraph/config.ini`. |
 | `--preset NAME` | Load `[preset NAME]` from the INI. Explicit options override preset values. |
 | `--no-config` | Ignore configuration files. |

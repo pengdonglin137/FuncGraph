@@ -67,8 +67,8 @@ if actual != metadata:
         self.env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'],
                         CC='cc', BUILD_CALLS=str(self.log), JOBS='3', EXTRA_CFLAGS='-I/custom/uapi')
 
-    def run_build(self, prefix=None, **environment):
-        return subprocess.run(['bash', str(self.build), prefix or str(self.root / 'raw prefix')],
+    def run_build(self, prefix=None, args=(), **environment):
+        return subprocess.run(['bash', str(self.build), prefix or str(self.root / 'raw prefix'), *args],
                               env=dict(self.env, **environment), capture_output=True, text=True)
 
     def calls(self):
@@ -98,6 +98,15 @@ if actual != metadata:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Recent Linux UAPI headers', result.stderr)
         self.assertEqual([name for name, arguments in self.calls()], ['cc'])
+
+    def test_recorder_install_is_opt_in(self):
+        result = self.run_build(args=['--with-trace-cmd'])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('/bin/trace-cmd', result.stdout)
+        name, arguments = self.calls()[-1]
+        self.assertEqual(name, 'make')
+        self.assertEqual(arguments[:2], ['-C', str(self.root / 'trace-cmd')])
+        self.assertEqual(arguments[-1], 'install_cmd')
 
     def test_dependency_drift_fails_before_compilation(self):
         lock = self.root / 'versions.json'
@@ -528,6 +537,18 @@ class NativeRawTest(unittest.TestCase):
         self.path.write_bytes(container())
         with self.assertRaisesRegex(raw.RawInputError, 'raw instance not found: absent'):
             inputs.read_lines([str(self.path)], raw_instance='absent')
+
+    def test_only_recognized_instance_is_selected_automatically_when_top_is_empty(self):
+        name = 'funcgraph-0123456789abcdef'
+        baseline = self.decode()
+        instance_lines = self.decode(instance=name, empty_top=True)
+        self.assertNotEqual(instance_lines, baseline)
+        self.assertEqual(self.decode(instance=name), baseline)
+        self.assertEqual(raw.read_lines(str(self.path), instance=name), instance_lines)
+        self.path.write_bytes(container(instance='other', empty_top=True))
+        with self.assertRaisesRegex(raw.RawInputError, 'available --raw-instance other'):
+            raw.read_lines(str(self.path))
+        self.assertEqual(raw.read_lines(str(self.path), instance='other'), instance_lines)
 
     def test_actual_compressed_container_and_stdin(self):
         original = container()
