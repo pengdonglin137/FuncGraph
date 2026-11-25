@@ -24,6 +24,7 @@
 
 #include "KsMainWindow.hpp"
 #include "libkshark-tepdata.h"
+#include "preset.hpp"
 
 #ifdef KS_HAS_FUNCGRAPH_BRIDGE
 void installCallTree(KsMainWindow *window);
@@ -154,11 +155,14 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files)
     form->addRow(QStringLiteral("Function roots (regex):"), graph);
 
     auto *preset = new QLineEdit(&dialog);
+    const auto selection = window->property(timelinePresetProperty);
+    preset->setText(selection.toString());
     preset->setPlaceholderText(QStringLiteral("Use the configured default preset"));
     form->addRow(QStringLiteral("Preset name:"), preset);
     auto *noPreset = new QCheckBox(QStringLiteral("Do not select a preset"), &dialog);
     noPreset->setToolTip(QStringLiteral("Skip preset selection; configuration defaults still apply."));
     QObject::connect(noPreset, &QCheckBox::toggled, preset, &QLineEdit::setDisabled);
+    noPreset->setChecked(selection.isValid() ? selection.toString().isEmpty() : qEnvironmentVariableIntValue(noStartupPreset));
     form->addRow(QString(), noPreset);
 
     auto *vmlinux = new QLineEdit(&dialog);

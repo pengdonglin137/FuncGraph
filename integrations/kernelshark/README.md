@@ -31,9 +31,13 @@ Open a trace-cmd recording in the repository build. Right-click a task track (or
 
 **Call depth** defaults to **All levels** and shows the number of available call levels for the selected task. Scroll down to see deeper lanes, or choose a smaller number for a compact view. **Call depth** 默认显示全部可用层级，并标出当前任务的层数。向下滚动可看更深的调用，也可主动选择较少层数，让时间轴更紧凑。
 
+**Color** defaults to **Context**, using the HTML Timeline’s light palette for recorded task (blue), SoftIRQ (green), HardIRQ (orange), and NMI (purple) contexts. You can instead color by **Function** or entry **CPU**. An individual call keeps its color when you zoom; gray groups represent multiple calls too close to draw separately.
+
+**Color** 默认按 **Context** 上色，沿用 HTML 时间轴的浅色配色：任务上下文用蓝色，SoftIRQ 用绿色，HardIRQ 用橙色，NMI 用紫色。也可改按函数名（**Function**）或入口 **CPU** 上色。缩放不改变单条调用的颜色；灰块表示当前尺度下无法分开绘制的一组调用。
+
 - **单击**函数切片，同步选中原始事件与调用树，并更新 **Function Details**。详情面板已展开时自动切到该标签；已收起时保持收起。单击等待段只同步事件与匹配的调用，不切换标签。**双击**放大该段。灰色密集调用单击只放大，不会跳到任意一个调用。展开、缩放和定位都不移动已有的 A/B 标记。
 - **Off-CPU** 区分阻塞、抢占或其他可运行等待；有观测到唤醒时，另标出唤醒后到重新上 CPU 的一段。只有记录了匹配的 `sched_blocked_reason` 才显示阻塞位置和 I/O wait；缺失就是未知。纯调度记录仍能看等待段，不需要 `function_graph`。
-- 原生轨道宽度按事件时间戳绘制，表示经过时间（可包含等待），不是 CPU 自身耗时。只绘制完整调用和完整等待区间，每个任务索引最多读取前 200 万条事件；截断或数据缺失时提示 **partial data**。源码、跨记录对比和分享仍使用 HTML 报告。
+- 原生轨道宽度按事件时间戳绘制，表示经过时间（可包含等待），不是 CPU 自身耗时。只绘制完整调用和完整等待区间，每个任务索引最多读取前 200 万条事件；截断或数据缺失时提示 **partial data**。源码交叉浏览、跨记录对比和分享仍使用 HTML 报告。
 
 Click a function slice to select the recorded event and matching call and update **Function Details**. The tab opens if the details panel is already expanded; a collapsed panel stays collapsed. Clicking a wait selects its event without switching tabs. Double-click to zoom; gray dense-call groups zoom in on click. A/B markers stay put. A scheduling-only trace can show off-CPU intervals without function calls; blocked location and I/O wait require matching `sched_blocked_reason` evidence. The view shows complete intervals only and indexes up to the first 2 million event rows.
 
@@ -46,6 +50,21 @@ The timeline stays full-width. **Events**, **Call Tree**, and **Function Details
 **Function Details** separates elapsed time between trace events from the tracer’s recorded duration. It shows the task, entry and return CPUs, recorded call stack, return address, and raw arguments/return value when present. Use **Go to entry event** or **Go to return event** to inspect the original records in **Events**.
 
 **Function Details** 区分事件时间戳之差和追踪器记录的耗时，显示任务、入口和返回 CPU、调用栈、返回地址、原始参数与返回值。未采到的字段标为 **Not recorded**；参数和返回值保留十六进制原值，不推断类型。用 **Go to entry event** 或 **Go to return event** 跳到 **Events** 中对应的原始记录。
+
+### Kernel preset / 内核预设
+
+Use the same kernel build as the recording. Create a preset with `fgreport init`, then use it at launch or change it under **Function Details → Preset**:
+
+```bash
+./fgreport init my-kernel --vmlinux /path/to/vmlinux --kernel-src /path/to/linux
+bash integrations/kernelshark/run.sh --preset my-kernel /path/to/trace.dat
+```
+
+The picker updates source locations (function and recorded return site), the BTF prototype, and available argument names for the selected slice without changing the trace selection, viewport, or A/B markers. Lookup runs in the background; captured values remain available if metadata cannot be resolved. Native lookup uses `vmlinux`, BTF and source settings, not HTML-specific filters or render options. **Analyze with FuncGraph** starts with the same preset choice and lets you override it.
+
+请为记录选择同一次内核构建对应的 `vmlinux`。可以按上面的示例启动，也可以在 **Function Details → Preset** 切换；当前切片的函数源码位置、返回地址源码位置、BTF 原型和可用的参数名会后台更新，不改动选中事件、视口或 A/B 标记。元数据无法解析时，仍可查看原始字段。HTML 专用的过滤和显示选项不会应用到原生视图。打开 **Analyze with FuncGraph** 时会带入当前选择，也可为该次导出单独修改。
+
+**Configured default** follows `FG_PRESET` or the `[fgreport]` default. **No preset** (or `run.sh --no-preset`) skips the named preset but still uses `[default]`. To use a different config file, pass `run.sh --config FILE`. **Configured default** 遵循 `FG_PRESET` 或 `[fgreport]` 默认值；**No preset**（或 `run.sh --no-preset`）只跳过命名预设，仍读取 `[default]`。如需指定其他配置文件，使用 `run.sh --config FILE`。
 
 ### Timeline Shortcuts / 时间轴快捷键
 
@@ -95,6 +114,8 @@ PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import c
 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
   "$PWD/build/function-details.dat" --function-details=recorded
 ```
+
+Use `--function-details=preset` with the same fixture to test switching presets, retaining the selected slice and rejecting stale lookups. 用同一个样本加 `--function-details=preset` 可验证切换预设、保留选区和丢弃已过时的查询结果。
 
 ## Use an existing KernelShark installation / 使用已有的 KernelShark
 

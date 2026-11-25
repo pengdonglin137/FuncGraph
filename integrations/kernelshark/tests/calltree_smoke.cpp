@@ -6,11 +6,13 @@
 #include <QCursor>
 #include <QDockWidget>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QScreen>
 #include <QPushButton>
 #include <QScrollArea>
@@ -218,7 +220,7 @@ void verifyAllLevels(KsMainWindow &window, int expected)
 }
 
 #ifdef KS_HAS_TRACE_DETAILS
-void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recorded)
+void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recorded, bool testPreset)
 {
     const auto *data = window.traceDataStore();
     require(data->size() == 4, "expected the two-call fixture");
@@ -237,6 +239,23 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
     auto *graph = window.graphPtr()->glPtr();
     const int64_t begin = data->rows()[1]->ts, end = data->rows()[2]->ts;
     expandTask(window, data->rows()[1]);
+    auto *colors = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-color"));
+    require(colors && colors->currentText() == QStringLiteral("Context"), "Context color should be the default");
+    const auto childFill = [&] (int margin) {
+        showRange(graph, begin - margin, end + margin);
+        const auto plot = graph->taskExtensionRect();
+        QImage image(graph->size(), QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        graph->paintTaskExtension(&painter, plot);
+        return image.pixelColor(xAt(graph, begin + (end - begin) / 2), plot.top() + 2 * (plot.height() / 3) + 3);
+    };
+    const auto contextFill = childFill(1000);
+    require(contextFill.blue() > contextFill.red() && contextFill == childFill(1200),
+            "task context should be blue and stable across zoom");
+    colors->setCurrentText(QStringLiteral("CPU"));
+    require(childFill(1000) != contextFill, "CPU color did not change the slice fill");
+    colors->setCurrentText(QStringLiteral("Context"));
     const auto clickChild = [&] {
         showRange(graph, begin - 1000, end + 1000);
         const auto *histo = graph->model()->histo();
@@ -287,6 +306,27 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
     clickChild();
     require(details->isVisible() && text->viewport()->height() > 20 && tabs->currentIndex() == 2,
             "slice did not visibly activate the expanded details panel");
+    if (testPreset) {
+        auto *preset = details->findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
+        require(preset, "missing preset picker");
+        waitFor([&] { return preset->currentText() == QStringLiteral("Default (alpha)") &&
+                             text->toPlainText().contains(QStringLiteral("alpha.c:8")); }, "initial preset not applied");
+        const auto *histo = graph->model()->histo();
+        const auto low = histo->min, high = histo->max;
+        preset->setCurrentText(QStringLiteral("slow"));
+        preset->setCurrentText(QStringLiteral("beta"));
+        waitFor([&] { return text->toPlainText().contains(QStringLiteral("beta.c:42")); }, "switched preset not applied");
+        const auto updated = text->toPlainText();
+        require(updated.contains(QStringLiteral("arg0 (fd) = 0x123")) && updated.contains(QStringLiteral("int child(int fd)")) &&
+                updated.contains(QStringLiteral("root.c:18")) && !updated.contains(QStringLiteral("slow.c")),
+                "preset metadata was stale or discarded captured values");
+        require(histo->min == low && histo->max == high && proxy->mapToSource(table->currentIndex()).row() == 1 &&
+                window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == 3,
+                "preset switch changed the viewport, event selection or markers");
+        preset->setCurrentText(QStringLiteral("No preset"));
+        waitFor([&] { return text->toPlainText().contains(QStringLiteral("No source or prototype")); }, "No preset did not refresh metadata");
+        require(text->toPlainText().contains(QStringLiteral("arg0 = 0x123")), "No preset should preserve raw arguments");
+    }
     for (auto *button : details->findChildren<QPushButton *>())
         if (button->text() == QStringLiteral("Go to return event"))
             button->click();
@@ -300,8 +340,8 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
             "entry action did not show the original entry event");
     window.loadDataFile(file);
     require(text->toPlainText().startsWith(QStringLiteral("Select a function slice")), "old call details survived a reload");
-    qInfo("PASS Function Details: slice, %s metadata, measured timing, call stack, event navigation, and reload",
-          recorded ? "recorded" : "absent");
+    qInfo("PASS Function Details: stable palette, %s, measured timing, call stack, event navigation, and reload",
+          testPreset ? "preset switch" : recorded ? "recorded values" : "absent values");
 }
 #endif
 #endif
@@ -309,11 +349,35 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
 
 int main(int argc, char **argv)
 {
-    require(argc == 4, "usage: calltree-smoke PLUGIN FUNCTION-GRAPH.dat SCHED-ONLY.dat|--all-levels=N|--function-details=recorded|missing");
+    require(argc == 4, "usage: calltree-smoke PLUGIN FUNCTION-GRAPH.dat SCHED-ONLY.dat|--all-levels=N|--function-details=recorded|missing|preset");
     QTemporaryDir settings;
     require(settings.isValid(), "failed to create temporary settings directory");
     qputenv("XDG_CACHE_HOME", settings.path().toLocal8Bit());
     qputenv("XDG_CONFIG_HOME", settings.path().toLocal8Bit());
+    const bool testPreset = QByteArray(argv[3]) == "--function-details=preset";
+    if (testPreset) {
+        const auto helperPath = settings.filePath(QStringLiteral("metadata-helper"));
+        QFile helper(helperPath);
+        require(helper.open(QIODevice::WriteOnly), "failed to create fixture metadata helper");
+        helper.write(R"SCRIPT(#!/bin/sh
+while IFS= read -r request; do
+    id=${request#*\"id\":}
+    id=${id%%,*}
+    case "$request" in
+        *'"op":"presets"'*) printf '%s\n' '{"id":0,"presets":["alpha","slow","beta"],"default":"alpha"}' ;;
+        *'"preset":"slow"'*) sleep 0.1; printf '{"id":%s,"source":["child at slow.c:8"]}\n' "$id" ;;
+        *'"preset":"beta"'*) printf '{"id":%s,"source":["child at beta.c:42"],"caller_source":["root at root.c:18"],"prototype":"int child(int fd)","argument_names":["fd"]}\n' "$id" ;;
+        *'"preset":""'*) printf '{"id":%s}\n' "$id" ;;
+        *) printf '{"id":%s,"source":["child at alpha.c:8"]}\n' "$id" ;;
+    esac
+done
+)SCRIPT");
+        helper.close();
+        require(helper.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner),
+                "failed to make fixture metadata helper executable");
+        qputenv("FUNCGRAPH_FGREPORT", helperPath.toLocal8Bit());
+        qunsetenv("FUNCGRAPH_KERNELSHARK_NO_PRESET");
+    }
     QApplication app(argc, argv);
     KsMainWindow window;
     window.registerPlugins(QString::fromLocal8Bit(argv[1]));
@@ -333,8 +397,8 @@ int main(int argc, char **argv)
             return;
         }
 #ifdef KS_HAS_TRACE_DETAILS
-        if (option == QStringLiteral("--function-details=recorded") || option == QStringLiteral("--function-details=missing")) {
-            verifyFunctionDetails(window, QString::fromLocal8Bit(argv[2]), option.endsWith(QStringLiteral("=recorded")));
+        if (testPreset || option == QStringLiteral("--function-details=recorded") || option == QStringLiteral("--function-details=missing")) {
+            verifyFunctionDetails(window, QString::fromLocal8Bit(argv[2]), !option.endsWith(QStringLiteral("=missing")), testPreset);
             window.close();
             return;
         }

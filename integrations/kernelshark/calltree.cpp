@@ -12,12 +12,17 @@
 #include <QHash>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProcess>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QStringList>
 #include <QTextBrowser>
@@ -30,6 +35,7 @@
 
 #include "KsMainWindow.hpp"
 #include "libkshark-tepdata.h"
+#include "preset.hpp"
 
 extern "C" {
 #include <event-parse.h>
@@ -44,6 +50,8 @@ constexpr int itemLimit = 5000;
 constexpr int entryRole = Qt::UserRole;
 constexpr int exitRole = Qt::UserRole + 1;
 enum Scope { Task, Cpu, All };
+enum CallContext { TaskContext, SoftIrq, HardIrq, Nmi, UnknownContext };
+constexpr unsigned int hardIrqFlag = 0x08, softIrqFlag = 0x10, nmiFlag = 0x40;
 
 struct StreamEvents {
     kshark_data_stream *stream = nullptr;
@@ -56,6 +64,7 @@ struct Call {
     unsigned long long address, duration = 0;
     int depth, parent;
     bool hasDuration = false;
+    CallContext context = UnknownContext;
 };
 
 struct Scan {
@@ -89,12 +98,16 @@ StreamEvents streamEvents(kshark_context *context, int id)
     return result;
 }
 
-bool field(tep_event *event, const tep_record *record, const char *name, unsigned long long &value)
+bool field(tep_format_field *format, const tep_record *record, unsigned long long &value)
 {
-    auto *format = tep_find_field(event, name);
     return format && format->offset >= 0 && format->size > 0 && format->size <= 8 &&
            format->offset <= record->size - format->size &&
            tep_read_number_field(format, record->data, &value) == 0;
+}
+
+bool field(tep_event *event, const tep_record *record, const char *name, unsigned long long &value)
+{
+    return field(tep_find_field(event, name), record, value);
 }
 
 QString functionName(tep_handle *tep, unsigned long long address)
@@ -164,7 +177,10 @@ Scan scanCalls(kshark_entry **rows, ssize_t begin, ssize_t end, ssize_t first, s
         if (!returning) {
             const int parent = !stack.isEmpty() && result.calls[stack.last()].depth == depth - 1 ? stack.last() : -1;
             stack.append(int(result.calls.size()));
-            result.calls.push_back({row, -1, address, 0, depth, parent, false});
+            unsigned long long flags;
+            const auto context = !field(tep_find_common_field(event, "common_flags"), record.get(), flags)
+                ? UnknownContext : flags & nmiFlag ? Nmi : flags & hardIrqFlag ? HardIrq : flags & softIrqFlag ? SoftIrq : TaskContext;
+            result.calls.push_back({row, -1, address, 0, depth, parent, false, context});
             continue;
         }
         if (stack.isEmpty() || result.calls[stack.last()].depth != depth) {
@@ -590,13 +606,38 @@ WaitIndex scanWaits(kshark_entry **rows, ssize_t size, int streamId, int pid)
     return result;
 }
 
-QColor sliceColor(const QString &name)
+enum ColorMode { ByContext, ByName, ByCpu };
+
+QString contextName(CallContext context)
+{
+    static const char *names[] = {"Task", "SoftIRQ", "HardIRQ", "NMI", "Unknown context"};
+    return QString::fromLatin1(names[context]);
+}
+
+QColor hslColor(int hue, int saturation, int lightness)
+{
+    return QColor::fromHsl(hue % 360, qRound(saturation / 100.0 * 255), qRound(lightness / 100.0 * 255));
+}
+
+uint32_t sliceNameHash(const QString &name)
 {
     uint32_t hash = 2166136261u;
     for (const auto unit : name)
         hash = (hash ^ unit.unicode()) * 16777619u;
-    hash = (hash >> 1) & 0x3fffffffu;
-    return QColor::fromHsl(hash % 360, qRound((48 + hash % 20) * 2.55), qRound((68 + (hash >> 9) % 12) * 2.55));
+    return (hash >> 1) & 0x3fffffffu;
+}
+
+QColor sliceColor(uint32_t hash, CallContext context, int cpu, ColorMode mode)
+{
+    if (mode == ByCpu)
+        return cpu < 0 ? hslColor(210, 8, 70) : hslColor(qRound(cpu * 137.508), 52, 70);
+    if (mode == ByName)
+        return hslColor(hash % 360, 48 + hash % 20, 68 + (hash >> 9) % 12);
+    if (context == UnknownContext)
+        return hslColor(214, 14, 76);
+    static constexpr int contextHue[] = {214, 152, 30, 282};
+    return hslColor(qRound(contextHue[context] + (int(hash % 13) - 6) * 2.4),
+                    (context == TaskContext ? 46 : 58) + hash % 16, 67 + (hash >> 7) % 13);
 }
 
 #ifdef KS_HAS_TRACE_DETAILS
@@ -605,7 +646,7 @@ QString hexValue(unsigned long long value)
     return QStringLiteral("0x%1").arg(value, 0, 16);
 }
 
-QString argumentWords(tep_handle *tep, tep_event *event, const tep_record *record)
+QStringList argumentWords(tep_handle *tep, tep_event *event, const tep_record *record)
 {
     const auto *format = tep_find_field(event, "args");
     if (!format)
@@ -627,9 +668,8 @@ QString argumentWords(tep_handle *tep, tep_event *event, const tep_record *recor
         return {};
     QStringList words;
     for (int index = 0; index < length / width; ++index)
-        words.append(QStringLiteral("arg%1 = %2").arg(index).arg(hexValue(tep_read_number(
-            tep, static_cast<const char *>(record->data) + offset + index * width, width))));
-    return words.join(QStringLiteral("  ·  "));
+        words.append(hexValue(tep_read_number(tep, static_cast<const char *>(record->data) + offset + index * width, width)));
+    return words;
 }
 
 class FunctionDetails : public QWidget {
@@ -639,6 +679,19 @@ public:
         setObjectName(QStringLiteral("funcgraph-function-details"));
         auto *layout = new QVBoxLayout(this);
         auto *bar = new QHBoxLayout;
+        preset = new QComboBox(this);
+        preset->setObjectName(QStringLiteral("funcgraph-timeline-preset"));
+        preset->setAccessibleName(QStringLiteral("Timeline preset"));
+        preset->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        preset->setMinimumContentsLength(16);
+        preset->setToolTip(QStringLiteral("The preset supplies source locations and prototypes; it does not filter or change the trace."));
+        preset->addItem(QStringLiteral("Configured default"));
+        preset->addItem(QStringLiteral("No preset"), QStringLiteral(""));
+        if (qEnvironmentVariableIntValue(noStartupPreset))
+            preset->setCurrentIndex(1);
+        window->setProperty(timelinePresetProperty, preset->currentData());
+        bar->addWidget(new QLabel(QStringLiteral("Preset:"), this));
+        bar->addWidget(preset);
         bar->addStretch();
         entryButton = new QPushButton(QStringLiteral("Go to entry event"), this);
         returnButton = new QPushButton(QStringLiteral("Go to return event"), this);
@@ -651,11 +704,48 @@ public:
         layout->addWidget(text, 1);
         connect(entryButton, &QPushButton::clicked, this, [this] { goTo(entryRow); });
         connect(returnButton, &QPushButton::clicked, this, [this] { goTo(returnRow); });
+        connect(preset, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+            this->window->setProperty(timelinePresetProperty, preset->currentData());
+            refresh();
+        });
+        connect(&worker, &QProcess::started, this, [this] { sendNext(); });
+        connect(&worker, &QProcess::readyReadStandardOutput, this, [this] { readMetadata(); });
+        connect(&worker, &QProcess::readyReadStandardError, this, [this] { worker.readAllStandardError(); });
+        connect(&worker, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                workerFailed(worker.errorString());
+        });
+        connect(&worker, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
+            if (busy || pending)
+                workerFailed(QStringLiteral("The metadata helper stopped."));
+        });
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, this, [this] {
+            workerFailed(QStringLiteral("Source lookup timed out."));
+            worker.kill();
+        });
         clear();
+    }
+
+    ~FunctionDetails() override
+    {
+        worker.disconnect(this);
+        if (worker.state() != QProcess::NotRunning) {
+            worker.kill();
+            worker.waitForFinished(1000);
+        }
+    }
+
+    void loadPresets()
+    {
+        if (!havePresets)
+            ensureWorker();
     }
 
     void clear()
     {
+        ++revision;
+        pending.reset();
         entryRow = returnRow = -1;
         entryButton->setEnabled(false);
         returnButton->setEnabled(false);
@@ -674,7 +764,9 @@ public:
         const auto *entry = rows[row];
         const auto *returned = rows[call->exit];
         const auto stream = scan.streams.value(entry->stream_id);
-        QString args, retaddr, retval;
+        arguments.clear();
+        returnSite.clear();
+        QString retaddr, retval;
         if (stream.stream && stream.tep) {
             InputLock lock(stream.stream->input_mutex);
             auto read = [&](const kshark_entry *traceRow, auto decode) {
@@ -686,15 +778,18 @@ public:
                     decode(event, record.get());
             };
             read(entry, [&](tep_event *event, tep_record *record) {
-                args = argumentWords(stream.tep, event, record);
+                arguments = argumentWords(stream.tep, event, record);
                 unsigned long long address, base;
                 unsigned long size;
                 const char *symbol = nullptr;
                 if (!field(event, record, "retaddr", address))
                     return;
                 retaddr = hexValue(address);
-                if (tep_find_function_info(stream.tep, address, &symbol, &base, &size) && symbol && address >= base)
+                if (tep_find_function_info(stream.tep, address, &symbol, &base, &size) && symbol && address >= base) {
                     retaddr = QStringLiteral("%1+%2 (%3)").arg(QString::fromLocal8Bit(symbol), hexValue(address - base), retaddr);
+                    if (address - base <= size && size)
+                        returnSite = QStringLiteral("%1+%2/%3").arg(QString::fromLocal8Bit(symbol), hexValue(address - base), hexValue(size));
+                }
             });
             read(returned, [&](tep_event *event, tep_record *record) {
                 unsigned long long value;
@@ -703,45 +798,167 @@ public:
             });
         }
         const std::unique_ptr<char, decltype(&std::free)> task(kshark_get_task(entry), &std::free);
-        QString html = QStringLiteral("<h3>%1</h3><table cellspacing='4'>")
-            .arg(functionName(stream.tep, call->address).toHtmlEscaped());
-        const auto add = [&](const QString &label, const QString &value, bool code = false) {
-            const auto contents = value.isEmpty() ? QStringLiteral("<i>Not recorded</i>")
-                : code ? QStringLiteral("<tt>%1</tt>").arg(value.toHtmlEscaped()) : value.toHtmlEscaped();
-            html += QStringLiteral("<tr><td><b>%1</b></td><td>%2</td></tr>").arg(label, contents);
-        };
-        add(QStringLiteral("Task"), QStringLiteral("%1 · PID %2 · Stream %3")
+        name = functionName(stream.tep, call->address);
+        heading = QStringLiteral("<h3>%1</h3><table cellspacing='4'>").arg(name.toHtmlEscaped());
+        heading += detailRow(QStringLiteral("Task"), QStringLiteral("%1 · PID %2 · Stream %3")
             .arg(task ? QString::fromLocal8Bit(task.get()) : QStringLiteral("Unknown"))
             .arg(entry->pid).arg(entry->stream_id));
-        add(QStringLiteral("Entry → return CPU"), QStringLiteral("%1 → %2").arg(entry->cpu).arg(returned->cpu));
-        add(QStringLiteral("Elapsed (event timestamps)"), duration(double(returned->ts - entry->ts)));
-        add(QStringLiteral("Recorded duration (tracer)"), call->hasDuration ? duration(double(call->duration)) : QString());
-        add(QStringLiteral("Entry → return time"), QStringLiteral("%1 → %2 s")
+        heading += detailRow(QStringLiteral("Entry → return CPU"), QStringLiteral("%1 → %2").arg(entry->cpu).arg(returned->cpu));
+        heading += detailRow(QStringLiteral("Context · call depth"), QStringLiteral("%1 · %2").arg(contextName(call->context)).arg(call->depth));
+        heading += detailRow(QStringLiteral("Elapsed (event timestamps)"), duration(double(returned->ts - entry->ts)));
+        heading += detailRow(QStringLiteral("Recorded duration (tracer)"), call->hasDuration ? duration(double(call->duration)) : QString());
+        heading += detailRow(QStringLiteral("Entry → return time"), QStringLiteral("%1 → %2 s")
             .arg(double(entry->ts) / 1e9, 0, 'f', 9).arg(double(returned->ts) / 1e9, 0, 'f', 9));
-        add(QStringLiteral("Return address"), retaddr, true);
-        add(QStringLiteral("Arguments (raw)"), args, true);
-        add(QStringLiteral("Return value (raw)"), retval, true);
-        html += QStringLiteral("</table><p>Raw arguments and return values are shown as hexadecimal bits, without type interpretation.</p>"
-                               "<h4>Recorded call stack</h4>");
+        heading += QStringLiteral("</table>");
+        rawReturnAddress = retaddr;
+        rawReturnValue = retval;
+        stackHtml = QStringLiteral("<h4>Recorded call stack</h4>");
         std::vector<const Call *> stack;
         for (auto frame = &*call; frame; frame = frame->parent < 0 ? nullptr : &scan.calls[frame->parent])
             stack.push_back(frame);
         if (stack.back()->depth > 0)
-            html += QStringLiteral("<p>Earlier frames not recorded in this stack.</p>");
+            stackHtml += QStringLiteral("<p>Earlier frames not recorded in this stack.</p>");
         for (auto frame = stack.rbegin(); frame != stack.rend(); ++frame)
-            html += QStringLiteral("%1 · <tt>%2</tt><br>").arg((*frame)->depth)
+            stackHtml += QStringLiteral("%1 · <tt>%2</tt><br>").arg((*frame)->depth)
                 .arg(functionName(stream.tep, (*frame)->address).toHtmlEscaped());
         entryRow = row;
         returnRow = call->exit;
         entryButton->setEnabled(true);
         returnButton->setEnabled(true);
-        text->setHtml(html);
+        refresh();
         if (parentWidget()->isVisible())
             window->showTraceDetailsTab(this);
     }
 
 private:
     static QString duration(double ns) { return QStringLiteral("%1 µs").arg(ns / 1000, 0, 'f', 3); }
+
+    static QString detailRow(const QString &label, const QString &value, bool code = false)
+    {
+        auto contents = value.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+        if (value.isEmpty())
+            contents = QStringLiteral("<i>Not recorded</i>");
+        else if (code)
+            contents = QStringLiteral("<tt>%1</tt>").arg(contents);
+        return QStringLiteral("<tr><td><b>%1</b></td><td>%2</td></tr>").arg(label, contents);
+    }
+
+    void render(const QJsonObject &metadata = {}, const QString &status = {})
+    {
+        if (entryRow < 0)
+            return;
+        QString html = heading + QStringLiteral("<h4>Preset metadata</h4>");
+        const auto names = metadata.value(QStringLiteral("argument_names")).toArray();
+        const auto prototype = metadata.value(QStringLiteral("prototype")).toString();
+        if (!prototype.isEmpty())
+            html += QStringLiteral("<p><tt>%1</tt></p>").arg(prototype.toHtmlEscaped());
+        bool haveSource = false;
+        static const std::pair<const char *, const char *> sourceFields[] = {
+            {"source", "Function source"}, {"caller_source", "Caller source"},
+        };
+        for (const auto &item : sourceFields) {
+            QStringList locations;
+            for (const auto &location : metadata.value(QString::fromLatin1(item.first)).toArray())
+                locations.append(location.toString().toHtmlEscaped());
+            if (!locations.isEmpty()) {
+                haveSource = true;
+                html += QStringLiteral("<p><b>%1</b><br><tt>%2</tt></p>")
+                    .arg(QString::fromLatin1(item.second), locations.join(QStringLiteral("<br>")));
+            }
+        }
+        if (!status.isEmpty() || (prototype.isEmpty() && !haveSource))
+            html += QStringLiteral("<p><i>%1</i></p>").arg(status.isEmpty()
+                ? QStringLiteral("No source or prototype resolved for this call with the active preset.") : status.toHtmlEscaped());
+        QStringList words;
+        for (int index = 0; index < arguments.size(); ++index) {
+            auto label = QStringLiteral("arg%1").arg(index);
+            if (index < names.size() && !names.at(index).toString().isEmpty())
+                label += QStringLiteral(" (%1)").arg(names.at(index).toString());
+            words.append(label + QStringLiteral(" = ") + arguments.at(index));
+        }
+        html += QStringLiteral("<h4>Recorded values</h4><table cellspacing='4'>") +
+            detailRow(QStringLiteral("Return address"), rawReturnAddress, true) +
+            detailRow(QStringLiteral("Arguments (raw)"), words.join(QLatin1Char('\n')), true) +
+            detailRow(QStringLiteral("Return value (raw)"), rawReturnValue, true) +
+            QStringLiteral("</table><p>Hexadecimal values are raw trace bits; argument names come from the preset.</p>") + stackHtml;
+        text->setHtml(html);
+    }
+
+    void refresh()
+    {
+        if (entryRow < 0)
+            return;
+        render({}, QStringLiteral("Looking up source and prototype…"));
+        pending = QJsonObject{{"id", ++revision}, {"op", "inspect"}, {"function", name}, {"return_site", returnSite},
+            {"arguments", int(arguments.size())}, {"preset", QJsonValue::fromVariant(preset->currentData())}};
+        ensureWorker();
+    }
+
+    void ensureWorker()
+    {
+        if (worker.state() == QProcess::NotRunning) {
+            const auto configured = qEnvironmentVariable("FUNCGRAPH_FGREPORT", "fgreport");
+            const auto program = QStandardPaths::findExecutable(configured);
+            if (program.isEmpty()) {
+                workerFailed(QStringLiteral("Install fgreport or set FUNCGRAPH_FGREPORT to enable metadata."));
+                return;
+            }
+            worker.start(program, {QStringLiteral("_kernelshark")});
+        } else if (worker.state() == QProcess::Running) {
+            sendNext();
+        }
+    }
+
+    void sendNext()
+    {
+        if (busy)
+            return;
+        QJsonObject request;
+        if (!havePresets) {
+            request = {{"id", 0}, {"op", "presets"}};
+        } else if (pending) {
+            request = *pending;
+            pending.reset();
+        } else {
+            return;
+        }
+        busy = true;
+        timeout.start(30000);
+        worker.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    }
+
+    void readMetadata()
+    {
+        while (worker.canReadLine()) {
+            const auto response = QJsonDocument::fromJson(worker.readLine()).object();
+            if (!response.value("id").isDouble())
+                continue;
+            timeout.stop();
+            busy = false;
+            const int id = response.value("id").toInt();
+            const auto error = response.value("error").toString();
+            if (id == 0) {
+                havePresets = true;
+                const QSignalBlocker blocker(preset);
+                for (const auto &item : response.value("presets").toArray())
+                    preset->addItem(item.toString(), item.toString());
+                const auto defaultName = response.value("default").toString();
+                if (!defaultName.isEmpty())
+                    preset->setItemText(0, QStringLiteral("Default (%1)").arg(defaultName));
+            } else if (id == revision) {
+                render(response, error);
+            }
+            sendNext();
+        }
+    }
+
+    void workerFailed(const QString &reason)
+    {
+        busy = false;
+        pending.reset();
+        timeout.stop();
+        render({}, reason);
+    }
 
     void goTo(ssize_t row)
     {
@@ -756,8 +973,16 @@ private:
 
     KsMainWindow *window;
     QTextBrowser *text;
+    QComboBox *preset;
     QPushButton *entryButton, *returnButton;
     ssize_t entryRow = -1, returnRow = -1;
+    QString name, heading, stackHtml, rawReturnAddress, rawReturnValue, returnSite;
+    QStringList arguments;
+    QProcess worker;
+    QTimer timeout;
+    bool havePresets = false, busy = false;
+    int revision = 0;
+    std::optional<QJsonObject> pending;
 };
 #endif
 
@@ -787,6 +1012,13 @@ public:
         depth->addItem(QStringLiteral("All levels"), allLevels);
         for (int count : {1, 2, 4, 8, 12})
             depth->addItem(count == 1 ? QStringLiteral("1 level") : QStringLiteral("%1 levels").arg(count), count);
+        color = new QComboBox(controls);
+        color->setObjectName(QStringLiteral("funcgraph-timeline-color"));
+        color->setAccessibleName(QStringLiteral("Timeline slice color"));
+        color->addItem(QStringLiteral("Context"), ByContext);
+        color->addItem(QStringLiteral("Function"), ByName);
+        color->addItem(QStringLiteral("CPU"), ByCpu);
+        color->setToolTip(QStringLiteral("Context colors: Task (blue), SoftIRQ (green), HardIRQ (orange), NMI (purple)."));
         status = new QLabel(controls);
         status->setObjectName(QStringLiteral("funcgraph-timeline-status"));
         controls->addWidget(new QLabel(QStringLiteral("Task: "), controls));
@@ -794,6 +1026,8 @@ public:
         controls->addWidget(cpu);
         controls->addWidget(new QLabel(QStringLiteral("Call depth: "), controls));
         controls->addWidget(depth);
+        controls->addWidget(new QLabel(QStringLiteral("Color: "), controls));
+        controls->addWidget(color);
         controls->addSeparator();
         controls->addWidget(status);
         window->addToolBar(Qt::TopToolBarArea, controls);
@@ -830,6 +1064,7 @@ public:
         });
         connect(task, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { rebuild(); });
         connect(cpu, qOverload<int>(&QComboBox::currentIndexChanged), graph, qOverload<>(&QWidget::update));
+        connect(color, qOverload<int>(&QComboBox::currentIndexChanged), graph, qOverload<>(&QWidget::update));
         connect(depth, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { applyLayout(); });
         connect(window, &KsMainWindow::traceRowsLoading, this, [this] {
             loading = true;
@@ -865,6 +1100,9 @@ public:
             return;
         }
         enabled = true;
+#ifdef KS_HAS_TRACE_DETAILS
+        details->loadPresets();
+#endif
         controls->show();
         populate(streamId, taskId);
     }
@@ -878,7 +1116,8 @@ private:
     struct Slice {
         ssize_t entry, end;
         QString name;
-        QColor fill;
+        uint32_t hash;
+        CallContext context;
     };
 
     struct Hit {
@@ -988,7 +1227,7 @@ private:
             const auto *entry = rows[call.entry];
             cpus[entry->cpu] = true;
             const auto name = functionName(calls.streams.value(stream).tep, call.address);
-            lanes[call.depth].push_back({call.entry, call.exit, name, sliceColor(name)});
+            lanes[call.depth].push_back({call.entry, call.exit, name, sliceNameHash(name), call.context});
         }
         for (const auto &wait : waits.spans)
             cpus[rows[wait.out]->cpu] = true;
@@ -1082,6 +1321,7 @@ private:
             return clipped;
         };
         const int cpuFilter = cpu->currentData().toInt();
+        const auto colorMode = ColorMode(color->currentData().toInt());
         const int visibleLevels = levels();
         auto depthLane = lanes.cbegin();
         for (int lane = 1; lane <= visibleLevels; ++lane, ++depthLane) {
@@ -1093,9 +1333,11 @@ private:
                 const auto *entry = rows[slice.entry];
                 const auto finish = rows[slice.end]->ts;
                 const bool highlight = selected == slice.entry || selected == slice.end;
-                const auto rect = box(lane, entry->ts, finish, slice.fill, slice.name, highlight);
-                const auto tip = QStringLiteral("%1\nDepth %2 · CPU %3 · %4 µs elapsed")
-                    .arg(slice.name).arg(recordedDepth).arg(entry->cpu).arg(double(finish - entry->ts) / 1000, 0, 'f', 3);
+                const auto fill = sliceColor(slice.hash, slice.context, entry->cpu, colorMode);
+                const auto rect = box(lane, entry->ts, finish, fill, slice.name, highlight);
+                const auto tip = QStringLiteral("%1\nDepth %2 · CPU %3 · %4 µs elapsed · %5")
+                    .arg(slice.name).arg(recordedDepth).arg(entry->cpu).arg(double(finish - entry->ts) / 1000, 0, 'f', 3)
+                    .arg(contextName(slice.context));
                 hits.push_back({rect, slice.entry, slice.entry, tip, entry->ts, finish});
             };
             const Slice *group = nullptr;
@@ -1260,7 +1502,7 @@ private:
     KsMainWindow *window;
     KsGLWidget *graph;
     QToolBar *controls;
-    QComboBox *task, *cpu, *depth;
+    QComboBox *task, *cpu, *depth, *color;
     QLabel *status;
 #ifdef KS_HAS_TRACE_DETAILS
     FunctionDetails *details;

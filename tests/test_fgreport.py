@@ -1,4 +1,5 @@
 """fgreport: presets, the composed funcgraph.py command, output naming, big-trace switch, real run."""
+import json
 import os
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -82,6 +83,24 @@ class FgreportTest(unittest.TestCase):
         p = self.run_fg('-p', 'zz', 't.txt', check=False)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("no preset 'zz'", p.stderr)
+
+    def test_kernelshark_preset_service(self):
+        with open(self.env['FG_CONFIG'], 'w', encoding='utf-8') as output:
+            output.write('[fgreport]\npreset = alpha\n[default]\nno-btf = true\n'
+                         '[preset alpha]\n[preset beta]\nvmlinux = /missing/vmlinux\n')
+        inspect = {'op': 'inspect', 'function': 'child', 'return_site': 'root+0x8/0x100'}
+        requests = [{'id': 0, 'op': 'presets'}, {'id': 1, **inspect},
+                    {'id': 2, **inspect, 'preset': 'beta'}, {'id': 3, **inspect, 'preset': 'unknown'},
+                    {'id': 4, **inspect, 'preset': ''}]
+        process = subprocess.run([sys.executable, SCRIPT, '_kernelshark'], env=dict(self.env, FG_PRESET='beta'),
+                                 input=''.join(json.dumps(request) + '\n' for request in requests),
+                                 capture_output=True, text=True, timeout=10, check=True)
+        catalog, default, selected, unknown, no_preset = map(json.loads, process.stdout.splitlines())
+        self.assertEqual(catalog, {'id': 0, 'presets': ['alpha', 'beta'], 'default': 'beta'})
+        self.assertEqual(default, {'id': 1, 'source': [], 'caller_source': []})
+        self.assertEqual(selected, {'id': 2, 'source': [], 'caller_source': []})
+        self.assertIn("preset 'unknown'", unknown['error'])
+        self.assertEqual(no_preset, {'id': 4, 'source': [], 'caller_source': []})
 
     def test_passthrough_and_large_offline_default(self):
         command = self.command('t.txt', '--', '--pid', '7')

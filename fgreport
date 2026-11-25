@@ -242,6 +242,9 @@ def cmd_report(argv):
 
 def main():
     argv = sys.argv[1:]
+    if argv == ['_kernelshark']:
+        from fglib.kernelshark import serve
+        return serve(config_path, lambda: default_preset(read_config()))
     if argv and argv[0] == 'init':
         return cmd_init(argv[1:])
     if argv and argv[0] == 'presets':

@@ -48,7 +48,7 @@ include scripts/uftrace.sh
 include scripts/uftrace_dist.py
 include third_party/versions.json third_party/check_pins.py third_party/README.md
 include integrations/kernelshark/CMakeLists.txt integrations/kernelshark/README.md integrations/kernelshark/funcgraph.cpp
-include integrations/kernelshark/calltree.cpp integrations/kernelshark/build.sh integrations/kernelshark/run.sh
+include integrations/kernelshark/calltree.cpp integrations/kernelshark/preset.hpp integrations/kernelshark/build.sh integrations/kernelshark/run.sh
 include integrations/kernelshark/tests/calltree_smoke.cpp integrations/kernelshark/tests/report_smoke.cpp
 recursive-include patches/uftrace *.md *.patch series
 recursive-include patches/kernelshark *.md *.patch series
