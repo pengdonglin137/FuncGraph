@@ -1,0 +1,254 @@
+Subject: [PATCH] kernelshark: add focus-scoped timeline keyboard navigation
+
+--- a/src/KsGLWidget.hpp
++++ b/src/KsGLWidget.hpp
+@@ -99,9 +99,11 @@
+ 
+ 	void wheelEvent(QWheelEvent * event);
+ 
+-	void keyPressEvent(QKeyEvent *event);
++	void keyPressEvent(QKeyEvent *event) override;
+ 
+-	void keyReleaseEvent(QKeyEvent *event);
++#define KS_HAS_TIMELINE_KEYS 1
++	void showTimelineShortcuts();
++	bool zoomToTimeRange(int64_t first, int64_t last);
+ 
+ 	void loadData(KsDataStore *data, bool resetPlots);
+ 
+@@ -234,24 +236,6 @@
+ 	 */
+ 	void notFound(uint64_t ts, int sd, int cpu, int pid);
+ 
+-	/** This signal is emitted when the Plus key is pressed. */
+-	void zoomIn();
+-
+-	/** This signal is emitted when the Minus key is pressed. */
+-	void zoomOut();
+-
+-	/** This signal is emitted when the Left Arrow key is pressed. */
+-	void scrollLeft();
+-
+-	/** This signal is emitted when the Right Arrow key is pressed. */
+-	void scrollRight();
+-
+-	/**
+-	 * This signal is emitted when one of the 4 Action keys is release
+-	 * (after being pressed).
+-	 */
+-	void stopUpdating();
+-
+ 	/**
+ 	 * This signal is emitted in the case of a double click over a visible
+ 	 * KernelShark entry.
+--- a/src/KsGLWidget.cpp
++++ b/src/KsGLWidget.cpp
+@@ -12,6 +12,8 @@
+ // OpenGL
+ #include <GL/glut.h>
+ #include <GL/gl.h>
++#include <QCursor>
++#include <QMessageBox>
+ #include <QOpenGLFunctions>
+ #include <QPainter>
+ 
+@@ -53,6 +55,9 @@
+   _dpr(1)
+ {
+ 	setMouseTracking(true);
++	setFocusPolicy(Qt::StrongFocus);
++	setAccessibleName(tr("Trace timeline"));
++	setAccessibleDescription(tr("Use W and S to zoom, A and D to pan, or press ? for timeline shortcuts."));
+ 
+ 	/*
+ 	 * Using the old Signal-Slot syntax because QWidget::update has
+@@ -406,48 +411,100 @@
+ /** Reimplemented event handler used to receive key press events. */
+ void KsGLWidget::keyPressEvent(QKeyEvent *event)
+ {
+-	if (event->isAutoRepeat())
++	if (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
++		QOpenGLWidget::keyPressEvent(event);
+ 		return;
++	}
+ 
+-	switch (event->key()) {
+-	case Qt::Key_Plus:
+-		emit zoomIn();
++	if (event->key() == Qt::Key_Question) {
++		event->accept();
++		if (!event->isAutoRepeat())
++			showTimelineShortcuts();
+ 		return;
++	}
+ 
+-	case Qt::Key_Minus:
+-		emit zoomOut();
++	const auto *histo = _model.histo();
++	if (isEmpty() || !histo->n_bins || !histo->data_size || histo->bin_size <= 0) {
++		QOpenGLWidget::keyPressEvent(event);
+ 		return;
++	}
+ 
++	const auto zoomFocus = [this, histo] {
++		const QPoint cursor = QCursor::pos();
++		const int bin = mapFromGlobal(cursor).x() - _bin0Offset();
++		if (bin < 0 || bin > int(histo->n_bins) || QApplication::widgetAt(cursor) != this)
++			return -1;
++		return qMin(bin, int(histo->n_bins) - 1);
++	};
++	const auto pan = qMax<size_t>(1, histo->n_bins * 15 / 100);
++	switch (event->key()) {
++	case Qt::Key_W:
++	case Qt::Key_Plus:
++	case Qt::Key_Equal:
++		if (histo->bin_size > 5)
++			_model.zoomIn(.20, zoomFocus());
++		break;
++	case Qt::Key_S:
++	case Qt::Key_Minus:
++		_model.zoomOut(.25, zoomFocus());
++		break;
++	case Qt::Key_A:
+ 	case Qt::Key_Left:
+-		emit scrollLeft();
+-		return;
+-
++		_model.shiftBackward(pan);
++		break;
++	case Qt::Key_D:
+ 	case Qt::Key_Right:
+-		emit scrollRight();
+-		return;
++		_model.shiftForward(pan);
++		break;
++	case Qt::Key_0:
++	case Qt::Key_Home:
++		if (!event->isAutoRepeat())
++			_model.quickZoomOut();
++		break;
++	case Qt::Key_F:
++		if (!event->isAutoRepeat() && _mState->markerAPos() >= 0 &&
++		    _mState->markerBPos() >= 0)
++			zoomToTimeRange(_mState->markerA()._ts, _mState->markerB()._ts);
++		break;
+ 
+ 	default:
+ 		QOpenGLWidget::keyPressEvent(event);
+ 		return;
+ 	}
++	event->accept();
+ }
+ 
+-/** Reimplemented event handler used to receive key release events. */
+-void KsGLWidget::keyReleaseEvent(QKeyEvent *event)
++bool KsGLWidget::zoomToTimeRange(int64_t first, int64_t last)
+ {
+-	if (event->isAutoRepeat())
+-		return;
+-
+-	if(event->key() == Qt::Key_Plus ||
+-	   event->key() == Qt::Key_Minus ||
+-	   event->key() == Qt::Key_Left ||
+-	   event->key() == Qt::Key_Right) {
+-		emit stopUpdating();
+-		return;
+-	}
++	auto *histo = _model.histo();
++	if (isEmpty() || !histo->n_bins || !histo->data_size)
++		return false;
++
++	if (last < first)
++		qSwap(first, last);
++	const auto start = histo->data[0]->ts;
++	const auto end = histo->data[histo->data_size - 1]->ts;
++	const auto padding = qMax<int64_t>(histo->n_bins, (last - first) / 20);
++	ksmodel_set_bining(histo, histo->n_bins,
++			   first - qBound<int64_t>(0, first - start, padding),
++			   last + qBound<int64_t>(0, end - last, padding));
++	_model.fill(_data);
++	return true;
++}
+ 
+-	QOpenGLWidget::keyPressEvent(event);
+-	return;
++void KsGLWidget::showTimelineShortcuts()
++{
++	QMessageBox::information(this, tr("Timeline Shortcuts"),
++		tr("Click the graph or use Tab to focus the timeline.\n\n"
++		   "W / + / =    Zoom in\n"
++		   "S / −    Zoom out\n"
++		   "A / Left    Pan left\n"
++		   "D / Right    Pan right\n"
++		   "F    Fit the selected FuncGraph interval, or markers A and B\n"
++		   "0 / Home    Fit the entire trace\n"
++		   "?    Show this help\n\n"
++		   "Zoom uses the time under the pointer on the plot, otherwise the center. "
++		   "These keys do not move the markers."));
+ }
+ 
+ /**
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -91,21 +91,6 @@
+ 	connect(&_glWindow,	&KsGLWidget::notFound,
+ 		this,		&KsTraceGraph::_resetPointer);
+ 
+-	connect(&_glWindow,	&KsGLWidget::zoomIn,
+-		this,		&KsTraceGraph::_zoomIn);
+-
+-	connect(&_glWindow,	&KsGLWidget::zoomOut,
+-		this,		&KsTraceGraph::_zoomOut);
+-
+-	connect(&_glWindow,	&KsGLWidget::scrollLeft,
+-		this,		&KsTraceGraph::_scrollLeft);
+-
+-	connect(&_glWindow,	&KsGLWidget::scrollRight,
+-		this,		&KsTraceGraph::_scrollRight);
+-
+-	connect(&_glWindow,	&KsGLWidget::stopUpdating,
+-		this,		&KsTraceGraph::_stopUpdating);
+-
+ 	_glWindow.setContextMenuPolicy(Qt::CustomContextMenu);
+ 	connect(&_glWindow,	&QWidget::customContextMenuRequested,
+ 		this,		&KsTraceGraph::_onCustomContextMenu);
+@@ -638,9 +623,7 @@
+ 
+ /**
+  * Reimplemented event handler (overriding a virtual function from QObject)
+- * used to detect the position of the mouse with respect to the Draw window and
+- * according to this position to grab / release the focus of the keyboard. The
+- * function has nothing to do with the filtering of the trace events.
++ * used to block graph interaction while the graph is busy.
+  */
+ bool KsTraceGraph::eventFilter(QObject* obj, QEvent* evt)
+ {
+@@ -649,16 +632,11 @@
+ 	    (evt->type() == QEvent::MouseButtonDblClick ||
+ 	     evt->type() == QEvent::MouseButtonPress ||
+ 	     evt->type() == QEvent::MouseButtonRelease ||
+-	     evt->type() == QEvent::MouseMove)
++	     evt->type() == QEvent::MouseMove ||
++	     evt->type() == QEvent::KeyPress)
+ 	)
+ 		return true;
+ 
+-	if (obj == &_glWindow && evt->type() == QEvent::Enter)
+-		_glWindow.setFocus();
+-
+-	if (obj == &_glWindow && evt->type() == QEvent::Leave)
+-		_glWindow.clearFocus();
+-
+ 	return QWidget::eventFilter(obj, evt);
+ }
+ 
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -529,6 +529,7 @@
+ 	help = menuBar()->addMenu("Help");
+ 	help->addAction(&_aboutAction);
+ 	help->addAction(&_contentsAction);
++	help->addAction(tr("Timeline Shortcuts"), _graph.glPtr(), &KsGLWidget::showTimelineShortcuts);
+ 	help->addAction(&_bugReportAction);
+ }
+ 

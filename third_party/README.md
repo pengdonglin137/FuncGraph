@@ -8,6 +8,7 @@ gitlinks. Normal builds never follow branches or use `git submodule update --rem
 | libtraceevent | `13701b5532e0c3295bf5670361692b0d0044228d` |
 | libtracefs | `6fad6a14ba0d4c4b437d9e4eed7098d4bb07b4fc` |
 | trace-cmd | `3ce20923b3efa60d417da7acc8a327615fbd1419` |
+| KernelShark 2.2.1 | `adbd1f326e655f6ef0c7c866580e8b13750446ab` |
 | uftrace | `842ed731248a9daded38774d8fb26c7b09474461` (upstream v0.20) |
 
 ```bash
@@ -16,10 +17,11 @@ python3 third_party/check_pins.py
 ```
 
 The checker compares **all gitlinks against the lock**, then checks selected
-initialized repositories' HEAD and tracked-source cleanliness. CI and both native
+initialized repositories' HEAD and tracked-source cleanliness. CI and the native
 build scripts run it. `--allow-uninitialized` checks gitlinks in Python-only jobs;
 it never permits a wrong initialized checkout. `--only uftrace` and
 `--only libtraceevent libtracefs trace-cmd` select native build prerequisites.
+Build the optional desktop UI with the [KernelShark integration](../integrations/kernelshark/README.md).
 
 To upgrade a dependency intentionally, choose an explicit reviewed commit,
 check it out in the submodule, stage its gitlink, and update `versions.json` in

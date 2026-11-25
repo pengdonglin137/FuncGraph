@@ -1,0 +1,260 @@
+Subject: [PATCH] kernelshark: extend a task plot inside the shared timeline
+
+--- a/src/KsGLWidget.hpp
++++ b/src/KsGLWidget.hpp
+@@ -22,6 +22,8 @@
+ #include "KsModels.hpp"
+ #include "KsDualMarker.hpp"
+ 
++class QPainter;
++
+ /** Structure describing all graphs to be plotted for a given Data stream. */
+ struct KsPerStreamPlots {
+ 	/** CPUs to be plotted. */
+@@ -176,9 +178,14 @@
+ 		return totGraphCount() * (KS_GRAPH_HEIGHT + _vSpacing) +
+ 		       comboGraphCount() * KS_GRAPH_HEIGHT +
+ 		       _comboPlots.count() * _vSpacing +
+-		       _vMargin * 2;
++		       _vMargin * 2 + taskExtensionHeight();
+ 	}
+ 
++#define KS_HAS_TASK_TRACK_EXTENSION 1
++	void setTaskExtension(int stream, int pid, int height);
++	QRect taskExtensionRect() const {return _taskExtensionRect;}
++	int taskExtensionHeight() const;
++
+ 	/** Get the device pixel ratio. */
+ 	int dpr() const {return _dpr;}
+ 
+@@ -214,6 +221,7 @@
+ 	void freePluginShapes();
+ 
+ signals:
++	void paintTaskExtension(QPainter *painter, const QRect &plot);
+ 	/**
+ 	 * This signal is emitted when the mouse moves over a visible
+ 	 * KernelShark entry.
+@@ -257,6 +265,8 @@
+ 	void updateView(size_t pos, bool mark);
+ 
+ private:
++	int _extensionStream = -1, _extensionPid = -1, _extensionHeight = 0;
++	QRect _taskExtensionRect;
+ 	QMap<int, QVector<KsPlot::Graph *>>	_graphs;
+ 
+ 	KsPlot::PlotObjList	_shapes;
+--- a/src/KsGLWidget.cpp
++++ b/src/KsGLWidget.cpp
+@@ -12,6 +12,8 @@
+ // OpenGL
+ #include <GL/glut.h>
+ #include <GL/gl.h>
++#include <QOpenGLFunctions>
++#include <QPainter>
+ 
+ // KernelShark
+ #include "libkshark-plugin.h"
+@@ -129,6 +131,17 @@
+ void KsGLWidget::paintGL()
+ {
+ 	float size = 1.5 * _dpr;
++	auto restorePlotState = [this] {
++		auto *functions = context()->functions();
++		functions->glUseProgram(0);
++		functions->glActiveTexture(GL_TEXTURE0);
++		glDisable(GL_SCISSOR_TEST);
++		ksplot_init_opengl(_dpr);
++		ksplot_resize_opengl(width(), QWidget::height());
++		glViewport(0, 0, qRound(width() * devicePixelRatioF()),
++			   qRound(QWidget::height() * devicePixelRatioF()));
++	};
++	restorePlotState();
+ 
+ 	glClear(GL_COLOR_BUFFER_BIT);
+ 
+@@ -137,6 +150,15 @@
+ 
+ 	render();
+ 
++	if (!_taskExtensionRect.isEmpty()) {
++		QPainter painter(this);
++		painter.setClipRect(QRect(0, _taskExtensionRect.y(), width(),
++					  _taskExtensionRect.height()));
++		emit paintTaskExtension(&painter, _taskExtensionRect);
++		painter.end();
++		restorePlotState();
++	}
++
+ 	/* Draw the time axis. */
+ 	_drawAxisX(size);
+ 
+@@ -176,12 +198,28 @@
+ /** Reset (empty) the widget. */
+ void KsGLWidget::reset()
+ {
++	_taskExtensionRect = {};
+ 	_streamPlots.clear();
+ 	_comboPlots.clear();
+ 	_data = nullptr;
+ 	_model.reset();
+ }
+ 
++void KsGLWidget::setTaskExtension(int stream, int pid, int height)
++{
++	_extensionStream = stream;
++	_extensionPid = pid;
++	_extensionHeight = height;
++	_taskExtensionRect = {};
++}
++
++int KsGLWidget::taskExtensionHeight() const
++{
++	auto stream = _streamPlots.constFind(_extensionStream);
++	return stream != _streamPlots.constEnd() && stream->_taskList.contains(_extensionPid)
++	       ? _extensionHeight : 0;
++}
++
+ /** Reimplemented event handler used to receive mouse press events. */
+ void KsGLWidget::mousePressEvent(QMouseEvent *event)
+ {
+@@ -662,6 +700,7 @@
+ 
+ 	/* The very first thing to do is to clean up. */
+ 	_freeGraphs();
++	_taskExtensionRect = {};
+ 
+ 	if (!_data || !_data->size())
+ 		return;
+@@ -712,6 +751,11 @@
+ 		for (auto const &pid: it.value()._taskList) {
+ 			g = lamAddGraph(sd, _newTaskGraph(sd, pid), _vSpacing);
+ 			it.value()._taskGraphs.append(g);
++			if (g && sd == _extensionStream && pid == _extensionPid && _extensionHeight > 0) {
++				_taskExtensionRect = QRect(_bin0Offset(), g->base() + 4,
++							    _model.histo()->n_bins, _extensionHeight);
++				base += _extensionHeight;
++			}
+ 		}
+ 	}
+ 
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -73,12 +73,14 @@
+ 	void update(KsDataStore *data);
+ 
+ 	void updateGeom();
++	void scrollToTaskExtension();
+ 
+ 	void resizeEvent(QResizeEvent* event) override;
+ 
+ 	bool eventFilter(QObject* obj, QEvent* evt) override;
+ 
+ signals:
++	void prepareTaskContextMenu(QMenu *menu, int stream, int pid);
+ 	/**
+ 	 * This signal is emitted in the case of a right mouse button click or
+ 	 * in the case of a double click over an empty area (no visible
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -9,6 +9,8 @@
+  *  @brief   KernelShark Trace Graph widget.
+  */
+ 
++#include <QScrollBar>
++
+ // KernelShark
+ #include "KsUtils.hpp"
+ #include "KsDualMarker.hpp"
+@@ -559,6 +561,14 @@
+ 		}
+ }
+ 
++void KsTraceGraph::scrollToTaskExtension()
++{
++	_glWindow.render();
++	const auto rect = _glWindow.taskExtensionRect();
++	if (!rect.isEmpty())
++		_scrollArea.verticalScrollBar()->setValue(rect.top() - KS_GRAPH_HEIGHT - 10);
++}
++
+ /** Update the geometry of the widget. */
+ void KsTraceGraph::updateGeom()
+ {
+@@ -737,12 +747,14 @@
+ void KsTraceGraph::_onCustomContextMenu(const QPoint &point)
+ {
+ 	KsQuickMarkerMenu *menu(nullptr);
+-	int sd, cpu, pid;
++	int sd = -1, cpu = -1, pid = -1;
+ 	size_t row;
+ 	bool found;
+ 
+ 	found = _glWindow.find(point, 20, true, &row);
+ 	if (found) {
++		sd = _data->rows()[row]->stream_id;
++		pid = _data->rows()[row]->pid;
+ 		/* KernelShark entry has been found under the cursor. */
+ 		KsQuickContextMenu *entryMenu;
+ 		menu = entryMenu = new KsQuickContextMenu(_mState, _data, row,
+@@ -797,6 +809,8 @@
+ 	}
+ 
+ 	if (menu) {
++		if (pid > 0)
++			emit prepareTaskContextMenu(menu, sd, pid);
+ 		connect(menu,	&KsQuickMarkerMenu::deselect,
+ 			this,	&KsTraceGraph::deselect);
+ 
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -125,6 +125,7 @@
+ 	void traceRowsLoading();
+ 	void traceRowsLoaded();
+ 	void traceWindowClosing();
++	void traceRowRevealed(size_t row);
+ 
+ private:
+ 	QSplitter	_splitter;
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -581,6 +581,7 @@
+ 		_mState.updateMarkers(_data, _graph.glPtr());
+ 	}
+ 	_view.showRow(row, true);
++	emit traceRowRevealed(row);
+ }
+ 
+ /** Select given kshark_entry with a given maker. */
+--- a/src/KsDualMarker.hpp
++++ b/src/KsDualMarker.hpp
+@@ -223,6 +223,7 @@
+ 	DualMarkerState	 _markState;
+ 
+ 	KsGraphMark	 _markA, _markB;
++	ssize_t _reportedA = -1, _reportedB = -1;
+ 
+ 	QShortcut        _scCtrlA, _scCtrlB;
+ 
+--- a/src/KsDualMarker.cpp
++++ b/src/KsDualMarker.cpp
+@@ -229,6 +229,7 @@
+ 	_labelMA.setText("");
+ 	_labelMB.setText("");
+ 	_labelDelta.setText("");
++	_reportedA = _reportedB = -1;
+ 	emit markersChanged();
+ }
+ 
+@@ -363,5 +364,10 @@
+ 	} else {
+ 		_labelDelta.clear();
+ 	}
+-	emit markersChanged();
++	const auto rowA = markerAPos(), rowB = markerBPos();
++	if (_reportedA != rowA || _reportedB != rowB) {
++		_reportedA = rowA;
++		_reportedB = rowB;
++		emit markersChanged();
++	}
+ }

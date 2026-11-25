@@ -1,0 +1,154 @@
+Subject: [PATCH] kernelshark: use a collapsible tabbed trace details panel
+
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+index b035f99db9a3..9f780b1b1330 100644
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -15,6 +15,9 @@
+ // Qt
+ #include <QMainWindow>
+ #include <QLocalServer>
++#include <QStackedWidget>
++#include <QTabBar>
++#include <QToolButton>
+ 
+ // KernelShark
+ #include "KsTraceViewer.hpp"
+@@ -121,6 +124,10 @@ public:
+ 	KsDualMarkerSM *traceMarkers() {return &_mState;}
+ 	void revealTraceRow(size_t row);
+ 
++#define KS_HAS_TRACE_DETAILS 1
++	void addTraceDetailsTab(QWidget *page, const QString &title);
++	void showTraceDetailsTab(QWidget *page);
++
+ signals:
+ 	void traceRowsLoading();
+ 	void traceRowsLoaded();
+@@ -129,6 +136,12 @@ signals:
+ 
+ private:
+ 	QSplitter	_splitter;
++	QWidget		_traceDetails;
++	QTabBar		_traceDetailsTabs;
++	QStackedWidget	_traceDetailsPages;
++	QToolButton	_traceDetailsToggle;
++	int		_traceDetailsHeight = 0;
++	bool		_traceDetailsInitialized = false;
+ 
+ 	/** GUI session. */
+ 	KsSession	_session;
+@@ -291,6 +304,9 @@ private:
+ 	void _readSocket();
+ 
+ 	void _splitterMoved(int pos, int index);
++	void _initTraceDetails();
++	void _setTraceDetailsExpanded(bool expanded);
++	void showEvent(QShowEvent *event) override;
+ 
+ 	void _createActions();
+ 
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index 5096705bbc0a..165599e1401e 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -85,7 +85,7 @@ KsMainWindow::KsMainWindow(QWidget *parent)
+ 		_rootWarning();
+ 
+ 	_splitter.addWidget(&_graph);
+-	_splitter.addWidget(&_view);
++	_initTraceDetails();
+ 	setCentralWidget(&_splitter);
+ 
+ 	/*
+@@ -161,6 +161,90 @@ KsMainWindow::KsMainWindow(QWidget *parent)
+ 	_resizeEmpty();
+ }
+ 
++void KsMainWindow::_initTraceDetails()
++{
++	_traceDetailsTabs.setObjectName(QStringLiteral("trace-details-tabs"));
++	_traceDetailsTabs.setAccessibleName(tr("Trace details tabs"));
++	_traceDetailsTabs.setExpanding(false);
++	_traceDetailsTabs.setDrawBase(false);
++	_traceDetailsToggle.setObjectName(QStringLiteral("trace-details-toggle"));
++	_traceDetailsToggle.setText(tr("Hide details"));
++	auto *header = new QHBoxLayout;
++	header->setContentsMargins(0, 0, 4, 0);
++	header->addWidget(&_traceDetailsTabs, 1, Qt::AlignBottom);
++	header->addWidget(&_traceDetailsToggle);
++	auto *layout = new QVBoxLayout(&_traceDetails);
++	layout->setContentsMargins(0, 0, 0, 0);
++	layout->setSpacing(0);
++	layout->addLayout(header);
++	layout->addWidget(&_traceDetailsPages, 1);
++	_traceDetails.setObjectName(QStringLiteral("trace-details"));
++	addTraceDetailsTab(&_view, tr("Events"));
++	connect(&_traceDetailsTabs, &QTabBar::currentChanged, this, [this](int index) {
++		_traceDetailsPages.setCurrentIndex(index);
++		_setTraceDetailsExpanded(true);
++	});
++	connect(&_traceDetailsTabs, &QTabBar::tabBarClicked, this, [this](int index) {
++		if (index >= 0)
++			_setTraceDetailsExpanded(true);
++	});
++	connect(&_traceDetailsToggle, &QToolButton::clicked, this, [this] {
++		_setTraceDetailsExpanded(_traceDetailsPages.isHidden());
++	});
++	_splitter.addWidget(&_traceDetails);
++	_splitter.setChildrenCollapsible(false);
++	_splitter.setStretchFactor(0, 2);
++	_splitter.setStretchFactor(1, 1);
++}
++
++void KsMainWindow::addTraceDetailsTab(QWidget *page, const QString &title)
++{
++	if (_traceDetailsPages.indexOf(page) < 0) {
++		_traceDetailsPages.addWidget(page);
++		_traceDetailsTabs.addTab(title);
++	}
++}
++
++void KsMainWindow::showTraceDetailsTab(QWidget *page)
++{
++	const int index = _traceDetailsPages.indexOf(page);
++	if (index < 0)
++		return;
++	_traceDetailsTabs.setCurrentIndex(index);
++	_setTraceDetailsExpanded(true);
++}
++
++void KsMainWindow::_setTraceDetailsExpanded(bool expanded)
++{
++	if (expanded == !_traceDetailsPages.isHidden())
++		return;
++
++	if (!expanded)
++		_traceDetailsHeight = _traceDetails.height();
++	_traceDetailsPages.setVisible(expanded);
++	_traceDetailsToggle.setText(expanded ? tr("Hide details") : tr("Show details"));
++	const int available = _splitter.height() - _splitter.handleWidth();
++	if (expanded) {
++		_traceDetails.setMaximumHeight(QWIDGETSIZE_MAX);
++		const int height = qMin(_traceDetailsHeight, available / 2);
++		_splitter.setSizes({available - height, height});
++	} else {
++		const int header = _traceDetails.sizeHint().height();
++		_traceDetails.setMaximumHeight(header);
++		_splitter.setSizes({available - header, header});
++	}
++}
++
++void KsMainWindow::showEvent(QShowEvent *event)
++{
++	QMainWindow::showEvent(event);
++	if (!_traceDetailsInitialized) {
++		_traceDetailsInitialized = true;
++		const int height = _splitter.height();
++		_splitter.setSizes({height * 2 / 3, height / 3});
++	}
++}
++
+ /** Destroy KernelShark Main window. */
+ KsMainWindow::~KsMainWindow()
+ {

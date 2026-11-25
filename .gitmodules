@@ -10,3 +10,6 @@
 [submodule "third_party/uftrace"]
 	path = third_party/uftrace
 	url = https://github.com/namhyung/uftrace.git
+[submodule "third_party/kernelshark"]
+	path = third_party/kernelshark
+	url = https://git.kernel.org/pub/scm/utils/trace-cmd/kernel-shark.git
