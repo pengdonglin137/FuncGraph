@@ -107,6 +107,10 @@ Open a trace-cmd recording in the repository build. Right-click a task track (or
 
 在仓库版打开 trace-cmd 记录后，右击任务轨道，或 CPU 轨道上该任务的事件，选择 **Expand FuncGraph Timeline**。也可以从 **Tools → FuncGraph Timeline** 打开，再用工具栏下拉列表选择任务、CPU 和深度。一次展开一个任务；函数按入口 CPU 筛选，等待段按切出 CPU 筛选。
 
+When opening from **Tools**, the timeline starts with the task from the selected function or scheduling event in **Events**, without selecting a slice or fitting its interval. Wake-up and blocked-reason events use the affected task; `sched_switch` prefers the outgoing task. Use **Inspect** instead to jump to the exact interval or choose the incoming task. With no relevant event selected, the timeline follows the active A/B marker if set; otherwise it prefers the earliest task with a recorded function entry followed by a return event. Only complete calls become slices.
+
+从 **Tools** 打开时，优先沿用 **Events** 选中的函数或调度事件所对应的任务，不自动选中切片或缩放到该区间。唤醒和阻塞原因事件按受影响的任务定位；`sched_switch` 优先用切出任务。要跳到具体区间或选择切入任务，请使用 **Inspect**。未选中相关事件时，优先沿用已设置的活动 A/B 标记；否则选用最早有函数入口、且之后有返回事件的任务。时间轴仍只为完整调用绘制切片。
+
 **Call depth** defaults to **All levels** and shows the number of available call levels for the selected task. Scroll down to see deeper lanes, or choose a smaller number for a compact view. **Call depth** 默认显示全部可用层级，并标出当前任务的层数。向下滚动可看更深的调用，也可主动选择较少层数，让时间轴更紧凑。
 
 Very tall timelines keep every level scrollable while using a viewport-sized OpenGL surface. 深层时间轴不必分配整张画布大小的 OpenGL 缓冲区，仍可滚动到任意已记录层级。
@@ -115,9 +119,13 @@ Very tall timelines keep every level scrollable while using a viewport-sized Ope
 
 Open **Task** to search by a substring of the task name or an exact PID. **Function events only** hides tasks without recorded function entry events; uncheck it for scheduling-only traces. Click a result or use the arrow keys and `Enter`. `Esc` closes the picker without switching tasks.
 
-If finding tasks or preparing the selected task takes longer than a moment, a progress banner appears above the timeline controls without covering the tracks. If the task has no complete calls or off-CPU waits, the banner explains why no FuncGraph lanes were added. You can still use the native tracks or choose another task.
+If multiple streams contain tasks, use **All streams** to narrow the list by recording or buffer. When an exact PID is present in multiple streams, the current task stays highlighted if it still matches; press `Enter` to confirm, or choose the other stream explicitly.
 
-查找任务或准备所选任务耗时较长时，时间轴工具栏上方会显示进度，不遮挡已有轨道。如果任务没有完整的函数调用或离 CPU 等待，横幅会说明为什么没有添加 FuncGraph 轨道。期间仍可操作原生轨道或切换任务。
+多个流含有任务时，可用 **All streams** 下拉框按记录或缓冲区缩小范围。精确搜索的 PID 在多个流中出现时，若当前任务仍匹配，默认高亮当前任务；可按 `Enter` 确认，或显式选择另一流。
+
+If finding tasks or preparing the selected task takes longer than a moment, a progress banner appears above the timeline controls without covering the tracks. **Cancel** stops preparation and closes the FuncGraph timeline without closing the recording or moving the A/B markers. If the task has no complete calls or off-CPU waits, a notice explains why no lanes were added. You can still use the native tracks or choose another task.
+
+查找任务或准备所选任务耗时较长时，时间轴工具栏上方会显示进度，不遮挡已有轨道。点击 **Cancel** 会停止准备并收起 FuncGraph 时间轴，不会关闭记录或移动 A/B 标记。如果任务没有完整的函数调用或离 CPU 等待，提示会说明为什么没有添加轨道。期间仍可操作原生轨道或切换任务。
 
 **Color** defaults to **Context**, using the HTML Timeline’s light palette for recorded task (blue), SoftIRQ (green), HardIRQ (orange), and NMI (purple) contexts. You can instead color by **Function** or entry **CPU**. An individual call keeps its color when you zoom; gray groups represent multiple calls too close to draw separately.
 
@@ -534,6 +542,10 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用同一份记录加 `--task-picker` 可验证任务查找、仅函数事件筛选及鼠标和键盘选择。 Use `--task-picker` with the same fixture to check search, function-event filtering, and mouse and keyboard selection.
 
+同一份记录用 `--task-picker-streams` 验证追加记录后按流筛选、同 PID 的准确选择和重载清理。 Use `--task-picker-streams` with the same fixture to verify stream labels, exact selection of duplicate PIDs, and filter reset on reload.
+
+Use `container(args=False, warmup_pages=1, extra_graph_tasks=1, sched=True, blocked_reason=True, sched_scale=1000)` with `--initial-timeline-task` to verify the initial task and that opening from Tools preserves the Events selection, time window, and markers. 用该混合样本和选项验证 Tools 打开时的任务选择，以及 Events 选中行、时间窗和 A/B 标记保持不变。
+
 Verify timeline feedback with the dense-call fixture and an empty-task fixture / 用密集调用和空任务样本验证时间轴反馈：
 
 ```bash
@@ -554,7 +566,9 @@ For a real recording, use `--task-revisit=PID` with a function-graph task that f
 
 `--task-first-switch=PID` 测量第一次切换到指定任务的索引和显示耗时，不含文件打开及首次任务发现。验证稀疏区间之间的等待配对，用 `container(gap_wait=True, sched=True, blocked_reason=True, sched_only=True, sched_scale=1000)` 和 `--wait-details=gapped`；改用 `container(gap_wait=True, sched=True, blocked_reason=True, lost=2)` 和 `--wait-details=gapped-lost`，验证丢失事件打断调用与等待配对。
 
-给上述仅调度样本增加 `sched_noise_pages=13000`，可在前面加入 65 万次无关的调度切换。用 `--task-first-switch=42` 测量切换耗时，用 `--wait-details=gapped` 验证调度缓存满后仍能配对末尾的阻塞和唤醒事件。
+给上述仅调度样本增加 `sched_noise_pages=13000`，可在前面加入 65 万次无关的调度切换。每次切换任务时都会按顺序经过该流的全部 `sched_switch` 事件，因此可以按流复用紧凑的路由缓存，只保存已成功解码的连续前缀。缓存的条目数据共限 8 MiB；超过容量或解码失败后的事件仍从记录读取。
+
+用 `--task-first-switch=42` 测量切换耗时；再用 `--wait-details=gapped` 确认末尾的阻塞和唤醒事件仍精确配对。将 `sched_noise_pages` 增至 `22500`（112.5 万次切换）复测，覆盖缓存装不下的尾部。 Add `sched_noise_pages=13000` to benchmark a warmed switch-routing cache, or `22500` to exceed it. `--task-first-switch=42` times the new task index; `--wait-details=gapped` verifies the exact wait endpoints after the noise in either case.
 
 Test discovery and rendering beyond the former two-million-row cutoff / 验证能定位并渲染原来 200 万条限制之后的任务：
 

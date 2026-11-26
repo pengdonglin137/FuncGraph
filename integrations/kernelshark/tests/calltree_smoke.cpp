@@ -1046,20 +1046,29 @@ void verifyLateTask(KsMainWindow &window)
 
 void verifyTimelineNotice(KsMainWindow &window, bool slow)
 {
+    auto *banner = window.findChild<QFrame *>(QStringLiteral("funcgraph-timeline-index-banner"));
     auto *notice = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-index-notice"));
+    auto *cancel = window.findChild<QPushButton *>(QStringLiteral("funcgraph-timeline-cancel-indexing"));
+    auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-status"));
     auto *tasks = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    auto *cpus = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
     auto *toolbar = window.findChild<QToolBar *>(QStringLiteral("funcgraph-timeline-toolbar"));
     auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
     const auto *data = window.traceDataStore();
     auto *graph = window.graphPtr()->glPtr();
-    require(notice && tasks && toolbar && find && data->size() > 0 &&
-            notice->isHidden() && notice->testAttribute(Qt::WA_TransparentForMouseEvents),
+    require(banner && notice && cancel && status && tasks && cpus && toolbar && find && data->size() > 0 &&
+            banner->isHidden() && notice->testAttribute(Qt::WA_TransparentForMouseEvents),
             "the timeline notice must start hidden and leave mouse input to the graph");
     window.resize(640, window.height());
     const int stream = data->rows()[0]->stream_id;
     window.graphPtr()->addTaskPlot(stream, 42);
     if (!slow)
         window.graphPtr()->addTaskPlot(stream, 7);
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    auto *markers = window.traceMarkers();
+    const auto savedMarkers = std::make_pair(markers->markerAPos(), markers->markerBPos());
+    const auto selected = window.viewPtr()->selectedRow();
     QTest::qWait(35);
     QMenu context;
     window.graphPtr()->prepareTaskContextMenu(&context, stream, slow ? 42 : 7);
@@ -1069,7 +1078,7 @@ void verifyTimelineNotice(KsMainWindow &window, bool slow)
     QApplication::processEvents();
     const auto view = std::make_pair(histo->min, histo->max);
     const auto bins = histo->n_bins;
-    require(notice->isHidden(), "timeline notice flashed before the delay elapsed");
+    require(banner->isHidden(), "timeline notice flashed before the delay elapsed");
     if (slow) {
         waitFor([&] { return notice->isVisible(); }, "a slow task did not show progress inside the timeline", 15000);
         require(!find->isEnabled() && !notice->text().isEmpty() && graph->taskExtensionHeight() == 0,
@@ -1079,26 +1088,27 @@ void verifyTimelineNotice(KsMainWindow &window, bool slow)
                 "the incomplete task did not explain why it has no lanes");
         require(!find->isEnabled() && graph->taskExtensionHeight() == 0, "an empty task should not allocate blank FuncGraph lanes");
     }
-    const auto *surface = notice->parentWidget();
+    const auto *surface = banner->parentWidget();
     const auto *ruler = window.graphPtr()->findChild<QWidget *>(QStringLiteral("trace-time-ruler"));
     QApplication::processEvents();
-    require(surface && ruler && surface->rect().contains(notice->geometry()) &&
-            notice->geometry().bottom() < ruler->mapTo(surface, QPoint()).y(),
+    require(surface && ruler && surface->rect().contains(banner->geometry()) &&
+            banner->geometry().bottom() < ruler->mapTo(surface, QPoint()).y(),
             "the notice clipped or covered the timestamp ruler");
+    require(cancel->isVisible() == slow && (!slow || banner->rect().contains(cancel->geometry())) &&
+            status->toolTip() == notice->text(), "cancel affordance or toolbar tooltip did not match the banner state");
+    require(!cpus->isEnabled() && cpus->currentText() == QStringLiteral("All CPUs"),
+            "the CPU picker was blank or showed stale choices before lanes were available");
     if (const auto screenshot = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !screenshot.isEmpty()) {
         notice->repaint();
         require(window.screen()->grabWindow(window.winId()).save(screenshot), "could not save the timeline notice screenshot");
     }
     if (slow) {
-        QAction *toggle = nullptr;
-        for (auto *action : window.findChildren<QAction *>())
-            if (action->text() == QStringLiteral("FuncGraph Timeline") && action->isVisible())
-                toggle = action;
-        require(toggle, "could not find the timeline toggle to cancel discovery");
-        toggle->trigger();
-        require(!toolbar->isVisible() && notice->isHidden(), "closing the timeline left progress on screen");
+        QTest::mouseClick(cancel, Qt::LeftButton);
+        require(!toolbar->isVisible() && banner->isHidden(), "cancelling the timeline left progress on screen");
         QTest::qWait(150);
-        require(notice->isHidden() && graph->taskExtensionHeight() == 0, "cancelled indexing published a stale notice or lanes");
+        require(banner->isHidden() && graph->taskExtensionHeight() == 0, "cancelled indexing published a stale notice or lanes");
+        require(savedMarkers == std::make_pair(markers->markerAPos(), markers->markerBPos()) &&
+                window.viewPtr()->selectedRow() == selected, "cancelling indexing changed the Events selection or markers");
         expandTask(window, stream, 42, 15000);
     } else {
         const int completeTask = tasks->findData(QVariantList{stream, 42});
@@ -1106,11 +1116,11 @@ void verifyTimelineNotice(KsMainWindow &window, bool slow)
         tasks->setCurrentIndex(completeTask);
         waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "switching from an empty task did not render calls");
     }
-    require(notice->isHidden() && find->isEnabled(), "ready task left the notice visible or search disabled");
+    require(banner->isHidden() && find->isEnabled(), "ready task left the notice visible or search disabled");
     if (view != std::make_pair(histo->min, histo->max))
         qWarning() << "Timeline notice range" << view << std::make_pair(histo->min, histo->max) << "bins" << bins << histo->n_bins;
     require(view == std::make_pair(histo->min, histo->max), "timeline notice changed the time window");
-    qInfo("PASS timeline notice (%s): clear, non-interactive feedback in a narrow window", slow ? "progress" : "empty");
+    qInfo("PASS timeline notice (%s): unobstructed feedback and appropriate actions in a narrow window", slow ? "progress" : "empty");
 }
 
 #ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
@@ -1599,6 +1609,77 @@ void verifyDenseCalls(KsMainWindow &window)
 
 enum class RevisitMode { Cached, Baseline, Oversized, FirstSwitch };
 
+void verifyInitialTimelineTask(KsMainWindow &window)
+{
+    const auto *data = window.traceDataStore();
+    require(data->size() > 0 && data->rows()[0]->pid == 7, "expected an entry-only task at the start of the trace");
+    const int stream = data->rows()[0]->stream_id;
+    const auto findRow = [data](int pid, const QString &name = {}, const char *field = nullptr) {
+        for (ssize_t row = 0; row < data->size(); ++row) {
+            const auto *entry = data->rows()[row];
+            if (!name.isEmpty()) {
+                const std::unique_ptr<char, decltype(&std::free)> event(kshark_get_event_name(entry), std::free);
+                if (!QString::fromUtf8(event.get()).endsWith(name))
+                    continue;
+            }
+            int64_t eventPid = entry->pid;
+            if ((!field || kshark_read_event_field_int(entry, field, &eventPid) == 0) && eventPid == pid)
+                return row;
+        }
+        return ssize_t(-1);
+    };
+    const auto root = findRow(42), peer = findRow(51);
+    const auto wake = findRow(43, QStringLiteral("sched_wakeup"));
+    const auto switchOut = findRow(43, QStringLiteral("sched_switch"), "prev_pid");
+    require(root >= 0 && peer >= 0 && wake >= 0 && switchOut >= 0, "missing call or scheduling events in the initial-task fixture");
+
+    const auto actions = window.findChildren<QAction *>();
+    const auto toggle = std::find_if(actions.cbegin(), actions.cend(), [](const QAction *action) {
+        return action->text() == QStringLiteral("FuncGraph Timeline") && action->isVisible();
+    });
+    auto *task = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    auto *toolbar = window.findChild<QToolBar *>(QStringLiteral("funcgraph-timeline-toolbar"));
+    auto *notice = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-index-notice"));
+    require(toggle != actions.cend() && task && toolbar && notice, "missing the timeline toggle, task selector or notice");
+    for (const int pid : {42, 43, 51})
+        window.graphPtr()->addTaskPlot(stream, pid);
+    auto *graph = window.graphPtr()->glPtr();
+    auto *viewer = window.viewPtr();
+    const auto *histo = graph->model()->histo();
+    auto *markers = window.traceMarkers();
+    const auto check = [&](int pid, bool hasLanes = true) {
+        const auto selection = viewer->selectedRow();
+        const auto range = std::make_pair(histo->min, histo->max);
+        const auto markerA = markers->markerAPos(), markerB = markers->markerBPos();
+        (*toggle)->trigger();
+        waitFor([&] { return hasLanes ? graph->taskExtensionHeight() > 0 : notice->isVisible(); },
+                qPrintable(QStringLiteral("initial task for row %1 (expected PID %2) did not show lanes or explain their absence")
+                               .arg(selection).arg(pid)));
+        require(task->currentData().toList() == QVariantList{stream, pid}, "timeline opened the wrong initial task");
+        require(viewer->selectedRow() == selection && range == std::make_pair(histo->min, histo->max) &&
+                markers->markerAPos() == markerA && markers->markerBPos() == markerB,
+                "opening the task changed the Events selection, time range or A/B markers");
+        (*toggle)->trigger();
+        require(!toolbar->isVisible(), "Tools action stopped toggling the timeline closed");
+    };
+
+    viewer->clearSelection();
+    require(markers->markerAPos() < 0 && markers->markerBPos() < 0, "expected no initial markers");
+    check(42);
+    window.markEntry(root, DualMarkerState::A);
+    window.revealTraceRow(peer);
+    require(viewer->selectedRow() == peer, "fixture did not select the peer call");
+    check(51);
+    window.markEntry(peer, DualMarkerState::A);
+    window.revealTraceRow(wake);
+    check(42);
+    window.revealTraceRow(switchOut);
+    check(43, false);
+    viewer->clearSelection();
+    check(51);
+    qInfo("PASS initial timeline task: useful fallback, selected call, wake target, outgoing task, and active marker");
+}
+
 void verifyTaskPicker(KsMainWindow &window, const QString &file)
 {
     const auto *data = window.traceDataStore();
@@ -1668,6 +1749,90 @@ void verifyTaskPicker(KsMainWindow &window, const QString &file)
     require(!popup->isVisible() && query->text().isEmpty() && !calls->isChecked(), "a new trace inherited a stale picker filter");
     qInfo("PASS task picker: mouse and keyboard, name and exact PID, function filter, cancel, and reload");
 }
+
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+void verifyTaskPickerStreams(KsMainWindow &window, const QString &file)
+{
+    const auto *data = window.traceDataStore();
+    require(data->size() > 0, "stream picker requires a function trace");
+    const int firstStream = data->rows()[0]->stream_id;
+    expandTask(window, firstStream, 42);
+    auto *task = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    auto *popup = window.findChild<QWidget *>(QStringLiteral("funcgraph-task-picker"));
+    auto *query = window.findChild<QLineEdit *>(QStringLiteral("funcgraph-task-picker-query"));
+    auto *results = window.findChild<QListView *>(QStringLiteral("funcgraph-task-picker-results"));
+    auto *streams = window.findChild<QComboBox *>(QStringLiteral("funcgraph-task-picker-streams"));
+    auto *calls = window.findChild<QCheckBox *>(QStringLiteral("funcgraph-task-picker-calls"));
+    require(task && popup && query && results && streams && calls && streams->isHidden(),
+            "single-stream picker exposed a redundant stream filter");
+
+    QTemporaryDir directory;
+    const auto extra = directory.filePath(QStringLiteral("second-recording.dat"));
+    require(directory.isValid() && QFile::copy(file, extra), "could not prepare the second recording");
+    const int firstCount = task->count();
+    window.appendDataFile(extra);
+    auto *graph = window.graphPtr()->glPtr();
+    waitFor([&] { return task->count() == 2 * firstCount && graph->taskExtensionHeight() > 0; },
+            "appending did not repopulate the multi-stream task picker");
+    const auto second = std::find_if(data->rows(), data->rows() + data->size(),
+        [firstStream](const kshark_entry *entry) { return entry->stream_id != firstStream && entry->pid == 42; });
+    require(second != data->rows() + data->size(), "appended stream did not contain the same PID");
+    const int secondStream = (*second)->stream_id;
+    const int secondChoice = streams->findData(secondStream);
+    require(streams->count() == 3 && secondChoice > 0 &&
+            streams->itemText(secondChoice).contains(QStringLiteral("second-recording.dat")) &&
+            streams->itemData(secondChoice, Qt::ToolTipRole).toString().contains(extra),
+            "stream choices did not identify the appended recording");
+    window.graphPtr()->addTaskPlot(secondStream, 42);
+    QApplication::processEvents();
+    const auto *histo = graph->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    const QVariantList firstKey{firstStream, 42}, secondKey{secondStream, 42};
+    const auto selectedTask = [&] { return task->currentData().toList(); };
+    const auto highlighted = [&] { return results->currentIndex().data(Qt::UserRole).toList(); };
+    const auto open = [&] {
+        task->showPopup();
+        waitFor([&] { return popup->isVisible() && streams->isVisible() && query->hasFocus(); }, "could not open the stream picker");
+    };
+
+    open();
+    query->setText(QStringLiteral("42"));
+    require(results->model()->rowCount() == 2 && highlighted() == firstKey && selectedTask() == firstKey,
+            "exact PID search did not expose both copies and keep the active one highlighted");
+    clickComboItem(streams, secondChoice);
+    require(popup->isVisible() && results->model()->rowCount() == 1 && highlighted() == secondKey && selectedTask() == firstKey,
+            "mouse stream filtering closed the picker or changed the active task before confirmation");
+    if (const auto screenshot = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !screenshot.isEmpty())
+        require(popup->grab().save(screenshot), "could not save stream picker screenshot");
+    QTest::mouseClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, results->visualRect(results->currentIndex()).center());
+    waitFor([&] { return !popup->isVisible() && selectedTask() == secondKey && graph->taskExtensionHeight() > 0; },
+            "mouse confirmation selected the same PID in the wrong stream");
+
+    open();
+    require(streams->currentData().toInt() == secondStream, "reopening the picker lost the stream scope");
+    streams->setFocus();
+    QTest::keyClick(streams, Qt::Key_Home);
+    require(streams->currentData().toInt() == -1, "keyboard could not clear the stream scope");
+    query->setFocus();
+    query->setText(QStringLiteral("42"));
+    require(results->model()->rowCount() == 2 && highlighted() == secondKey,
+            "exact PID search highlighted the first stream instead of the current one");
+    QTest::keyClick(query, Qt::Key_Return);
+    require(!popup->isVisible() && selectedTask() == secondKey, "Enter switched away from the current stream");
+
+    open();
+    clickComboItem(streams, secondChoice);
+    calls->click();
+    query->setText(QStringLiteral("43"));
+    require(results->model()->rowCount() == 0, "stream and function-event filters did not combine");
+    require(range == std::make_pair(histo->min, histo->max), "selecting a duplicate PID shifted the time window");
+    window.loadDataFile(file);
+    waitFor([&] { return task->count() == firstCount && graph->taskExtensionHeight() > 0; }, "reloading did not refresh task choices");
+    require(!popup->isVisible() && streams->isHidden() && streams->currentData().toInt() == -1,
+            "reloading inherited the old stream filter");
+    qInfo("PASS multi-stream task picker: duplicate PID, stream labels, mouse and keyboard, combined filters, reload");
+}
+#endif
 
 void verifyEventColumnFit(KsMainWindow &window)
 {
@@ -2103,9 +2268,10 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
 #ifdef KS_HAS_TRACE_DETAILS
     require(detailTitle->text() == QStringLiteral("Selection details"), "old inspection survived a trace reload");
 #endif
+    const auto reopened = tasks->currentIndex();
     selectTask(taskIndex(54), false);
     finish();
-    selectTask(taskIndex(pid), false);
+    selectTask(taskIndex(pid), reopened == taskIndex(pid));
     finish();
     auto *store = window.findChild<KsDataStore *>();
     require(store == data, "could not locate the data store for in-place reload");
@@ -7509,11 +7675,23 @@ done
             window.close();
             return;
         }
+        if (option == QStringLiteral("--initial-timeline-task")) {
+            verifyInitialTimelineTask(window);
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--task-picker")) {
             verifyTaskPicker(window, QString::fromLocal8Bit(argv[2]));
             window.close();
             return;
         }
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+        if (option == QStringLiteral("--task-picker-streams")) {
+            verifyTaskPickerStreams(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+#endif
         if (option == QStringLiteral("--large-catalog")) {
             verifyLargeCatalog(window, QString::fromLocal8Bit(argv[2]));
             window.close();

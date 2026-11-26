@@ -27,6 +27,7 @@
 #include <QDockWidget>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QHash>
@@ -1045,15 +1046,14 @@ SchedulingEvents schedulingEvents(tep_handle *tep)
 }
 
 struct SwitchRoute {
-    ssize_t row;
     int previous, next;
 
     bool switchesOut(int pid) const { return previous == pid && next != pid; }
 };
 
 struct SwitchRouting {
-    static constexpr size_t maxRoutes = 512 * 1024;
-    std::map<int, std::deque<SwitchRoute>> streams;
+    static constexpr size_t maxRoutes = (8 * 1024 * 1024) / sizeof(SwitchRoute);
+    std::map<int, std::deque<SwitchRoute>> prefixes;
     size_t count = 0;
 };
 
@@ -1064,13 +1064,12 @@ public:
     WaitIndex finish() { result.partial |= waiting.out >= 0; return std::move(result); }
 
 private:
-    const SwitchRoute *knownRoute(ssize_t row);
     void completeWait(kshark_entry **rows, ssize_t row);
-    void readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_record *record, const SwitchRoute *known);
+    void readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_record *record, size_t ordinal, const SwitchRoute *known);
 
     SwitchRouting &routing;
     std::deque<SwitchRoute> &routes;
-    size_t routeCursor = 0;
+    size_t nextSwitchOrdinal = 0;
     StreamEvents stream;
     SchedulingEvents events;
     tep_event *switchEvent = nullptr;
@@ -1080,7 +1079,7 @@ private:
 };
 
 WaitScanner::WaitScanner(int streamId, SwitchRouting &routing)
-    : routing(routing), routes(routing.streams[streamId])
+    : routing(routing), routes(routing.prefixes[streamId])
 {
     kshark_context *context = nullptr;
     if (!kshark_instance(&context))
@@ -1096,13 +1095,6 @@ WaitScanner::WaitScanner(int streamId, SwitchRouting &routing)
     }
 }
 
-const SwitchRoute *WaitScanner::knownRoute(ssize_t row)
-{
-    while (routeCursor < routes.size() && routes[routeCursor].row < row)
-        ++routeCursor;
-    return routeCursor < routes.size() && routes[routeCursor].row == row ? &routes[routeCursor] : nullptr;
-}
-
 void WaitScanner::completeWait(kshark_entry **rows, ssize_t row)
 {
     if (waiting.out < 0)
@@ -1113,9 +1105,9 @@ void WaitScanner::completeWait(kshark_entry **rows, ssize_t row)
     waiting = {};
 }
 
-void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_record *record, const SwitchRoute *known)
+void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_record *record, size_t ordinal, const SwitchRoute *known)
 {
-    SwitchRoute route{row, -1, -1};
+    SwitchRoute route{-1, -1};
     if (known) {
         route = *known;
     } else {
@@ -1130,9 +1122,8 @@ void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_reco
         };
         route.previous = taskId(previous);
         route.next = taskId(next);
-        if (routeCursor == routes.size() && routing.count < SwitchRouting::maxRoutes) {
+        if (ordinal == routes.size() && routing.count < SwitchRouting::maxRoutes) {
             routes.push_back(route);
-            ++routeCursor;
             ++routing.count;
         }
     }
@@ -1171,7 +1162,8 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
     }
     if (id != events.sw && (waiting.out < 0 || !events.canAffectWait(id)))
         return;
-    const auto *route = id == events.sw ? knownRoute(row) : nullptr;
+    const auto ordinal = id == events.sw ? nextSwitchOrdinal++ : routes.size();
+    const auto *route = ordinal < routes.size() ? &routes[ordinal] : nullptr;
     if (route && !route->switchesOut(pid)) {
         if (route->next == pid)
             completeWait(rows, row);
@@ -1185,7 +1177,7 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
         return;
     }
     if (id == events.sw) {
-        readSwitch(rows, row, pid, record.get(), route);
+        readSwitch(rows, row, pid, record.get(), ordinal, route);
         return;
     }
     auto *event = tep_find_event(stream.tep, id);
@@ -3132,38 +3124,6 @@ private:
 };
 #endif
 
-class TaskFilter : public QSortFilterProxyModel {
-public:
-    enum { NameRole = Qt::UserRole + 1, PidRole, CallsRole };
-
-    explicit TaskFilter(QObject *parent) : QSortFilterProxyModel(parent) {}
-
-    void setQuery(const QString &query, bool functionEventsOnly)
-    {
-        name = query.trimmed();
-        bool numeric;
-        const int value = name.toInt(&numeric);
-        pid = numeric && value > 0 ? value : -1;
-        callsOnly = functionEventsOnly;
-        invalidateFilter();
-    }
-
-protected:
-    bool filterAcceptsRow(int row, const QModelIndex &parent) const override
-    {
-        const auto item = sourceModel()->index(row, 0, parent);
-        if (callsOnly && !item.data(CallsRole).toBool())
-            return false;
-        return pid > 0 ? item.data(PidRole).toInt() == pid
-                       : name.isEmpty() || item.data(NameRole).toString().contains(name, Qt::CaseInsensitive);
-    }
-
-private:
-    QString name;
-    int pid = -1;
-    bool callsOnly = false;
-};
-
 struct TaskChoice {
     QPair<int, int> key;
     QString name;
@@ -3186,12 +3146,6 @@ public:
             return QStringLiteral("%1 · PID %2 · Stream %3").arg(task.name).arg(task.key.second).arg(task.key.first);
         case Qt::UserRole:
             return QVariantList{task.key.first, task.key.second};
-        case TaskFilter::NameRole:
-            return task.name;
-        case TaskFilter::PidRole:
-            return task.key.second;
-        case TaskFilter::CallsRole:
-            return task.hasCalls;
         default:
             return {};
         }
@@ -3211,8 +3165,46 @@ public:
         return found != tasks.end() && found->key == key ? int(found - tasks.begin()) : -1;
     }
 
+    const TaskChoice &choiceAt(int row) const { return tasks[row]; }
+
 private:
     std::vector<TaskChoice> tasks;
+};
+
+class TaskFilter : public QSortFilterProxyModel {
+public:
+    TaskFilter(const TaskListModel *tasks, QObject *parent) : QSortFilterProxyModel(parent), tasks(tasks) {}
+
+    void setQuery(const QString &query, bool functionEventsOnly, int streamId)
+    {
+        const auto trimmed = query.trimmed();
+        if (trimmed == name && functionEventsOnly == callsOnly && streamId == stream)
+            return;
+        name = trimmed;
+        bool numeric;
+        const int value = name.toInt(&numeric);
+        pid = numeric && value > 0 ? value : -1;
+        callsOnly = functionEventsOnly;
+        stream = streamId;
+        invalidateFilter();
+    }
+
+    bool preferCurrentTask() const { return pid > 0 || name.isEmpty(); }
+
+protected:
+    bool filterAcceptsRow(int row, const QModelIndex &) const override
+    {
+        const auto &task = tasks->choiceAt(row);
+        if ((stream >= 0 && task.key.first != stream) || (callsOnly && !task.hasCalls))
+            return false;
+        return pid > 0 ? task.key.second == pid : name.isEmpty() || task.name.contains(name, Qt::CaseInsensitive);
+    }
+
+private:
+    const TaskListModel *tasks;
+    QString name;
+    int pid = -1, stream = -1;
+    bool callsOnly = false;
 };
 
 class TaskPicker : public QComboBox {
@@ -3233,6 +3225,13 @@ public:
         search->setPlaceholderText(QStringLiteral("Task name or exact PID…"));
         search->setClearButtonEnabled(true);
         layout->addWidget(search);
+        streams = new QComboBox(popup);
+        streams->setObjectName(QStringLiteral("funcgraph-task-picker-streams"));
+        streams->setAccessibleName(QStringLiteral("Filter tasks by recording stream"));
+        streams->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        streams->setMinimumContentsLength(12);
+        streams->hide();
+        layout->addWidget(streams);
         auto *options = new QHBoxLayout;
         callsOnly = new QCheckBox(QStringLiteral("Function events only"), popup);
         callsOnly->setObjectName(QStringLiteral("funcgraph-task-picker-calls"));
@@ -3251,19 +3250,51 @@ public:
         list->setEditTriggers(QAbstractItemView::NoEditTriggers);
         list->setUniformItemSizes(true);
         list->setSpacing(2);
-        filter = new TaskFilter(popup);
+        filter = new TaskFilter(source, popup);
         list->setModel(filter);
         layout->addWidget(list, 1);
         for (auto *widget : {static_cast<QWidget *>(popup), static_cast<QWidget *>(search),
-                            static_cast<QWidget *>(callsOnly), static_cast<QWidget *>(list)})
+                            static_cast<QWidget *>(streams), static_cast<QWidget *>(callsOnly), static_cast<QWidget *>(list)})
             widget->installEventFilter(this);
         connect(search, &QLineEdit::textChanged, this, &TaskPicker::refilter);
         connect(callsOnly, &QCheckBox::toggled, this, &TaskPicker::refilter);
+        connect(streams, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+            streams->setToolTip(streams->itemData(index, Qt::ToolTipRole).toString());
+            refilter();
+        });
         connect(list, &QListView::clicked, this, &TaskPicker::choose);
         connect(this, &QComboBox::currentTextChanged, this, &QWidget::setToolTip);
     }
 
-    void setTasks(std::vector<TaskChoice> choices) { source->replace(std::move(choices)); }
+    void setTasks(std::vector<TaskChoice> choices)
+    {
+        const QSignalBlocker blocker(streams);
+        streams->clear();
+        streams->addItem(QStringLiteral("All streams"), -1);
+        streams->setToolTip({});
+        if (!choices.empty() && choices.front().key.first != choices.back().key.first) {
+            kshark_context *context = nullptr;
+            kshark_instance(&context);
+            for (auto entry = choices.cbegin(); entry != choices.cend();) {
+                const int id = entry->key.first;
+                auto *stream = context ? kshark_get_data_stream(context, id) : nullptr;
+                auto label = QStringLiteral("Stream %1").arg(id);
+                QString path;
+                if (stream && stream->file) {
+                    path = QFile::decodeName(stream->file);
+                    label += QStringLiteral(" · ") + QFileInfo(path).fileName();
+                    if (kshark_is_tep(stream) && !kshark_tep_is_top_stream(stream) && stream->name)
+                        label += QStringLiteral(" / ") + QString::fromLocal8Bit(stream->name);
+                }
+                streams->addItem(label, id);
+                streams->setItemData(streams->count() - 1, path.isEmpty() ? label : label + QLatin1Char('\n') + path, Qt::ToolTipRole);
+                entry = std::upper_bound(entry, choices.cend(), id,
+                    [](int streamId, const TaskChoice &choice) { return streamId < choice.key.first; });
+            }
+        }
+        streams->setVisible(streams->count() > 1);
+        source->replace(std::move(choices));
+    }
 
     int rowForTask(const QPair<int, int> &key) const { return source->rowForTask(key); }
 
@@ -3338,10 +3369,10 @@ private:
     {
         if (!filter->sourceModel())
             return;
-        filter->setQuery(search->text(), callsOnly->isChecked());
+        filter->setQuery(search->text(), callsOnly->isChecked(), streams->currentData().toInt());
         const int matches = filter->rowCount();
         const auto active = filter->mapFromSource(source->index(currentIndex(), 0));
-        const auto next = search->text().trimmed().isEmpty() && active.isValid() ? active : filter->index(0, 0);
+        const auto next = filter->preferCurrentTask() && active.isValid() ? active : filter->index(0, 0);
         list->setCurrentIndex(next);
         if (next.isValid())
             list->scrollTo(next);
@@ -3363,6 +3394,7 @@ private:
     TaskListModel *source;
     QFrame *popup;
     QLineEdit *search;
+    QComboBox *streams;
     QCheckBox *callsOnly;
     QLabel *summary;
     QListView *list;
@@ -3384,6 +3416,14 @@ public:
         setToolTip(message);
     }
 
+    void setTextPainted(bool visible)
+    {
+        if (paintText != visible) {
+            paintText = visible;
+            update();
+        }
+    }
+
     QSize sizeHint() const override
     {
         return {fontMetrics().horizontalAdvance(QLatin1Char('M')) * 14, QLabel::sizeHint().height()};
@@ -3394,12 +3434,17 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override
     {
+        if (!paintText)
+            return;
         QPainter painter(this);
         const auto available = contentsRect().adjusted(margin(), 0, -margin(), 0);
         const auto visible = fontMetrics().elidedText(text(), Qt::ElideRight, available.width());
         style()->drawItemText(&painter, available, Qt::AlignVCenter | Qt::AlignLeft,
                               palette(), isEnabled(), visible, QPalette::WindowText);
     }
+
+private:
+    bool paintText = true;
 };
 
 class SearchResultsModel : public QAbstractTableModel {
@@ -3496,6 +3541,8 @@ public:
         cpu = new QComboBox(controls);
         cpu->setObjectName(QStringLiteral("funcgraph-timeline-cpu"));
         cpu->setAccessibleName(QStringLiteral("Timeline entry CPU"));
+        cpu->addItem(QStringLiteral("All CPUs"), -1);
+        cpu->setEnabled(false);
         depth = new QComboBox(controls);
         depth->setObjectName(QStringLiteral("funcgraph-timeline-depth"));
         depth->setAccessibleName(QStringLiteral("Timeline call depth"));
@@ -3635,19 +3682,33 @@ public:
             });
         }
         if (auto *layout = qobject_cast<QBoxLayout *>(window->graphPtr()->layout())) {
-            indexNotice = new QLabel(window->graphPtr());
+            indexBanner = new QFrame(window->graphPtr());
+            indexBanner->setObjectName(QStringLiteral("funcgraph-timeline-index-banner"));
+            indexBanner->setStyleSheet(QStringLiteral("QFrame#funcgraph-timeline-index-banner {"
+                " background: palette(base); border: 1px solid palette(mid); border-radius: 4px; }"));
+            auto *bannerLayout = new QHBoxLayout(indexBanner);
+            bannerLayout->setContentsMargins(8, 3, 8, 3);
+            indexNotice = new QLabel(indexBanner);
             indexNotice->setObjectName(QStringLiteral("funcgraph-timeline-index-notice"));
             indexNotice->setTextFormat(Qt::PlainText);
             indexNotice->setWordWrap(true);
             indexNotice->setAlignment(Qt::AlignCenter);
             indexNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
-            indexNotice->setStyleSheet(QStringLiteral("background: palette(base); color: palette(text);"
-                " border: 1px solid palette(mid); border-radius: 4px; padding: 4px 8px;"));
-            layout->insertWidget(0, indexNotice);
-            indexNotice->hide();
+            bannerLayout->addWidget(indexNotice, 1);
+            cancelIndexing = new QPushButton(QStringLiteral("Cancel"), indexBanner);
+            cancelIndexing->setObjectName(QStringLiteral("funcgraph-timeline-cancel-indexing"));
+            cancelIndexing->setAccessibleName(QStringLiteral("Cancel FuncGraph timeline preparation"));
+            cancelIndexing->setToolTip(QStringLiteral("Stop preparing this task and close the FuncGraph Timeline"));
+            bannerLayout->addWidget(cancelIndexing);
+            connect(cancelIndexing, &QPushButton::clicked, this, [this] {
+                close();
+                graph->setFocus(Qt::OtherFocusReason);
+            });
+            layout->insertWidget(0, indexBanner);
+            indexBanner->hide();
             indexNoticeDelay.setSingleShot(true);
             indexNoticeDelay.setInterval(120);
-            connect(&indexNoticeDelay, &QTimer::timeout, indexNotice, &QWidget::show);
+            connect(&indexNoticeDelay, &QTimer::timeout, this, &Timeline::showIndexNotice);
         }
         hoverLine = new QWidget(graph);
         hoverLine->setObjectName(QStringLiteral("funcgraph-timeline-hover-line"));
@@ -3843,7 +3904,7 @@ public:
 #endif
             delete hoverReadout;
             delete hoverLine;
-            delete indexNotice;
+            delete indexBanner;
             delete searchBar;
             delete controls;
             delete this;
@@ -3868,7 +3929,27 @@ public:
                                                     : stream == streamId && pid == taskId);
     }
 
-    void open(int streamId = -1, int taskId = -1, [[maybe_unused]] std::optional<EventInspection> event = {})
+    void toggleFromMenu()
+    {
+        if (enabled) {
+            close();
+            return;
+        }
+#if defined(KS_HAS_EVENT_MENU_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
+        const auto row = window->viewPtr()->selectedRow();
+        const auto choices = eventInspectionChoices(row);
+        const int taskId = choices.previous > 0 ? choices.previous : choices.next;
+        if (taskId > 0) {
+            if (const auto *entry = inspectableEntry(row)) {
+                open(entry->stream_id, taskId);
+                return;
+            }
+        }
+#endif
+        open(-1, -1);
+    }
+
+    void open(int streamId, int taskId, [[maybe_unused]] std::optional<EventInspection> event = {})
     {
 #ifdef KS_HAS_SESSION_EXTENSIONS
         sessionTask.reset();
@@ -3877,10 +3958,6 @@ public:
 #ifdef KS_HAS_TRACE_DETAILS
         pendingEvent = event;
 #endif
-        if (enabled && streamId < 0) {
-            close();
-            return;
-        }
         enabled = true;
 #ifdef KS_HAS_TRACE_DETAILS
         details->loadPresets();
@@ -4062,6 +4139,7 @@ private:
         ssize_t row;
         bool hasCalls;
         CandidateRows calls;
+        bool hasLaterReturn = false;
     };
 
     struct DiscoveryCursor {
@@ -4105,11 +4183,18 @@ private:
             returnViewButton->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     }
 
+    void showIndexNotice()
+    {
+        status->setTextPainted(false);
+        indexBanner->show();
+    }
+
     void hideIndexNotice()
     {
         indexNoticeDelay.stop();
-        if (indexNotice)
-            indexNotice->hide();
+        if (indexBanner)
+            indexBanner->hide();
+        status->setTextPainted(true);
     }
 
     void setTimelineStatus(const QString &message, TimelineNotice notice = TimelineNotice::Hidden)
@@ -4124,10 +4209,12 @@ private:
         }
         if (indexNotice->text() != message)
             indexNotice->setText(message);
-        if (notice == TimelineNotice::Empty) {
+        const bool pending = notice == TimelineNotice::Progress;
+        cancelIndexing->setVisible(pending);
+        if (!pending) {
             indexNoticeDelay.stop();
-            indexNotice->show();
-        } else if (indexNotice->isHidden() && !indexNoticeDelay.isActive()) {
+            showIndexNotice();
+        } else if (indexBanner->isHidden() && !indexNoticeDelay.isActive()) {
             indexNoticeDelay.start();
         }
     }
@@ -4884,6 +4971,8 @@ private:
         catalogReady = false;
         catalogRow = 0;
         firstWithCalls = -1;
+        firstWithEndpoints = -1;
+        firstEndpointEntry = -1;
     }
 
     void discover(const kshark_entry *entry, ssize_t row, kshark_context *context, DiscoveryCursor &cursor)
@@ -4925,7 +5014,10 @@ private:
             task.row = row;
             task.hasCalls = true;
         }
-        if (hasCalls || (stream && id == stream->events.exit))
+        const bool isReturn = stream && id == stream->events.exit;
+        if (isReturn && task.hasCalls)
+            task.hasLaterReturn = true;
+        if (hasCalls || isReturn)
             task.calls.add(row, extraRangeCount);
     }
 
@@ -4943,6 +5035,10 @@ private:
                 const std::unique_ptr<char, decltype(&std::free)> name(kshark_get_task(rows[it->row]), std::free);
                 if (firstWithCalls < 0 && it->hasCalls)
                     firstWithCalls = int(pendingTasks.size());
+                if (it->hasLaterReturn && (firstEndpointEntry < 0 || it->row < firstEndpointEntry)) {
+                    firstEndpointEntry = it->row;
+                    firstWithEndpoints = int(pendingTasks.size());
+                }
                 pendingTasks.push_back({key, name ? QString::fromLocal8Bit(name.get()) : QStringLiteral("Task"), it->hasCalls});
                 taskRows.push_back(std::move(it->calls));
                 taskCatalog.erase(it);
@@ -4969,7 +5065,8 @@ private:
         }
 #endif
         const QSignalBlocker block(task);
-        task->setCurrentIndex(preferred >= 0 ? preferred : task->count() ? std::max(firstWithCalls, 0) : -1);
+        const int fallback = firstWithEndpoints >= 0 ? firstWithEndpoints : std::max(firstWithCalls, 0);
+        task->setCurrentIndex(preferred >= 0 ? preferred : task->count() ? fallback : -1);
         task->setToolTip(task->currentText());
         rebuild();
     }
@@ -5003,6 +5100,11 @@ private:
         lanes.clear();
         depth->setEnabled(false);
         cpu->setEnabled(false);
+        {
+            const QSignalBlocker blocker(cpu);
+            cpu->clear();
+            cpu->addItem(QStringLiteral("All CPUs"), -1);
+        }
         depth->setItemText(0, QStringLiteral("All levels"));
         selected = -1;
     }
@@ -7167,7 +7269,9 @@ private:
     QWidget *hoverLine;
     QWidget *hoverRuler = nullptr;
     QLabel *hoverReadout = nullptr;
+    QFrame *indexBanner = nullptr;
     QLabel *indexNotice = nullptr;
+    QPushButton *cancelIndexing = nullptr;
     QTimer indexNoticeDelay;
     QPointer<QMenu> groupMenu, sliceMenu;
     QToolBar *controls;
@@ -7236,7 +7340,8 @@ private:
     ssize_t catalogRow = 0, indexRow = 0;
     ssize_t indexRead = 0, indexTotal = 0;
     size_t sliceIndex = 0, waitIndex = 0;
-    int firstWithCalls = -1;
+    ssize_t firstEndpointEntry = -1;
+    int firstWithCalls = -1, firstWithEndpoints = -1;
     bool catalogReady = false, partialCalls = false;
     SwitchRouting switchRouting;
     std::optional<CallScanner> callScanner;
@@ -7318,7 +7423,7 @@ void installTimeline(KsMainWindow *window)
         new Timeline(window);
     window->addPluginMenu(QStringLiteral("Tools/FuncGraph Timeline"), [](KsMainWindow *owner) {
         if (auto *timeline = owner->findChild<QObject *>(QString::fromLatin1(timelineName)))
-            static_cast<Timeline *>(timeline)->open();
+            static_cast<Timeline *>(timeline)->toggleFromMenu();
     });
 }
 #endif
