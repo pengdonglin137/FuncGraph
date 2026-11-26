@@ -44,9 +44,9 @@ Setup only affects your account. It recognizes trace-cmd recordings by their fil
 
 有已保存的会话时，启动页会显示 **Restore Last Session**。点击后恢复上次的记录、时间范围、A/B 标记和 Events 视图，不会自动读取。关闭空窗口不会覆盖上次会话。也可以用 **File → Sessions → Restore Last Session**。
 
-The session also remembers the expanded **FuncGraph Timeline** task, its CPU and call depth filters, and the inspected call or wait. Restoring that inspection does not replace the saved Events selection or change the time range. Older sessions still restore the native workspace without opening a FuncGraph track.
+The session also remembers whether CPU tracks were collapsed, the expanded **FuncGraph Timeline** task, its CPU and call depth filters, the inspected call or wait, and the active details tab, such as **Source** or **Related events**. Restoring the inspection does not replace the saved Events selection or change the time range. You can close the window before FuncGraph finishes indexing without losing the saved inspection. Older sessions without FuncGraph state restore only the native workspace.
 
-会话也会记住展开的 **FuncGraph Timeline** 任务、CPU 和调用深度筛选，以及正在检查的调用或等待。恢复详情不会改变原来的 Events 选中行或时间范围。旧会话仍可恢复原生工作区，但不会打开 FuncGraph 轨道。
+会话也会记住 CPU 轨道是否已折叠、展开的 **FuncGraph Timeline** 任务、CPU 和调用深度筛选、正在检查的调用或等待，以及当时打开的详情子页，例如 **Source** 或 **Related events**。恢复详情不会改变原来的 Events 选中行或时间范围。即使 FuncGraph 尚未完成索引就关闭窗口，也不会丢失已经保存的详情。没有 FuncGraph 状态的旧会话仍可恢复原生工作区。
 
 Use **File → Open Recent** to reopen a recording without restoring analysis state. It remembers up to eight successfully opened paths. Missing files are removed when selected; **Clear Recent Traces** clears the list without deleting recordings or the saved session.
 
@@ -60,6 +60,8 @@ Opening, appending, and restoring a session read in the background. Fast reads s
 
 If a new recording cannot be read or has no events, the current workspace stays open. Appending keeps the current timeline range, Events filters, and original selections even when timestamps coincide across files. **File → Sessions** also saves and restores the exact A/B events and Events reading position, along with the CPU and event-type filters.
 
+After appending, **FuncGraph Timeline** reindexes the selected task and restores its CPU and call depth filters, inspected call or wait, and details tab. If **Events** was in front, it stays there. **Original events** and the links under **Related events** still point to the original recording.
+
 A session references recordings on disk; it does not contain their data. If a referenced file is missing, unreadable, or has a different modification time, KernelShark identifies the file and keeps the current workspace open.
 
 打开、追加和恢复会话都在后台读取。小记录不闪进度框；读取较慢时显示等待指示，并暂时锁定工作区，避免在数据切换时误操作。
@@ -67,6 +69,8 @@ A session references recordings on disk; it does not contain their data. If a re
 打开另一份记录时，先检查文件缓冲区和事件。文件无法打开或不含事件时，保留当前时间窗、A/B 标记和 Events 筛选，不必重新找回分析位置。
 
 追加记录时也保留这些状态和选中的原事件。若多份记录有相同时间戳，A/B 和选中行仍指向原记录中的事件；追加失败不会重建当前视图。
+
+追加后，**FuncGraph Timeline** 重新索引当前任务，恢复其 CPU 和调用深度筛选、正在查看的调用或等待以及详情子页。如果当时在查看 **Events**，不会切走。**Original events** 和 **Related events** 中的链接仍指向原记录。
 
 通过 **File → Sessions** 保存和恢复会话时，会保留 A/B 所指的原始事件、Events 的选中项和滚动位置，以及 CPU 和事件类型筛选。
 
@@ -232,6 +236,8 @@ The function name and execution context sit above a summary of elapsed time, sel
 
 When the title and actions do not fit side by side, **Preset**, **Locate**, and **Original events** move below the title. Short titles keep the actions inline so more of the details stays visible. 标题和操作按钮并排放不下时，**Preset**、**Locate** 和 **Original events** 移到下一行；短标题仍单行显示，为详情内容保留高度。
 
+When the **Source** column is narrow, the file and line link gets its own row above **Call Site**, **Definition**, **Copy**, and the online link. Widen the column to return to one row. **Source** 分栏较窄时，文件和行号链接单独占一行；拉宽分栏后与操作按钮合并为一行。
+
 如果当前预设能确定参数数量，多采集的寄存器槽默认折叠；点击 **Extra slots (not parameters)** 可查看原始值。 When the preset identifies the parameter count, surplus captured slots are collapsed by default; click **Extra slots (not parameters)** to inspect their raw values.
 
 在 **Context & Timing → Scheduling samples** 中，可比较函数入口和返回事件记录的抢占深度、`Need resched` 与 `Preempt resched`。深度是追踪器采样值，可能包含追踪自身的开销；这些值不代表整个调用期间的状态，也不同于 **Off-CPU → Preempted**（调度切出观察）。缺少字段时显示 **Not recorded**，不把未知当成零或未设置。版本相关的 `0x02` 位只显示原始状态，不猜测它是延迟重调度还是旧版 IRQ 标志。
@@ -345,7 +351,11 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 将最后一个参数换成 `--recent-traces`，可用同一份有效记录验证启动页、键盘打开、跨进程历史记录、失效路径和清空历史。还会关闭一个空窗口，再从启动页恢复上次会话，检查 Events 筛选、选中行和 A/B 标记。
 
-对下文的 Direct Calls 样本运行 `--funcgraph-session`，或对上面的纯调度样本运行 `--funcgraph-wait-session`，验证跨进程恢复任务轨道、筛选和详情时不改变 Events 选中行、A/B 或时间范围。
+对下文的 Direct Calls 样本运行 `--funcgraph-session`，或对上面的纯调度样本运行 `--funcgraph-wait-session`，验证跨进程恢复 CPU 折叠、任务轨道、筛选和详情时不改变 Events 选中行、A/B 或时间范围。测试还会在 FuncGraph 完成索引前关闭窗口，再次启动并检查详情。
+
+`--funcgraph-append` 和 `--funcgraph-wait-append` 使用相同的样本追加相同时间戳的第二条流，检查详情链接是否仍指向原流中的调用入口或唤醒事件。
+
+`--append-discovery` 分别测量追加读完后任务列表和原轨道恢复的耗时，不计入文件读取时间。使用 `container(args=False, dense_pages=15000, dense_interleaved=True)` 生成样本，验证同一 PID 在不同流中仍是独立的任务。
 
 `--session-projection` 将同一份记录作为三个流打开，验证会话恢复时保留 CPU、任务和组合轨道，以及 Events 筛选、选中行、A/B 和时间范围。测试会输出恢复耗时，并检查不会逐流重建时间轴或先构建未筛选的 Events 列表。
 

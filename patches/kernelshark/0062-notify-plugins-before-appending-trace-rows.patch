@@ -1,0 +1,30 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index e96332deb8f93fd6c206557f314811e00cc302f9..6b7d9b97e09d454be3c097db7f8b4cf3c14cf95a 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -1712,6 +1712,8 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
+ 	bool started = false;
+ 	const auto begin = [&] {
+ 		started = true;
++		if (append)
++			emit traceRowsAppending();
+ 		emit traceRowsLoading();
+ 		if (append) {
+ 			_view.resetRows();
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+index 4a19c3d55402b7d17efbd17236a4bc4605339cca..db82be144f56099b98458fec1c07fdf99785f61f 100644
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -142,10 +142,12 @@ public:
+ 
+ #define KS_HAS_START_PAGE_SESSION_RESTORE 1
+ #define KS_HAS_SESSION_EXTENSIONS 1
++#define KS_HAS_TRACE_APPEND_NOTIFICATION 1
+ 
+ signals:
+ 	void traceSessionSaving(QJsonObject &extensions);
+ 	void traceSessionRestored(const QJsonObject &extensions);
++	void traceRowsAppending();
+ 	void traceRowsLoading();
+ 	void traceRowsLoaded();
+ 	void traceWindowClosing();

@@ -58,3 +58,5 @@
 0058-restore-last-session-from-start-page.patch
 0059-expose-session-extension-state.patch
 0060-restore-session-plots-and-filters-in-one-pass.patch
+0061-restore-cpu-track-visibility.patch
+0062-notify-plugins-before-appending-trace-rows.patch

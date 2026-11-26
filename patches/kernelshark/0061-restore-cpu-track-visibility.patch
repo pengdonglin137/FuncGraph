@@ -1,0 +1,23 @@
+diff --git a/src/KsSession.cpp b/src/KsSession.cpp
+index 92114b37850436192e6695e169122a16c47a648b..a83710b9eb765f09b780cc3992ee4c8c3902253a 100644
+--- a/src/KsSession.cpp
++++ b/src/KsSession.cpp
+@@ -464,6 +464,8 @@ void KsSession::saveGraphs(kshark_context *kshark_ctx,
+ 	}
+ 
+ 	_saveComboPlots(graphs.glPtr());
++	json_object_object_add(KS_JSON_CAST(_config->conf_doc), "CpuTracksExpanded",
++			       json_object_new_boolean(graphs.glPtr()->cpuTracksExpanded()));
+ }
+ 
+ /**
+@@ -481,6 +483,9 @@ void KsSession::prepareGraphs(kshark_context *kshark_ctx, KsGLWidget *graph)
+ 		plots._taskList = _getTaskPlots(sd);
+ 	}
+ 	graph->_comboPlots = _getComboPlots();
++	auto *expanded = sessionField(_config, "CpuTracksExpanded");
++	if (json_object_is_type(expanded, json_type_boolean))
++		graph->setCpuTracksExpanded(json_object_get_boolean(expanded), 0);
+ }
+ 
+ void KsSession::_savePlots(int sd, KsGLWidget *glw, bool cpu)

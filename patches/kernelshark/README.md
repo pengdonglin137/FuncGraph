@@ -60,6 +60,8 @@
 | `0058-restore-last-session-from-start-page.patch` | 启动页可恢复上次会话；关闭未打开记录的窗口不会覆盖已有会话。 |
 | `0059-expose-session-extension-state.patch` | 随会话保存和恢复插件状态；先恢复轨道布局，再恢复时间窗口，避免中间布局扩大已保存的范围。 |
 | `0060-restore-session-plots-and-filters-in-one-pass.patch` | 绑定记录前应用已保存的轨道和 Events 筛选；首次绘制准备好轨道后再放置 A/B 的轨道标记。 |
+| `0061-restore-cpu-track-visibility.patch` | 恢复会话时保留 CPU 轨道的折叠状态；没有此设置的旧会话默认展开。 |
+| `0062-notify-plugins-before-appending-trace-rows.patch` | 在追加的事件行正式替换视图前通知插件，以便保留原流中的详情和筛选。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

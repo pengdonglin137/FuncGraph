@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -1412,6 +1413,44 @@ private:
     QUrl url;
 };
 
+class SourceToolbar : public QWidget {
+public:
+    explicit SourceToolbar(QWidget *parent) : QWidget(parent)
+    {
+        row = new QBoxLayout(QBoxLayout::LeftToRight, this);
+        row->setContentsMargins(8, 2, 7, 2);
+        row->setSpacing(4);
+        location = new SourceLocationLabel(this);
+        row->addWidget(location, 1);
+        actions = new QHBoxLayout;
+        row->addLayout(actions);
+        row->setAlignment(actions, Qt::AlignLeft);
+    }
+
+    SourceLocationLabel *location;
+    QHBoxLayout *actions;
+
+protected:
+    bool event(QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest) {
+            const auto metrics = location->fontMetrics();
+            const int pathWidth = std::min(metrics.horizontalAdvance(location->location()),
+                                          24 * metrics.horizontalAdvance(QLatin1Char('M')));
+            const int needed = actions->sizeHint().width() + row->spacing() + pathWidth;
+            const auto margins = row->contentsMargins();
+            const auto direction = pathWidth && needed > width() - margins.left() - margins.right()
+                ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+            if (direction != row->direction())
+                row->setDirection(direction);
+        }
+        return QWidget::event(event);
+    }
+
+private:
+    QBoxLayout *row;
+};
+
 class FunctionDetails : public QWidget {
 public:
     explicit FunctionDetails(KsMainWindow *window, DisplayPreferences &display, std::function<bool(ssize_t)> selectFrame,
@@ -1776,6 +1815,34 @@ public:
         else if (auto *page = overviewTabs->currentWidget())
             page->setFocus(Qt::OtherFocusReason);
     }
+
+#ifdef KS_HAS_SESSION_EXTENSIONS
+    QString readingPage(bool wait) const
+    {
+        if (wait)
+            return preferWaitEvents ? waitEvents->objectName() : QString();
+        return lastFunctionPage ? lastFunctionPage->objectName() : QString();
+    }
+
+    void restoreReadingPage(const QString &name, bool wait)
+    {
+        if (name.isEmpty())
+            return;
+        auto *tabs = wait ? (compactLayout ? waitSummaryTabs : waitEventTabs)
+                          : (!compactLayout && name == source.page->objectName() ? sourceTabs : overviewTabs);
+        for (int index = 0; index < tabs->count(); ++index) {
+            auto *page = tabs->widget(index);
+            if (page->objectName() != name)
+                continue;
+            {
+                QScopedValueRollback<bool> adapting(adaptingLayout, true);
+                tabs->setCurrentWidget(page);
+            }
+            rememberDetailsPage(tabs, page);
+            return;
+        }
+    }
+#endif
 
     void clear()
     {
@@ -2485,23 +2552,20 @@ private:
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
-        auto *bar = new QWidget(page);
+        auto *bar = new SourceToolbar(page);
         bar->setObjectName(key + QStringLiteral("-bar"));
         stylePaneBar(bar);
-        auto *row = new QHBoxLayout(bar);
-        row->setContentsMargins(8, 2, 7, 2);
+        auto *location = bar->location;
+        location->setObjectName(key + QStringLiteral("-location"));
+        connect(location, &QLabel::linkActivated, this, [](const QString &href) { openSource(QUrl(href)); });
         for (const auto definition : {false, true}) {
             auto *jump = new QToolButton(bar);
             jump->setObjectName(key + (definition ? QStringLiteral("-jump-definition") : QStringLiteral("-jump-call-site")));
             jump->setText(definition ? QStringLiteral("Definition") : QStringLiteral("Call Site"));
             jump->setAutoRaise(true);
-            row->addWidget(jump);
+            bar->actions->addWidget(jump);
             connect(jump, &QToolButton::clicked, this, [this, definition] { jumpToSource(definition); });
         }
-        auto *location = new SourceLocationLabel(bar);
-        location->setObjectName(key + QStringLiteral("-location"));
-        connect(location, &QLabel::linkActivated, this, [](const QString &href) { openSource(QUrl(href)); });
-        row->addWidget(location, 1);
         auto *copy = new QToolButton(bar);
         copy->setObjectName(key + QStringLiteral("-copy"));
         copy->setText(QStringLiteral("Copy"));
@@ -2511,14 +2575,14 @@ private:
         copy->setToolTip(QStringLiteral("Copy the resolved source location"));
         copy->setAutoRaise(true);
         connect(copy, &QToolButton::clicked, location, [location] { QApplication::clipboard()->setText(location->location()); });
-        row->addWidget(copy);
+        bar->actions->addWidget(copy);
         auto *openOnline = new QToolButton(bar);
         openOnline->setObjectName(key + QStringLiteral("-open-online"));
         openOnline->setText(QStringLiteral("Open Online"));
         openOnline->setAutoRaise(true);
         openOnline->setEnabled(false);
         connect(openOnline, &QToolButton::clicked, this, [this] { openSource(activeSourceUrl); });
-        row->addWidget(openOnline);
+        bar->actions->addWidget(openOnline);
         layout->addWidget(bar);
         auto *code = makePane(page, label, objectName, true);
         connect(code, &QTextBrowser::anchorClicked, this, &FunctionDetails::openSource);
@@ -3606,6 +3670,10 @@ public:
                 close();
         });
         connect(task, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+#ifdef KS_HAS_SESSION_EXTENSIONS
+            sessionTask.reset();
+            sessionInspection.reset();
+#endif
 #ifdef KS_HAS_TRACE_DETAILS
             pendingEvent.reset();
 #endif
@@ -3631,6 +3699,9 @@ public:
         connect(window, &KsMainWindow::traceSessionSaving, this, &Timeline::saveSession);
         connect(window, &KsMainWindow::traceSessionRestored, this, &Timeline::restoreSession);
 #endif
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+        connect(window, &KsMainWindow::traceRowsAppending, this, &Timeline::captureAppendView);
+#endif
         connect(window, &KsMainWindow::traceRowsLoading, this, [this] {
             loading = true;
 #ifdef KS_HAS_SESSION_EXTENSIONS
@@ -3655,6 +3726,9 @@ public:
         });
         connect(window, &KsMainWindow::traceRowsLoaded, this, [this] {
             loading = false;
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+            restoreAppendView();
+#endif
 #if defined(KS_HAS_EVENT_TOOLBAR_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
             updateEventInspector();
 #endif
@@ -3804,7 +3878,21 @@ private:
     struct SessionInspection {
         ssize_t eventRow, intervalRow;
         bool wait, showDetails;
+        QString readingPage;
     };
+
+    struct WorkspaceView {
+        QPair<int, int> key;
+        TaskView task;
+        std::optional<SessionInspection> inspection;
+    };
+
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+    struct AppendView {
+        WorkspaceView workspace;
+        const kshark_entry *event, *interval;
+    };
+#endif
 #endif
 
     struct RecentTask {
@@ -3908,9 +3996,18 @@ private:
     };
 
     struct DiscoveryCursor {
-        int streamId = -1, taskPid = -1;
-        CatalogStream *stream = nullptr;
-        TaskEntry *task = nullptr;
+        struct StreamSlot {
+            int id = -1;
+            CatalogStream *value = nullptr;
+        };
+        struct TaskSlot {
+            int stream = -1, pid = -1;
+            TaskEntry *value = nullptr;
+        };
+        std::array<StreamSlot, 16> streams;
+        std::array<TaskSlot, 64> tasks;
+        StreamSlot lastStream;
+        TaskSlot lastTask;
     };
 
     void addViewOptions(QMenu *menu, const QString &heading, QComboBox *combo)
@@ -4695,37 +4792,44 @@ private:
     void discover(const kshark_entry *entry, ssize_t row, kshark_context *context, DiscoveryCursor &cursor)
     {
         const int id = entry->event_id;
-        if (cursor.streamId != entry->stream_id) {
-            cursor.streamId = entry->stream_id;
-            cursor.taskPid = -1;
-            cursor.task = nullptr;
-            auto found = catalogStreams.find(cursor.streamId);
-            if (found == catalogStreams.end() && context) {
-                auto events = streamEvents(context, cursor.streamId);
-                found = catalogStreams.insert(cursor.streamId, {events, schedulingEvents(events.tep), {}});
+        const int streamId = entry->stream_id, taskId = entry->pid;
+        if (cursor.lastStream.id != streamId) {
+            auto &slot = cursor.streams[unsigned(streamId) % cursor.streams.size()];
+            if (slot.id != streamId) {
+                auto found = catalogStreams.find(streamId);
+                if (found == catalogStreams.end() && context) {
+                    auto events = streamEvents(context, streamId);
+                    found = catalogStreams.emplace(streamId, CatalogStream{events, schedulingEvents(events.tep), {}}).first;
+                }
+                slot = {streamId, found == catalogStreams.end() ? nullptr : &found->second};
             }
-            cursor.stream = found == catalogStreams.end() ? nullptr : &found.value();
+            cursor.lastStream = slot;
         }
-        auto *stream = cursor.stream;
+        auto *stream = cursor.lastStream.value;
         if (stream && (id == KS_EVENT_OVERFLOW || stream->sched.canAffectWait(id)))
             stream->shared.add(row, extraRangeCount);
-        if (entry->pid <= 0 || id < 0)
+        if (taskId <= 0 || id < 0)
             return;
         const bool hasCalls = stream && (id == stream->events.entry || id == stream->events.retaddrEntry);
-        if (cursor.taskPid != entry->pid) {
-            cursor.taskPid = entry->pid;
-            const auto key = qMakePair(cursor.streamId, cursor.taskPid);
-            auto found = taskCatalog.find(key);
-            if (found == taskCatalog.end())
-                found = taskCatalog.insert(key, {row, hasCalls, {}});
-            cursor.task = &found.value();
+        if (cursor.lastTask.stream != streamId || cursor.lastTask.pid != taskId) {
+            const auto hash = (unsigned(streamId) * 31) ^ unsigned(taskId);
+            auto &slot = cursor.tasks[hash % cursor.tasks.size()];
+            if (slot.stream != streamId || slot.pid != taskId) {
+                const auto key = qMakePair(streamId, taskId);
+                auto found = taskCatalog.find(key);
+                if (found == taskCatalog.end())
+                    found = taskCatalog.insert(key, {row, hasCalls, {}});
+                slot = {streamId, taskId, &found.value()};
+            }
+            cursor.lastTask = slot;
         }
-        if (hasCalls && !cursor.task->hasCalls) {
-            cursor.task->row = row;
-            cursor.task->hasCalls = true;
+        auto &task = *cursor.lastTask.value;
+        if (hasCalls && !task.hasCalls) {
+            task.row = row;
+            task.hasCalls = true;
         }
         if (hasCalls || (stream && id == stream->events.exit))
-            cursor.task->calls.add(row, extraRangeCount);
+            task.calls.add(row, extraRangeCount);
     }
 
     void prepareTaskList(kshark_entry **rows, const QElapsedTimer &budget)
@@ -4831,13 +4935,19 @@ private:
     }
 
 #ifdef KS_HAS_SESSION_EXTENSIONS
-    QJsonArray sessionAnchor(ssize_t row) const
+    const kshark_entry *workspaceEntry(ssize_t row, int streamId) const
     {
         const auto *data = window->traceDataStore();
         if (row < 0 || row >= data->size())
-            return {};
+            return nullptr;
         const auto *entry = data->rows()[row];
-        if (entry->stream_id != stream)
+        return entry->stream_id == streamId ? entry : nullptr;
+    }
+
+    QJsonArray sessionAnchor(ssize_t row, int streamId) const
+    {
+        const auto *entry = workspaceEntry(row, streamId);
+        if (!entry)
             return {};
         return {QString::number(entry->ts), QString::number(entry->offset), entry->event_id, entry->cpu, entry->pid};
     }
@@ -4869,31 +4979,89 @@ private:
         return found;
     }
 
-    void saveSession(QJsonObject &extensions)
+    std::optional<WorkspaceView> captureWorkspace()
     {
         if (!enabled || loading)
+            return {};
+        const auto key = sessionTask.value_or(phase == Phase::Discover ? preferredTask : qMakePair(stream, pid));
+        if (key.first < 0 || key.second < 0)
+            return {};
+        rememberTaskView();
+        auto view = taskViews.value(key, TaskView{-1, allLevels, {}, {}});
+        auto inspection = sessionTask ? sessionInspection : std::nullopt;
+        if (indexed && view.inspection)
+            inspection = SessionInspection{view.inspection->eventRow, view.inspection->intervalRow,
+                                           view.inspection->wait, details->isVisibleTo(window),
+                                           details->readingPage(view.inspection->wait)};
+        view.inspection.reset();
+        return WorkspaceView{key, view, inspection};
+    }
+
+    void restoreWorkspace(const WorkspaceView &workspace)
+    {
+        sessionTask = workspace.key;
+        sessionInspection = workspace.inspection;
+        taskViews.insert(workspace.key, workspace.task);
+        enabled = true;
+        controls->show();
+    }
+
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+    void captureAppendView()
+    {
+        appendView.reset();
+        auto workspace = captureWorkspace();
+        if (!workspace)
             return;
-        const auto key = phase == Phase::Discover ? preferredTask : qMakePair(stream, pid);
+        const auto &inspection = workspace->inspection;
+        const auto *event = inspection ? workspaceEntry(inspection->eventRow, workspace->key.first) : nullptr;
+        const auto *interval = inspection ? workspaceEntry(inspection->intervalRow, workspace->key.first) : nullptr;
+        appendView = AppendView{std::move(*workspace), event, interval};
+    }
+
+    void restoreAppendView()
+    {
+        auto saved = std::exchange(appendView, {});
+        if (!saved)
+            return;
+        auto &workspace = saved->workspace;
+        if (workspace.inspection) {
+            const auto *data = window->traceDataStore();
+            const auto event = data->rowOf(saved->event), interval = data->rowOf(saved->interval);
+            if (event >= 0 && interval >= 0) {
+                workspace.inspection->eventRow = event;
+                workspace.inspection->intervalRow = interval;
+            } else {
+                workspace.inspection.reset();
+            }
+        }
+        restoreWorkspace(workspace);
+    }
+#endif
+
+    void saveSession(QJsonObject &extensions)
+    {
+        const auto workspace = captureWorkspace();
         kshark_context *context = nullptr;
-        if (!kshark_instance(&context) || key.first < 0 || key.second < 0)
+        if (!workspace || !kshark_instance(&context))
             return;
+        const auto &key = workspace->key;
         const auto *recording = kshark_get_data_stream(context, key.first);
         if (!recording || !recording->file)
             return;
-        rememberTaskView();
-        const auto view = taskViews.value(key, TaskView{-1, allLevels, {}, {}});
+        const auto &view = workspace->task;
         QJsonObject state{{QStringLiteral("version"), 1}, {QStringLiteral("file"), QString::fromLocal8Bit(recording->file)},
                           {QStringLiteral("buffer"), QString::fromLocal8Bit(recording->name)}, {QStringLiteral("pid"), key.second},
                           {QStringLiteral("cpu"), view.cpuId}, {QStringLiteral("depth"), view.depthLimit}};
         if (view.scrollOffset)
             state.insert(QStringLiteral("scroll"), *view.scrollOffset);
-        if (indexed && view.inspection) {
-            const auto event = sessionAnchor(view.inspection->eventRow);
-            const auto interval = sessionAnchor(view.inspection->intervalRow);
+        if (const auto &inspection = workspace->inspection) {
+            const auto event = sessionAnchor(inspection->eventRow, key.first);
+            const auto interval = sessionAnchor(inspection->intervalRow, key.first);
             if (!event.isEmpty() && !interval.isEmpty())
                 state.insert(QStringLiteral("inspection"), QJsonObject{{QStringLiteral("event"), event},
-                    {QStringLiteral("interval"), interval}, {QStringLiteral("wait"), view.inspection->wait},
-                    {QStringLiteral("visible"), details->isVisibleTo(window)}});
+                    {QStringLiteral("interval"), interval}, {QStringLiteral("wait"), inspection->wait},
+                    {QStringLiteral("visible"), inspection->showDetails}, {QStringLiteral("page"), inspection->readingPage}});
         }
         extensions.insert(QStringLiteral("FuncGraphTimeline"), state);
     }
@@ -4923,19 +5091,18 @@ private:
         }
         if (streamId < 0)
             return;
-        sessionTask = qMakePair(streamId, taskId);
         TaskView view{state.value(QStringLiteral("cpu")).toInt(-1), state.value(QStringLiteral("depth")).toInt(allLevels), {}, {}};
         if (state.value(QStringLiteral("scroll")).isDouble())
             view.scrollOffset = state.value(QStringLiteral("scroll")).toInt();
-        taskViews.insert(*sessionTask, view);
+        WorkspaceView workspace{qMakePair(streamId, taskId), view, {}};
         const auto inspection = state.value(QStringLiteral("inspection")).toObject();
         const auto event = findSessionAnchor(inspection.value(QStringLiteral("event")).toArray(), streamId);
         const auto interval = findSessionAnchor(inspection.value(QStringLiteral("interval")).toArray(), streamId);
         if (event >= 0 && interval >= 0)
-            sessionInspection = SessionInspection{event, interval, inspection.value(QStringLiteral("wait")).toBool(),
-                                                  inspection.value(QStringLiteral("visible")).toBool()};
-        enabled = true;
-        controls->show();
+            workspace.inspection = SessionInspection{event, interval, inspection.value(QStringLiteral("wait")).toBool(),
+                                                     inspection.value(QStringLiteral("visible")).toBool(),
+                                                     inspection.value(QStringLiteral("page")).toString()};
+        restoreWorkspace(workspace);
     }
 
     void finishSessionInspection()
@@ -4962,6 +5129,7 @@ private:
         }
         if (inspection->showDetails)
             window->showTraceDetailsTab(details);
+        details->restoreReadingPage(inspection->readingPage, inspection->wait);
     }
 #endif
 
@@ -5079,12 +5247,12 @@ private:
 
     void planTaskScan(int taskIndex)
     {
-        const auto info = catalogStreams.constFind(stream);
-        if (taskIndex < 0 || size_t(taskIndex) >= taskRows.size() || info == catalogStreams.cend()) {
+        const auto info = catalogStreams.find(stream);
+        if (taskIndex < 0 || size_t(taskIndex) >= taskRows.size() || info == catalogStreams.end()) {
             indexRanges.push_back({0, window->traceDataStore()->size()});
         } else {
             taskRows[taskIndex].appendTo(indexRanges);
-            info->shared.appendTo(indexRanges);
+            info->second.shared.appendTo(indexRanges);
             std::sort(indexRanges.begin(), indexRanges.end(), [](const RowRange &left, const RowRange &right) {
                 return left.begin < right.begin;
             });
@@ -6949,7 +7117,7 @@ private:
     QPair<int, int> preferredTask{-1, -1};
     QMap<QPair<int, int>, TaskEntry> taskCatalog;
     std::vector<TaskChoice> pendingTasks;
-    QHash<int, CatalogStream> catalogStreams;
+    std::map<int, CatalogStream> catalogStreams;
     std::vector<CandidateRows> taskRows;
     std::vector<RowRange> indexRanges;
     size_t extraRangeCount = 0, indexRange = 0;
@@ -6969,6 +7137,9 @@ private:
 #ifdef KS_HAS_SESSION_EXTENSIONS
     std::optional<QPair<int, int>> sessionTask;
     std::optional<SessionInspection> sessionInspection;
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+    std::optional<AppendView> appendView;
+#endif
 #endif
     int stream = -1, pid = -1;
     ssize_t selected = -1;

@@ -1037,6 +1037,41 @@ void verifyLateTask(KsMainWindow &window)
     qInfo("PASS full-file discovery and indexing: task and calls past row 2,000,000");
 }
 
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+void verifyAppendDiscovery(KsMainWindow &window, const QString &trace)
+{
+    const auto *data = window.traceDataStore();
+    const auto rows = data->size();
+    require(rows >= 1000000, "append discovery benchmark needs a million event rows");
+    const auto *entry = data->rows()[0];
+    expandTask(window, entry, 30000);
+    const auto *graph = window.graphPtr()->glPtr();
+    auto *task = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+    require(task && task->count() == 2 && depth && depth->isEnabled(), "expected two function tasks in one stream");
+    const auto chosen = task->currentData();
+    const auto depthText = depth->itemText(0);
+    const auto *model = task->model();
+    QElapsedTimer elapsed;
+    qint64 catalogNs = 0;
+    const auto reset = QObject::connect(model, &QAbstractItemModel::modelReset, &window, [&] {
+        if (task->count() == 4 && !catalogNs)
+            catalogNs = elapsed.nsecsElapsed();
+    });
+    window.appendDataFile(trace);
+    require(data->size() == 2 * rows && data->rowOf(entry) >= 0, "the fixture did not append a second stream");
+    elapsed.start();
+    waitFor([&] { return catalogNs && !graph->taskExtensionRect().isEmpty() && depth->isEnabled(); },
+            "task choices or restored lanes did not appear after append", 30000);
+    QObject::disconnect(reset);
+    const auto choices = task->count();
+    require(choices == 4 && task->currentData() == chosen && depth->itemText(0) == depthText,
+            "task discovery merged distinct streams or changed the restored task's call depth");
+    qInfo("PASS append discovery: %zd rows; catalog %.1f ms, restored lanes %.1f ms after file load",
+          data->size(), catalogNs / 1.e6, elapsed.nsecsElapsed() / 1.e6);
+}
+#endif
+
 void verifyTimeRuler(KsMainWindow &window)
 {
     auto *traceGraph = window.graphPtr();
@@ -5777,6 +5812,16 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
         require(receiver.opened == QUrl(contextUrl), "the line number did not open the selected context line");
         copy->click();
         require(QApplication::clipboard()->text() == QStringLiteral("child at beta.c:42"), "copy did not use the resolved source location");
+        const auto sourceSizes = columns->sizes();
+        columns->setSizes({std::max(1, columns->width() - 350), 350});
+        waitFor([&] { return sourcePage->width() < 390; }, "source splitter did not resize the right column");
+        waitFor([&] { return sourceLocation->width() > sourcePage->width() * 3 / 4 &&
+                             sourceLocation->geometry().bottom() < copy->geometry().top() && copy->isVisible() && openOnline->isVisible(); },
+                "the narrow source column left no room for a readable file location");
+        clickSourceLocation(sourceLocation, receiver, definitionUrl);
+        columns->setSizes(sourceSizes);
+        waitFor([&] { return sourceLocation->geometry().intersects(QRect(sourceLocation->x(), copy->y(), 1, copy->height())); },
+                "the wide source column did not return to one toolbar row");
         callSite->click();
         require(sourceLocation->accessibleDescription() == QStringLiteral("root at root.c:18") && source->verticalScrollBar()->value() == 0,
                 "Call Site did not return to the caller location");
@@ -6525,15 +6570,19 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
     markers.insert(QStringLiteral("markB"), legacyMark(markers.value(QStringLiteral("markB")).toObject(), std::numeric_limits<int>::max()));
     legacySession.insert(QStringLiteral("Markers"), markers);
     legacySession.remove(QStringLiteral("EventsView"));
+    legacySession.remove(QStringLiteral("CpuTracksExpanded"));
     legacySession.insert(QStringLiteral("ViewTop"), 0);
     QFile legacy(files.filePath(QStringLiteral("legacy.json")));
     require(legacy.open(QIODevice::WriteOnly) && legacy.write(QJsonDocument(legacySession).toJson()) > 0,
             "could not write the legacy session");
     legacy.close();
+    window.graphPtr()->cpuTracksAction()->trigger();
+    require(!window.graphPtr()->glPtr()->cpuTracksExpanded(), "could not prepare a collapsed timeline before legacy restore");
     window.loadSession(legacy.fileName());
     require(data->size() == expectedRows * 2 && window.traceMarkers()->markerA()._isSet &&
             window.traceMarkers()->markerAPos() == 0 && !window.traceMarkers()->markerB()._isSet &&
             view->localFilters().second.isEmpty(), "legacy session did not restore a valid row or reject an invalid row");
+    require(window.graphPtr()->glPtr()->cpuTracksExpanded(), "legacy session should default to expanded CPU tracks");
     qInfo("PASS session restores exact Events and A/B, and bounds-checks legacy marker rows");
 }
 
@@ -6760,6 +6809,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
 {
     KsMainWindow window;
     window.registerPlugins(plugin);
+    window.resize(840, 820);
     window.show();
     QApplication::processEvents();
     auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
@@ -6771,12 +6821,19 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     auto *view = window.viewPtr();
     auto *markers = window.traceMarkers();
     auto *graph = window.graphPtr()->glPtr();
+    auto *cpuTracks = window.graphPtr()->cpuTracksAction();
     const auto *histo = graph->model()->histo();
     const auto *data = window.traceDataStore();
-    const bool wait = mode.endsWith(QStringLiteral("-wait-session"));
+    const bool append = mode.endsWith(QStringLiteral("-append"));
+    const bool wait = mode.endsWith(QStringLiteral("-wait-session")) || mode.endsWith(QStringLiteral("-wait-append"));
+    auto *readingTabs = window.findChild<QTabWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-summary-tabs"
+                                                                             : "funcgraph-function-details-overview-tabs"));
+    auto *readingPage = window.findChild<QWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-details-events"
+        : append ? "funcgraph-call-stack-page" : "funcgraph-function-details-source-page"));
+    require(readingTabs && readingPage, "missing the compact inspection reading pane");
     const ssize_t inspectionRow = wait ? 2 : 71, taskRow = wait ? 0 : 71, eventRow = 0, finalRow = wait ? 3 : 74;
     const int depthLimit = wait ? 0 : 1;
-    if (mode.startsWith(QStringLiteral("write-"))) {
+    if (append || mode.startsWith(QStringLiteral("write-"))) {
         window.loadDataFile(trace);
         require(data->size() == finalRow + 1, "expected the tied Direct Calls or scheduling-only fixture");
         window.markEntry(eventRow, DualMarkerState::A);
@@ -6786,15 +6843,72 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
                 "could not prepare the inspected call or wait");
         depth->setCurrentIndex(depth->findData(depthLimit));
         cpu->setCurrentIndex(cpu->findData(data->rows()[taskRow]->cpu));
+        cpuTracks->trigger();
+        require(!graph->cpuTracksExpanded() && !cpuTracks->isChecked(), "failed to collapse the CPU tracks before saving");
         view->revealRow(eventRow);
         require(view->selectedRow() == eventRow && title->isVisible(), "failed to separate the Events row from the inspection");
+        waitFor([&] { return readingTabs->indexOf(readingPage) >= 0; }, "inspection did not enter the compact layout");
+        readingTabs->setCurrentWidget(readingPage);
+        require(readingPage->isVisible(), "failed to select a detail subpage before saving");
+        if (append) {
+            const auto *event = data->rows()[eventRow];
+            const auto *inspected = data->rows()[inspectionRow];
+            const auto *end = data->rows()[finalRow];
+            const auto chosenTask = task->currentData();
+            const auto chosenCpu = cpu->currentData();
+            const auto titleText = title->text(), badgeText = badge->text();
+            const auto range = std::make_pair(histo->min, histo->max);
+            const auto filters = view->localFilters();
+            window.appendDataFile(trace);
+            require(data->size() == 2 * (finalRow + 1) && data->rowOf(inspected) > inspectionRow,
+                    "appended trace must interleave original rows and keep their identities");
+            waitFor([&] { return title->isVisible() && title->text() == titleText && badge->text() == badgeText &&
+                                 task->currentData() == chosenTask; },
+                    "append lost the original task or inspected interval");
+            require(readingTabs->currentWidget() == readingPage && readingPage->isVisible(),
+                    "append switched the reading subpage");
+            require(cpu->currentData() == chosenCpu &&
+                    depth->currentData().toInt() == depthLimit && !graph->cpuTracksExpanded(),
+                    "append changed the FuncGraph filters or expanded CPU tracks");
+            require(view->selectedRow() == data->rowOf(event) && view->localFilters() == filters &&
+                    markers->markerAPos() == data->rowOf(event) && markers->markerBPos() == data->rowOf(end) &&
+                    range == std::make_pair(histo->min, histo->max), "append moved Events, A/B, or the timeline range");
+            if (wait) {
+                auto *events = qobject_cast<QTextBrowser *>(readingPage);
+                require(events, "could not find the restored wait's related events");
+                clickTraceLink(events, QStringLiteral("trace-event:%1").arg(data->rowOf(inspected)));
+            } else {
+                auto *eventButton = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-events"));
+                require(eventButton && eventButton->isVisible() && eventButton->menu() &&
+                        !eventButton->menu()->actions().isEmpty(), "could not find the restored call's original-event menu");
+                auto *entryAction = eventButton->menu()->actions().front();
+                require(entryAction->text() == QStringLiteral("Entry event"), "could not find the restored call's entry action");
+                entryAction->trigger();
+            }
+            require(view->selectedRow() == data->rowOf(inspected), "details opened the wrong event after append");
+            auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+            require(details && view->isVisible() && !details->isVisible(), "original event did not leave Events in front");
+            window.appendDataFile(trace);
+            require(data->size() == 3 * (finalRow + 1), "could not append while reading Events");
+            waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "task did not reindex while Events was open");
+            require(view->isVisible() && view->selectedRow() == data->rowOf(inspected) && !details->isVisible(),
+                    "restoring a hidden inspection switched away from Events");
+            window.showTraceDetailsTab(details);
+            require(readingTabs->currentWidget() == readingPage && readingPage->isVisible() && title->text() == titleText,
+                    "returning from Events did not reopen the restored reading subpage");
+            qInfo("PASS FuncGraph append: preserved exact %s inspection, detail subpage, task filters, Events, A/B and range",
+                  wait ? "wait" : "call");
+            window.close();
+            return;
+        }
         QFile expected(window.lastSessionFile() + QStringLiteral(".expected"));
         const auto state = QJsonObject{{QStringLiteral("title"), title->text()}, {QStringLiteral("badge"), badge->text()},
             {QStringLiteral("min"), QString::number(histo->min)}, {QStringLiteral("max"), QString::number(histo->max)}};
         require(expected.open(QIODevice::WriteOnly) && expected.write(QJsonDocument(state).toJson()) > 0,
                 "could not record the expected session state");
     } else {
-        require(mode.startsWith(QStringLiteral("restore-")), "unexpected FuncGraph session test mode");
+        const bool resave = mode.startsWith(QStringLiteral("resave-"));
+        require(resave || mode.startsWith(QStringLiteral("restore-")), "unexpected FuncGraph session test mode");
         auto *restore = window.findChild<QPushButton *>(QStringLiteral("trace-start-restore"));
         require(restore && restore->isVisible() && data->size() == 0, "saved session did not appear on the start page");
         QFile expected(window.lastSessionFile() + QStringLiteral(".expected"));
@@ -6802,10 +6916,20 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
         const auto state = QJsonDocument::fromJson(expected.readAll()).object();
         QTest::mouseClick(restore, Qt::LeftButton);
         require(data->size() == finalRow + 1, "session did not reload the recording");
+        if (resave) {
+            require(!title->isVisible() || title->text() != state.value(QStringLiteral("title")).toString(),
+                    "the inspected interval was already restored before the early save");
+            require(window.close(), "could not close the window before the restored task finished indexing");
+            return;
+        }
         const auto nativeRange = QString::number(histo->min) + QStringLiteral("–") + QString::number(histo->max);
         waitFor([&] { return title->isVisible() && title->text() == state.value(QStringLiteral("title")).toString() &&
                              badge->text() == state.value(QStringLiteral("badge")).toString(); },
                 "session did not restore the inspected call or wait and details page");
+        require(readingTabs->currentWidget() == readingPage && readingPage->isVisible(),
+                "session did not restore the detail subpage");
+        require(!graph->cpuTracksExpanded() && cpuTracks->isEnabled() && !cpuTracks->isChecked(),
+                "session did not restore the collapsed CPU tracks");
         const int inspectedPid = wait ? 42 : data->rows()[taskRow]->pid;
         require(task->currentData().toList().value(1).toInt() == inspectedPid &&
                 cpu->currentData().toInt() == data->rows()[taskRow]->cpu && depth->currentData().toInt() == depthLimit,
@@ -6819,7 +6943,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             qWarning().noquote() << "Expected saved time range" << expectedRange << "native restored" << nativeRange
                                  << "then indexed" << actualRange << "bins" << histo->n_bins << "window width" << window.width();
         require(actualRange == expectedRange, "restoring the FuncGraph inspection changed the saved time range");
-        qInfo("PASS FuncGraph session: expanded task, CPU/depth and exact %s details restore without moving Events, A/B or time",
+        qInfo("PASS FuncGraph session: early resave preserves task, CPU/depth, exact %s and detail subpage without moving Events, A/B or time",
               wait ? "wait" : "call");
     }
     window.close();
@@ -6962,6 +7086,12 @@ done
         qunsetenv("FUNCGRAPH_KERNELSHARK_NO_PRESET");
     }
     SmokeApplication app(argc, argv);
+#ifdef KS_HAS_SESSION_EXTENSIONS
+    if (optionArg == "--funcgraph-append" || optionArg == "--funcgraph-wait-append") {
+        verifyFuncGraphSession(QString::fromLocal8Bit(optionArg), QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[1]));
+        return 0;
+    }
+#endif
     if (recentChild) {
 #ifdef KS_HAS_SESSION_EXTENSIONS
         if (optionArg.endsWith("-funcgraph-session") || optionArg.endsWith("-wait-session")) {
@@ -6976,9 +7106,9 @@ done
     }
     if (optionArg == "--recent-traces" || optionArg == "--funcgraph-session" || optionArg == "--funcgraph-wait-session") {
         const QStringList modes = optionArg == "--funcgraph-wait-session"
-            ? QStringList{QStringLiteral("write-wait-session"), QStringLiteral("restore-wait-session")}
+            ? QStringList{QStringLiteral("write-wait-session"), QStringLiteral("resave-wait-session"), QStringLiteral("restore-wait-session")}
             : optionArg == "--funcgraph-session"
-                ? QStringList{QStringLiteral("write-funcgraph-session"), QStringLiteral("restore-funcgraph-session")}
+                ? QStringList{QStringLiteral("write-funcgraph-session"), QStringLiteral("resave-funcgraph-session"), QStringLiteral("restore-funcgraph-session")}
                 : QStringList{QStringLiteral("write"),
 #ifdef KS_HAS_START_PAGE_SESSION_RESTORE
                           QStringLiteral("blank-exit"), QStringLiteral("restore"),
@@ -7029,6 +7159,13 @@ done
         if (optionArg == "--dense-local-event-filters")
             loadTimer.start();
         window.loadDataFile(QString::fromLocal8Bit(argv[2]));
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+        if (optionArg == "--append-discovery") {
+            verifyAppendDiscovery(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+#endif
         if (optionArg == "--dense-local-event-filters")
             qInfo("Dense local Events trace open: %.1f ms", loadTimer.nsecsElapsed() / 1.e6);
         if (optionArg == "--trace-loading" || optionArg == "--trace-loading-truncated") {
