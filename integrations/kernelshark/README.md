@@ -393,7 +393,7 @@ The **Preset** dropdown lists the presets known to `fgreport` and shows the name
 
 If a trace has multiple non-empty buffers, choose one under **Trace buffer**. The main buffer is selected by default if it has records; otherwise a named buffer is selected. CPU and task choices follow the selected buffer. Buffers are not merged.
 
-Click **Generate Report** to build the offline HTML in the background. For longer jobs, the status bar shows the current stage and a **Cancel** button. You can keep using the Timeline while the report runs. Cancel stops the job and removes its incomplete output. On success, KernelShark opens the report and shows its temporary path; copy the file elsewhere to keep it. Filters apply before generation without changing the trace or the KernelShark view. The **Tools** entry does not carry over the current filters or markers. For other options, such as output mode or destination, use `fgreport` directly.
+Under **Output**, leave **Temporary preview** for a quick look, or choose **Save as…** to keep the offline HTML at a location you select. Click **Generate Report** to build it in the background. Longer jobs show the current stage and a **Cancel** button in the status bar; you can keep using the Timeline. KernelShark opens the finished report in your browser and shows its path. Cancelling or failing to generate a report leaves any existing destination file unchanged. Report filters do not modify the trace or KernelShark view. The **Tools** entry does not carry over the current filters or markers.
 
 点击 **Tools → Analyze with FuncGraph**，选中记录后可用下拉框选择 CPU 和任务。将鼠标停在文件选择框上可看完整路径。已知 PID 时可在 **Find PID…** 直接输入，无需滚动列表。清空输入框会恢复 **All tasks**；当前缓冲区中没有该 PID 时，需更正或清空才能生成报告。展开 **Advanced options** 可填写时间过滤（如 `+2ms:+10ms`，相对首条时间戳）、函数根正则（如 `^vfs_read$`）或选择 `vmlinux`；折叠后这些设置仍生效。
 
@@ -401,7 +401,7 @@ Click **Generate Report** to build the offline HTML in the background. For longe
 
 如果文件有多个非空缓冲区，用 **Trace buffer** 选择要分析的一个。主缓冲区有记录时默认选主缓冲区，否则会选中一个命名缓冲区。CPU 和任务下拉列表随之更新，不会混合多个缓冲区的数据。
 
-点击 **Generate Report** 后，离线 HTML 在后台生成，不影响继续操作 Timeline。耗时较长时，状态栏显示处理阶段及 **Cancel**；取消后会停止任务并清理未完成的文件。成功后会打开报告，并在状态栏显示临时路径，要长期保留请复制到别处。报告筛选不修改原始记录或 KernelShark 视图。**Tools** 入口不继承当前视图的筛选或 A/B 标记。其他参数（如输出模式和目标路径）仍可直接用 `fgreport`。参见[二进制采集与解码依赖](../../docs/raw-input.cn.md)。
+只想快速查看，可保留 **Output** 的默认值 **Temporary preview**；需要长期保留时，点 **Save as…** 选择离线 HTML 的保存位置。点击 **Generate Report** 后在后台生成，不影响操作 Timeline。耗时较长时，状态栏会显示处理阶段和 **Cancel**。生成成功后，KernelShark 会在浏览器打开报告并在状态栏显示路径；取消或生成失败不会改动目标位置已有的文件。报告筛选不修改原始记录或 KernelShark 视图，**Tools** 入口不继承当前视图的筛选或 A/B 标记。参见[二进制采集与解码依赖](../../docs/raw-input.cn.md)。
 
 用 `-DFG_KERNELSHARK_SMOKE=ON` 构建的 `report-smoke` 可验证菜单选中的缓冲区和实际 HTML 输出。最后一个必填参数是预期默认缓冲区名（主缓冲区用 `-`）；可再传一个缓冲区名测试手动切换：
 
@@ -411,6 +411,8 @@ xvfb-run -a "$ks/plugin/report-smoke" "$ks/plugin/plugin-funcgraph.so" "$PWD/fgr
 ```
 
 Set `FG_TEST_REPORT_TIMELINE_ONLY=1` to exercise the smaller report and verify that the browser opens directly on Timeline. 加 `FG_TEST_REPORT_TIMELINE_ONLY=1` 可验证仅生成时间轴的模式及打开时的默认视图。
+
+Set `FG_TEST_REPORT_SAVE=new` to verify that the report opens from the chosen location. Use `replace`, `decline`, `clear`, `late`, or `trace` to test replacement, returning to a temporary preview, a destination created during generation, or protection of the open trace. Combine `replace` with `FG_TEST_REPORT_JOB=cancel` or `fail` to check that the original file survives. 用 `FG_TEST_REPORT_SAVE=new` 可验证另存后的打开路径；切换相应模式可验证覆盖确认、取消、失败和原始记录保护。
 
 大任务列表可用 `container(extra_graph_tasks=50000)` 测试：在上述命令前设置 `FG_TEST_REPORT_PID=49000`，缓冲区参数用 `-`。测试会记录对话框和列表的打开时间，滚动并点击该 PID，再核对报告参数与 HTML 输出。再加 `FG_TEST_REPORT_PID_INPUT=1` 可验证直接输入、清空和无效 PID 的行为。
 

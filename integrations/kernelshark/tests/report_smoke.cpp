@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QKeyEvent>
 #include <QLabel>
@@ -101,6 +102,20 @@ bool runningTask(qint64 pid)
     const int state = data.lastIndexOf(')') + 2;
     return state >= 2 && state < data.size() && data.at(state) != 'Z' && data.at(state) != 'X';
 }
+
+void writeExistingReport(const QString &path)
+{
+    QFile existing(path);
+    require(existing.open(QIODevice::WriteOnly) && existing.write("original report") == 15,
+            "could not create existing report fixture");
+}
+
+void checkExistingReport(const QString &path)
+{
+    QFile existing(path);
+    require(existing.open(QIODevice::ReadOnly) && existing.readAll() == "original report",
+            "the original report was changed");
+}
 }
 
 int main(int argc, char **argv)
@@ -115,6 +130,15 @@ int main(int argc, char **argv)
     const auto jobMode = qEnvironmentVariable("FG_TEST_REPORT_JOB");
     require(jobMode.isEmpty() || jobMode == QStringLiteral("cancel") || jobMode == QStringLiteral("fail"),
             "FG_TEST_REPORT_JOB must be cancel or fail");
+    const auto saveMode = qEnvironmentVariable("FG_TEST_REPORT_SAVE");
+    require(saveMode.isEmpty() || QStringList{QStringLiteral("new"), QStringLiteral("replace"), QStringLiteral("decline"),
+                QStringLiteral("clear"), QStringLiteral("late"), QStringLiteral("trace")}.contains(saveMode),
+            "unexpected FG_TEST_REPORT_SAVE mode");
+    const auto destination = workspace.filePath(QStringLiteral("kept report #1.html"));
+    const bool existingReport = saveMode == QStringLiteral("replace") || saveMode == QStringLiteral("decline");
+    const bool saveReport = saveMode == QStringLiteral("new") || saveMode == QStringLiteral("replace") || saveMode == QStringLiteral("late");
+    if (existingReport)
+        writeExistingReport(destination);
     const auto helper = jobMode.isEmpty() ? QFileInfo(QFile::decodeName(argv[2])).absoluteFilePath() : jobFixture(workspace);
     qputenv("FUNCGRAPH_FGREPORT", helper.toLocal8Bit());
     QApplication app(argc, argv);
@@ -287,6 +311,42 @@ int main(int argc, char **argv)
             auto *buttons = dialog->findChild<QDialogButtonBox *>();
             auto *generate = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
             require(generate && generate->isEnabled(), "Generate Report button is missing or disabled");
+            if (!saveMode.isEmpty()) {
+                auto *saveAs = dialog->findChild<QPushButton *>(QStringLiteral("funcgraph-report-save-as"));
+                auto *clearDestination = dialog->findChild<QPushButton *>(QStringLiteral("funcgraph-report-clear-destination"));
+                auto *field = dialog->findChild<QLineEdit *>(QStringLiteral("funcgraph-report-destination"));
+                require(saveAs && clearDestination && field && field->text().isEmpty() && !clearDestination->isEnabled(),
+                        "report did not offer a temporary preview by default");
+                const bool protectTrace = saveMode == QStringLiteral("trace");
+                QTimer::singleShot(0, dialog, [&, protectTrace] {
+                    auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                    require(picker && picker->objectName() == QStringLiteral("funcgraph-report-save-picker"), "save picker did not open");
+                    picker->selectFile(protectTrace ? trace : destination);
+                    if (existingReport || protectTrace) {
+                        QTimer::singleShot(0, dialog, [&, protectTrace] {
+                            auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                            require(confirm, "existing file did not receive confirmation");
+                            if (protectTrace) {
+                                require(confirm->text().contains(QStringLiteral("cannot replace an open trace")), "open trace was not protected");
+                                confirm->button(QMessageBox::Ok)->click();
+                            } else {
+                                confirm->button(saveMode == QStringLiteral("decline") ? QMessageBox::No : QMessageBox::Yes)->click();
+                            }
+                        });
+                    }
+                    require(QMetaObject::invokeMethod(picker, "accept"), "could not select a save filename");
+                });
+                saveAs->click();
+                if (saveMode == QStringLiteral("clear")) {
+                    require(field->text() == destination && clearDestination->isEnabled(), "save filename is not shown");
+                    clearDestination->click();
+                }
+                require(field->text() == (saveReport ? destination : QString()) && clearDestination->isEnabled() == saveReport,
+                        "report destination choice did not update");
+                require(!QFileInfo::exists(destination) || existingReport, "destination was created before generation");
+                if (existingReport)
+                    checkExistingReport(destination);
+            }
             auto *preset = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-preset"));
             require(preset && !preset->isEditable() && !preset->itemData(0).isValid() &&
                     preset->itemText(1) == QStringLiteral("No preset"), "preset choices are missing");
@@ -513,18 +573,29 @@ int main(int argc, char **argv)
         require(hasPid ? pids == QStringList{QStringLiteral("--pid=%1").arg(requestedPid)} : pids.isEmpty(), "wrong report PID option");
         const int outputFlag = arguments.indexOf(QStringLiteral("-o"));
         require(outputFlag >= 0, "report output option is missing");
-        const auto output = arguments.value(outputFlag + 1);
-        if (!jobMode.isEmpty()) {
-            const auto reportDir = QFileInfo(output).absolutePath();
-            if (jobMode == QStringLiteral("fail")) {
+        const auto staged = arguments.value(outputFlag + 1);
+        const auto output = saveReport ? destination : staged;
+        const auto reportDir = QFileInfo(staged).absolutePath();
+        if (saveReport)
+            require(staged != destination && QFileInfo(reportDir).absolutePath() == QFileInfo(destination).absolutePath(),
+                    "report was not staged separately on the destination filesystem");
+        if (saveMode == QStringLiteral("late"))
+            writeExistingReport(destination);
+        if (!jobMode.isEmpty() || saveMode == QStringLiteral("late")) {
+            if (jobMode == QStringLiteral("fail") || saveMode == QStringLiteral("late")) {
                 auto *poll = new QTimer(&window);
                 QObject::connect(poll, &QTimer::timeout, &window, [&, poll, reportDir] {
                     auto *error = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
                     if (!error)
                         return;
                     poll->stop();
-                    require(error->detailedText().contains(QStringLiteral("fixture: report failed")), "report error lost its diagnostic");
+                    require(saveMode == QStringLiteral("late") ? error->detailedText().startsWith(destination) :
+                            error->detailedText().contains(QStringLiteral("fixture: report failed")), "report error lost its diagnostic");
                     require(!QFileInfo::exists(reportDir) && browser.opened.isEmpty(), "failure retained a partial report or opened it");
+                    if (existingReport || saveMode == QStringLiteral("late"))
+                        checkExistingReport(destination);
+                    else if (saveReport)
+                        require(!QFileInfo::exists(destination), "failure left a report at the destination");
                     error->accept();
                     qInfo("PASS report failure: details shown, partial output discarded, browser not opened");
                     window.close();
@@ -562,6 +633,10 @@ int main(int argc, char **argv)
                             QThread::msleep(2);
                         require(!runningTask(parent) && !runningTask(child), "cancel left a report process running");
                         require(!QFileInfo::exists(reportDir) && browser.opened.isEmpty(), "cancel retained or opened partial HTML");
+                        if (existingReport)
+                            checkExistingReport(destination);
+                        else if (saveReport)
+                            require(!QFileInfo::exists(destination), "cancel left a report at the destination");
                         require(!window.findChild<QPushButton *>(QStringLiteral("funcgraph-report-cancel")), "cancel left stale progress controls");
                         qInfo("PASS report cancel: split progress, duplicate guard, worker teardown, workspace cleanup");
                         window.close();
@@ -578,7 +653,7 @@ int main(int argc, char **argv)
                 qFatal("Unexpected report error: %s\n%s", qPrintable(error->text()), qPrintable(error->detailedText()));
         });
         errors->start(10);
-        QObject::connect(window.statusBar(), &QStatusBar::messageChanged, &window, [&, output, expectFocus, focusIdentity, errors](const QString &message) {
+        QObject::connect(window.statusBar(), &QStatusBar::messageChanged, &window, [&, output, reportDir, expectFocus, focusIdentity, errors](const QString &message) {
             if (message != QStringLiteral("FuncGraph report: ") + output)
                 return;
             errors->stop();
@@ -586,7 +661,11 @@ int main(int argc, char **argv)
             require(html.open(QIODevice::ReadOnly) && html.peek(128).toLower().contains("<!doctype html>"),
                     "report was not rendered as HTML");
             require(browser.opened == QUrl::fromLocalFile(output), "successful report did not open in the browser");
-            require(!QFileInfo::exists(QFileInfo(output).absolutePath() + QStringLiteral("/work")), "successful report retained scratch files");
+            require(!QFileInfo::exists(saveReport ? reportDir : reportDir + QStringLiteral("/work")), "successful report retained scratch files");
+            if (existingReport && !saveReport)
+                checkExistingReport(destination);
+            if (!saveMode.isEmpty())
+                qInfo("PASS report destination: %s", qPrintable(saveMode));
             const auto document = html.readAll();
             if (!scopeMode.isEmpty() || timelineOnly)
                 require(document.contains("data-default-view=\"timeline\""), "report did not open on Timeline");

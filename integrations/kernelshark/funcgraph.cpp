@@ -1,6 +1,9 @@
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -60,10 +63,17 @@ namespace {
 const auto title = QStringLiteral("Analyze with FuncGraph");
 const auto jobName = QStringLiteral("funcgraph-report-job");
 
+struct ReportDestination {
+    QString path;
+    bool replace = false;
+};
+
 class ReportJob : public QProcess {
 public:
-    explicit ReportJob(KsMainWindow *window)
-        : QProcess(window), window(window), directory(QDir::tempPath() + QStringLiteral("/funcgraph-kernelshark-XXXXXX"))
+    ReportJob(KsMainWindow *window, const ReportDestination &destination)
+        : QProcess(window), window(window), destination(destination),
+          directory(destination.path.isEmpty() ? QDir::tempPath() + QStringLiteral("/funcgraph-kernelshark-XXXXXX")
+              : QFileInfo(destination.path).absolutePath() + QStringLiteral("/.funcgraph-report-XXXXXX"))
     {
         setObjectName(jobName);
         setProcessChannelMode(QProcess::MergedChannels);
@@ -195,16 +205,33 @@ private:
         }
     }
 
+    QString publishReport()
+    {
+        if (!destination.replace) {
+            QFile staged(outputPath());
+            return staged.rename(destination.path) ? QString() : staged.errorString();
+        }
+        const auto staged = QFile::encodeName(outputPath());
+        const auto target = QFile::encodeName(destination.path);
+        return std::rename(staged.constData(), target.constData()) == 0
+            ? QString() : QString::fromLocal8Bit(std::strerror(errno));
+    }
+
     void finish(bool success, const QString &detail)
     {
         delete indicator;
+        const auto saveError = !cancelled && success && !destination.path.isEmpty() ? publishReport() : QString();
         if (cancelled) {
             directory.remove();
             window->statusBar()->showMessage(QStringLiteral("FuncGraph report cancelled."), 5000);
-        } else if (success) {
-            const auto output = outputPath();
-            QDir(directory.filePath(QStringLiteral("work"))).removeRecursively();
-            directory.setAutoRemove(false);
+        } else if (success && saveError.isEmpty()) {
+            const auto output = destination.path.isEmpty() ? outputPath() : destination.path;
+            if (destination.path.isEmpty()) {
+                QDir(directory.filePath(QStringLiteral("work"))).removeRecursively();
+                directory.setAutoRemove(false);
+            } else {
+                directory.remove();
+            }
             const bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(output));
             const auto message = opened ? QStringLiteral("FuncGraph report: %1")
                                         : QStringLiteral("Report saved at %1 (could not open browser)");
@@ -212,16 +239,18 @@ private:
         } else {
             directory.remove();
             window->statusBar()->clearMessage();
-            auto *error = new QMessageBox(QMessageBox::Warning, title, QStringLiteral("FuncGraph could not generate the report."),
-                                          QMessageBox::Ok, window);
+            auto *error = new QMessageBox(QMessageBox::Warning, title,
+                success ? QStringLiteral("FuncGraph could not save the report to the selected location.")
+                        : QStringLiteral("FuncGraph could not generate the report."), QMessageBox::Ok, window);
             error->setAttribute(Qt::WA_DeleteOnClose);
-            error->setDetailedText(detail);
+            error->setDetailedText(success ? destination.path + QLatin1Char('\n') + saveError : detail);
             error->open();
         }
         deleteLater();
     }
 
     KsMainWindow *window;
+    ReportDestination destination;
     QTemporaryDir directory;
     QPointer<QWidget> indicator;
     QPointer<QLabel> progressLabel;
@@ -241,6 +270,7 @@ struct ReportRequest {
     QString input;
     QStringList wrapperOptions;
     QStringList reportOptions;
+    ReportDestination destination;
     bool timelineOnly = false;
 };
 
@@ -606,6 +636,60 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
     presetLabel->setBuddy(preset);
     form->addRow(presetLabel, preset);
 
+    ReportDestination destination;
+    auto *destinationPath = new QLineEdit(&dialog);
+    destinationPath->setObjectName(QStringLiteral("funcgraph-report-destination"));
+    destinationPath->setAccessibleName(QStringLiteral("HTML report destination"));
+    destinationPath->setReadOnly(true);
+    destinationPath->setPlaceholderText(QStringLiteral("Temporary preview"));
+    auto *saveAs = new QPushButton(QStringLiteral("Save as…"), &dialog);
+    saveAs->setObjectName(QStringLiteral("funcgraph-report-save-as"));
+    saveAs->setAutoDefault(false);
+    auto *clearDestination = new QPushButton(QStringLiteral("Clear"), &dialog);
+    clearDestination->setObjectName(QStringLiteral("funcgraph-report-clear-destination"));
+    clearDestination->setAccessibleName(QStringLiteral("Use a temporary report instead"));
+    clearDestination->setAutoDefault(false);
+    const auto updateDestination = [destinationPath, clearDestination, &destination] {
+        destinationPath->setText(destination.path);
+        destinationPath->setToolTip(destination.path);
+        destinationPath->setCursorPosition(0);
+        clearDestination->setEnabled(!destination.path.isEmpty());
+    };
+    QObject::connect(saveAs, &QPushButton::clicked, &dialog, [&dialog, &files, file, &destination, updateDestination] {
+        QFileDialog picker(&dialog, QStringLiteral("Save FuncGraph Report"));
+        picker.setObjectName(QStringLiteral("funcgraph-report-save-picker"));
+        picker.setAcceptMode(QFileDialog::AcceptSave);
+        picker.setOption(QFileDialog::DontConfirmOverwrite);
+        picker.setNameFilter(QStringLiteral("HTML reports (*.html *.htm)"));
+        picker.setDefaultSuffix(QStringLiteral("html"));
+        const QFileInfo trace(file->currentData().toString());
+        picker.selectFile(destination.path.isEmpty()
+            ? trace.dir().filePath(trace.completeBaseName() + QStringLiteral("-funcgraph.html")) : destination.path);
+        if (picker.exec() != QDialog::Accepted)
+            return;
+        const QFileInfo target(picker.selectedFiles().value(0));
+        if (files.contains(target.canonicalFilePath())) {
+            QMessageBox::warning(&dialog, title, QStringLiteral("Choose a different file. A report cannot replace an open trace."));
+            return;
+        }
+        const bool replace = target.exists() || target.isSymLink();
+        if (replace && QMessageBox::question(&dialog, title, QStringLiteral("Replace the existing file?\n%1").arg(target.fileName()),
+                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
+        destination = {target.absoluteFilePath(), replace};
+        updateDestination();
+    });
+    QObject::connect(clearDestination, &QPushButton::clicked, &dialog, [&destination, updateDestination] {
+        destination = {};
+        updateDestination();
+    });
+    updateDestination();
+    auto *destinationRow = new QHBoxLayout;
+    destinationRow->addWidget(destinationPath, 1);
+    destinationRow->addWidget(saveAs);
+    destinationRow->addWidget(clearDestination);
+    form->addRow(QStringLiteral("Output:"), destinationRow);
+
     auto *advancedToggle = new QToolButton(&dialog);
     advancedToggle->setObjectName(QStringLiteral("funcgraph-report-advanced-toggle"));
     advancedToggle->setText(QStringLiteral("Advanced options"));
@@ -729,6 +813,7 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
 
     ReportRequest request;
     request.input = file->currentData().toString();
+    request.destination = destination;
     request.timelineOnly = contents->currentData().toBool();
     request.reportOptions.append(request.timelineOnly ? QStringLiteral("--no-text-view") : QStringLiteral("--text-view"));
     const auto addOption = [](QStringList &options, const QString &key, const QString &value) {
@@ -781,7 +866,7 @@ void analyzeTrace(KsMainWindow *window, const TimelineReportScope *scope)
     if (request.input.isEmpty())
         return;
 
-    auto *process = new ReportJob(window);
+    auto *process = new ReportJob(window, request.destination);
     const auto error = process->prepare();
     if (!error.isEmpty()) {
         delete process;
