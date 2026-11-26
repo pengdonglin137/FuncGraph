@@ -49,3 +49,4 @@
 0049-guard-session-restore-when-recordings-are-unavailable.patch
 0050-reuse-events-filter-projections.patch
 0051-compact-dense-events-row-mappings.patch
+0052-specialize-first-events-type-filter.patch

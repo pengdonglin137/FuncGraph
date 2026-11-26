@@ -359,7 +359,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮，并报告 Off-CPU 栅格绘制的 p50 和 p90（不含打开记录、建立索引、更新时间模型或 OpenGL 合成）。
 
-同一密集样本用 `--dense-event-filters` 测量原生筛选，用 `--dense-local-event-filters` 测量 Events 的 CPU、类型及叠加筛选。两者都报告包含 Qt 视图刷新的端到端 p50；本地筛选还检查原始行、阅读位置、时间轴和 A/B。
+同一密集样本用 `--dense-event-filters` 测量原生筛选，用 `--dense-local-event-filters` 测量 Events 的 CPU、类型及叠加筛选。本地测试分开报告打开记录的用时、首次应用筛选的用时和重复切换的 p50；筛选计时包含 Qt 视图刷新，并检查原始行、阅读位置、时间轴和 A/B。
 
 ```bash
 PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-dense-local-filters.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=12000))'

@@ -4618,11 +4618,11 @@ void verifyDenseLocalEventFilters(KsMainWindow &window)
     const auto range = std::make_pair(histogram->min, histogram->max);
     const auto markerRows = std::make_pair(markers->markerAPos(), markers->markerBPos());
     QElapsedTimer timer;
-    const auto measure = [&](QComboBox *combo, int index, const Visible &expected, QVector<double> &times) {
+    const auto measure = [&](QComboBox *combo, int index, const Visible &expected) {
         timer.start();
         combo->setCurrentIndex(index);
         QApplication::processEvents();
-        times.push_back(timer.nsecsElapsed() / 1.e6);
+        const double elapsed = timer.nsecsElapsed() / 1.e6;
         require(proxy->rowCount() == expected.count && table->verticalHeader()->count() == expected.count &&
                 proxy->mapToSource(proxy->index(0, 0)).row() == expected.first &&
                 proxy->mapToSource(proxy->index(expected.count - 1, 0)).row() == expected.last &&
@@ -4637,24 +4637,34 @@ void verifyDenseLocalEventFilters(KsMainWindow &window)
             require(proxy->mapToSource(filtered) == original && proxy->mapFromSource(original) == filtered,
                     "dense filter did not round-trip an exact event across mapping boundaries");
         }
+        return elapsed;
     };
+    const auto coldType = measure(type, typeIndex, typeRows);
+    measure(type, 0, allRows);
+    const auto coldCpu = measure(cpu, cpuIndex, cpuRows);
+    const auto coldBoth = measure(type, typeIndex, bothRows);
+    measure(type, 0, cpuRows);
+    measure(cpu, 0, allRows);
+    qInfo("Dense local Events first use: standalone type %.1f ms, standalone CPU %.1f ms, add type to CPU %.1f ms",
+          coldType, coldCpu, coldBoth);
+
     QVector<double> cpuOn, cpuOff, typeOn, typeOff, bothOn, bothOff;
     for (int trial = 0; trial < 7; ++trial) {
-        measure(cpu, cpuIndex, cpuRows, cpuOn);
-        measure(type, typeIndex, bothRows, bothOn);
-        measure(cpu, 0, typeRows, bothOff);
-        measure(type, 0, allRows, typeOff);
-        measure(type, typeIndex, typeRows, typeOn);
-        measure(type, 0, allRows, typeOff);
-        measure(cpu, cpuIndex, cpuRows, cpuOn);
-        measure(cpu, 0, allRows, cpuOff);
+        cpuOn.append(measure(cpu, cpuIndex, cpuRows));
+        bothOn.append(measure(type, typeIndex, bothRows));
+        bothOff.append(measure(cpu, 0, typeRows));
+        typeOff.append(measure(type, 0, allRows));
+        typeOn.append(measure(type, typeIndex, typeRows));
+        typeOff.append(measure(type, 0, allRows));
+        cpuOn.append(measure(cpu, cpuIndex, cpuRows));
+        cpuOff.append(measure(cpu, 0, allRows));
     }
     const auto median = [](QVector<double> &values) {
         std::sort(values.begin(), values.end());
         return values[values.size() / 2];
     };
     qInfo("PASS dense local Events filters: %zd rows; CPU apply/clear %.1f/%.1f ms, "
-          "type apply/clear %.1f/%.1f ms, add type to CPU/remove CPU %.1f/%.1f ms (p50)",
+          "type apply/clear %.1f/%.1f ms, add type to CPU/remove CPU %.1f/%.1f ms (warm p50)",
           data->size(), median(cpuOn), median(cpuOff), median(typeOn), median(typeOff),
           median(bothOn), median(bothOff));
 
@@ -6489,7 +6499,12 @@ done
             window.close();
             return;
         }
+        QElapsedTimer loadTimer;
+        if (optionArg == "--dense-local-event-filters")
+            loadTimer.start();
         window.loadDataFile(QString::fromLocal8Bit(argv[2]));
+        if (optionArg == "--dense-local-event-filters")
+            qInfo("Dense local Events trace open: %.1f ms", loadTimer.nsecsElapsed() / 1.e6);
         if (optionArg == "--trace-loading" || optionArg == "--trace-loading-truncated") {
             verifyTraceLoading(window, QString::fromLocal8Bit(argv[2]), optionArg == "--trace-loading-truncated");
             window.close();

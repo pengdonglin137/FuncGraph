@@ -51,6 +51,7 @@
 | `0049-guard-session-restore-when-recordings-are-unavailable.patch` | 恢复会话前在后台检查引用的记录。文件缺失、不可读或修改时间变化时，保留当前分析和会话配置。 |
 | `0050-reuse-events-filter-projections.patch` | Events 有界缓存近期筛选的行映射，叠加条件时复用兼容候选集；记录或原生可见性变化时清空缓存。 |
 | `0051-compact-dense-events-row-mappings.patch` | 用带分块计数的位图存储宽筛选结果，稀疏结果仍用行号；保留双向映射、阅读位置和有界缓存。 |
+| `0052-specialize-first-events-type-filter.patch` | 单独筛选一种记录事件且原生未隐藏任何行时，直接比较事件键，不在打开记录时额外建索引。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 
