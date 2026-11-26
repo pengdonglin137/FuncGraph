@@ -143,6 +143,10 @@ The function name and execution context sit above a summary of elapsed time, sel
 
 Click a linked parent or frame in **Context & Timing** or **Call Stack** to inspect that invocation and select it in the timeline and event list. The stack scrolls to the selected frame. Use the back arrow next to the title to return to the call you were inspecting. CPU and depth filters stay unchanged; the status bar indicates when they hide the target slice. Incomplete frames are shown without a link.
 
+**Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page. Descendants and incomplete calls are not listed. The detail links leave A/B and the timeline filters unchanged.
+
+**Direct Calls** 按记录顺序列出当前函数已完整记录的直接子调用和经过时间，不含更深层或不完整的调用。点函数名可查看那一次调用，点标题旁的返回箭头回到父调用原来的页码，不改变 A/B 标记或时间轴筛选。
+
 选中等待段后，**Wait summary** 显示总离 CPU 时长、已记录的阻塞位置及 I/O wait。有唤醒记录时，按实际用时绘制「切出到唤醒」「唤醒到切入」两段比例条，沿用时间轴配色。**Related events** 按事件、时间和 CPU 分列，点击事件名可跳到原始记录。宽屏可拖动分隔线调整两栏，窄屏切换全宽标签。缺失的事件标为未记录，不推测原因或阶段。
 
 For an off-CPU interval, **Wait summary** shows elapsed time, recorded blocked location and I/O-wait status. An observed wake-up adds a proportional phase bar using the timeline colors. **Related events** aligns event names, timestamps, and CPUs; click a recorded event to open it in **Events**. Drag the divider to resize both panes in wide windows. Narrow windows use full-width tabs.
@@ -221,6 +225,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 ```
 
 `model-smoke` checks that events at the first and last timestamps stay visible, including after panning. It also checks counts for tied timestamps, empty windows, and events outside the visible range. `model-smoke` 验证窗口起止时刻的事件在平移后仍正确归桶，并检查同时间戳事件、空窗口和范围外事件的计数。
+
+用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
 
 可用跨度足够缩放的记录，将第二份记录参数换成 `--event-table-keys`，单独验证点击事件后的键盘操作和搜索框输入。
 

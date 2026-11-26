@@ -12,7 +12,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               dense_interleaved=False, dense_sparse=False, dense_tree=False, dense_depth=0,
               child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
-              entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False):
+              entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
+              nested_tied_child=False):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -127,6 +128,9 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         for index in range(tied_child_calls):
             address = 0x1200 if index % 2 else 0x1100
             tied.extend([(101, entry_data(address, 1)), (101, exit_data(address, 1, 101, 101, index))])
+        if nested_tied_child:
+            tied[1:1] = [(101, entry_data(0x1100, 2)), (101, exit_data(0x1100, 2, 101, 101, 0))]
+            tied.append((101, entry_data(0x1200, 1)))
         records[1:3] = tied
     if repeated_child:
         records[-1] = (180000, exit_data(0x1000, 0, 0, 180000, 0))

@@ -1336,6 +1336,32 @@ public:
         overviewTabs->addTab(argumentsPage, QStringLiteral("Arguments"));
         context = addPane(overviewTabs, "Context && Timing", "funcgraph-function-details-context");
         stack = addPane(overviewTabs, "Call Stack", "funcgraph-function-details-stack");
+        calleesPage = new QWidget(overviewTabs);
+        calleesPage->setObjectName(QStringLiteral("funcgraph-direct-calls-page"));
+        auto *calleesLayout = new QVBoxLayout(calleesPage);
+        calleesLayout->setContentsMargins(0, 0, 0, 0);
+        calleesLayout->setSpacing(0);
+        callees = makePane(calleesPage, "Direct calls", "funcgraph-direct-calls");
+        calleesLayout->addWidget(callees, 1);
+        calleesPage->setFocusProxy(callees);
+        calleeNavigation = new QWidget(calleesPage);
+        auto *calleeNav = new QHBoxLayout(calleeNavigation);
+        calleeNav->setContentsMargins(7, 2, 7, 4);
+        calleePageLabel = new QLabel(calleeNavigation);
+        calleeNav->addWidget(calleePageLabel, 1);
+        previousCallees = new QPushButton(QStringLiteral("Previous"), calleeNavigation);
+        previousCallees->setObjectName(QStringLiteral("funcgraph-direct-calls-previous"));
+        previousCallees->setAccessibleName(QStringLiteral("Previous page of direct calls"));
+        nextCallees = new QPushButton(QStringLiteral("Next"), calleeNavigation);
+        nextCallees->setObjectName(QStringLiteral("funcgraph-direct-calls-next"));
+        nextCallees->setAccessibleName(QStringLiteral("Next page of direct calls"));
+        calleeNav->addWidget(previousCallees);
+        calleeNav->addWidget(nextCallees);
+        calleesLayout->addWidget(calleeNavigation);
+        calleeNavigation->hide();
+        overviewTabs->addTab(calleesPage, QStringLiteral("Direct Calls"));
+        connect(previousCallees, &QPushButton::clicked, this, [this] { changeCalleePage(false); });
+        connect(nextCallees, &QPushButton::clicked, this, [this] { changeCalleePage(true); });
         sourceTabs = new QTabWidget(columns);
         sourceTabs->setObjectName(QStringLiteral("funcgraph-function-details-source-tabs"));
         source = addSource(sourceTabs, sourceTab, "funcgraph-function-details-source");
@@ -1401,6 +1427,7 @@ public:
         });
         for (auto *pane : {context, stack})
             connect(pane, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) { followFrame(link); });
+        connect(callees, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) { followFrame(link, true); });
         for (auto *tabs : {overviewTabs, sourceTabs, waitSummaryTabs, waitEventTabs}) {
             const auto remember = [this, tabs](int index) { rememberDetailsPage(tabs, tabs->widget(index)); };
             connect(tabs, &QTabWidget::currentChanged, this, remember);
@@ -1419,7 +1446,12 @@ public:
             if (stackTrail.empty()) {
                 if (waitReturnAvailable)
                     returnToWait();
-            } else if (this->selectFrame(stackTrail.back())) {
+            } else if (this->selectFrame(stackTrail.back().row)) {
+                if (directCalls && !stackTrail.back().calleeOffsets.empty()) {
+                    directCalls->offsets = std::move(stackTrail.back().calleeOffsets);
+                    directCalls->dirty = true;
+                    renderCalleePage();
+                }
                 stackTrail.pop_back();
                 auto *pane = overviewTabs->currentWidget();
                 if (stackTrail.empty() && !waitReturnAvailable && stackBack->hasFocus() && pane)
@@ -1519,7 +1551,7 @@ public:
         preferWaitEvents = false;
         stackNeedsPosition = false;
         columns->hide();
-        for (auto *pane : {text, context, stack})
+        for (auto *pane : {text, context, stack, callees})
             pane->clear();
         renderSource({}, {}, {}, {});
     }
@@ -1565,12 +1597,22 @@ protected:
 private:
     struct DeferredCall { const Scan *scan; ssize_t row; };
     struct DeferredWait { Wait wait; ssize_t row; QString taskLabel; SwitchOutCall switchOut; };
+    struct CallNavigation { ssize_t row; std::vector<size_t> calleeOffsets; };
+    struct DirectCalls {
+        const Scan *scan;
+        size_t parent;
+        std::vector<size_t> offsets;
+        std::optional<size_t> next;
+        bool dirty = true;
+    };
 
     void resetSelection()
     {
         ++revision;
         pending.reset();
         entryRow = returnRow = -1;
+        directCalls.reset();
+        calleeNavigation->hide();
         clearStackTrail();
     }
 
@@ -1583,7 +1625,7 @@ private:
         }
         if (!fromStack)
             clearStackTrail();
-        const bool newCall = showingWait || entryRow != row;
+        const bool newCall = showingWait || entryRow != row || !directCalls || directCalls->scan != &scan;
         if (newCall)
             extraArgumentsExpanded = false;
         setWaitMode(false);
@@ -1689,6 +1731,11 @@ private:
         }
         entryRow = row;
         returnRow = call->exit;
+        if (newCall) {
+            const size_t parentIndex = call - scan.calls.data();
+            directCalls = DirectCalls{&scan, parentIndex, {parentIndex + 1}, {}};
+            renderCalleePage();
+        }
         locateButton->show();
         eventButton->show();
         refresh();
@@ -1699,6 +1746,7 @@ private:
         ++revision;
         pending.reset();
         clearStackTrail();
+        directCalls.reset();
         setWaitMode(true);
         auto **rows = window->traceDataStore()->rows();
         const auto *out = rows[wait.out], *in = rows[wait.in];
@@ -1780,6 +1828,76 @@ private:
         if (page != source.page)
             wideOverviewTab = overviewTabs->indexOf(page);
         scrollToSelectedFrame();
+        if (page == calleesPage)
+            renderCalleePage();
+    }
+
+    void renderCalleePage()
+    {
+        if (!directCalls || !directCalls->dirty || overviewTabs->currentWidget() != calleesPage)
+            return;
+        constexpr int pageSize = 32;
+        constexpr size_t scanBudget = 4096;
+        auto &page = *directCalls;
+        const auto &calls = page.scan->calls;
+        const auto &parent = calls[page.parent];
+        auto **rows = window->traceDataStore()->rows();
+        auto *tep = page.scan->streams.value(rows[parent.entry]->stream_id).tep;
+        const auto first = calls.cbegin() + page.offsets.back();
+        const auto last = std::lower_bound(first, calls.cend(), parent.exit,
+            [](const Call &candidate, ssize_t end) { return candidate.entry < end; });
+        QString content;
+        auto position = first;
+        int displayed = 0;
+        size_t examined = 0;
+        while (position != last && examined++ < scanBudget) {
+            const auto &child = *position;
+            const bool paired = child.exit > child.entry && child.exit < parent.exit;
+            if (child.parent == static_cast<int>(page.parent) && paired && rows[child.exit]->ts >= rows[child.entry]->ts) {
+                if (displayed == pageSize)
+                    break;
+                content += detailRow(traceDuration(rows[child.exit]->ts - rows[child.entry]->ts),
+                    functionName(tep, child.address), true, 25, false, child.entry);
+                ++displayed;
+            }
+            ++position;
+            if (paired && position != last && position->entry < child.exit)
+                position = std::lower_bound(position, last, child.exit,
+                    [](const Call &candidate, ssize_t end) { return candidate.entry < end; });
+        }
+        page.next = position == last ? std::optional<size_t>{} : size_t(position - calls.cbegin());
+        page.dirty = false;
+        if (displayed) {
+            callees->setHtml(detailTable(sectionTitle(QStringLiteral("Direct calls · elapsed time")) + content));
+            callees->moveCursor(QTextCursor::Start);
+        } else {
+            showMessage(callees, QStringLiteral("Direct calls"), page.next
+                ? QStringLiteral("No complete direct calls on this page.")
+                : QStringLiteral("No complete direct calls recorded."));
+        }
+        calleePageLabel->setText(QStringLiteral("Page %1").arg(page.offsets.size()));
+        previousCallees->setEnabled(page.offsets.size() > 1);
+        nextCallees->setEnabled(page.next.has_value());
+        calleeNavigation->setVisible(previousCallees->isEnabled() || nextCallees->isEnabled());
+    }
+
+    void changeCalleePage(bool forward)
+    {
+        if (!directCalls)
+            return;
+        auto &page = *directCalls;
+        if (forward && page.next)
+            page.offsets.push_back(*page.next);
+        else if (!forward && page.offsets.size() > 1)
+            page.offsets.pop_back();
+        else
+            return;
+        auto *focused = QApplication::focusWidget();
+        page.dirty = true;
+        renderCalleePage();
+        if ((focused == previousCallees && !previousCallees->isEnabled()) ||
+            (focused == nextCallees && !nextCallees->isEnabled()))
+            callees->setFocus(Qt::OtherFocusReason);
     }
 
     void clearStackTrail()
@@ -1797,15 +1915,17 @@ private:
         stackBack->setVisible(toWait || !stackTrail.empty());
     }
 
-    void followFrame(const QUrl &link)
+    void followFrame(const QUrl &link, bool fromCallees = false)
     {
         if (showingWait || entryRow < 0 || link.scheme() != QStringLiteral("trace-call"))
             return;
         bool valid = false;
         const auto target = link.path().toLongLong(&valid);
-        const auto previous = entryRow;
-        if (valid && target >= 0 && target < previous && selectFrame(target)) {
-            stackTrail.push_back(previous);
+        if (!valid || target < 0 || (fromCallees ? target <= entryRow : target >= entryRow))
+            return;
+        CallNavigation previous{entryRow, directCalls ? directCalls->offsets : std::vector<size_t>{}};
+        if (selectFrame(target)) {
+            stackTrail.push_back(std::move(previous));
             updateBackButton();
         }
     }
@@ -2488,7 +2608,8 @@ private:
 
     KsMainWindow *window;
     std::function<bool(ssize_t)> selectFrame;
-    std::vector<ssize_t> stackTrail;
+    std::vector<CallNavigation> stackTrail;
+    std::optional<DirectCalls> directCalls;
     bool waitReturnAvailable = false;
     std::variant<std::monostate, DeferredCall, DeferredWait> deferred;
     QLabel *title, *contextBadge, *elapsedMetric, *taskMetric, *cpuMetric, *depthMetric, *emptyHint, *presetLabel, *returnValue;
@@ -2496,7 +2617,10 @@ private:
     QSplitter *columns, *waitPane;
     QTabWidget *overviewTabs, *sourceTabs, *waitSummaryTabs, *waitEventTabs;
     WaitPhases *waitPhases;
-    QTextBrowser *text, *context, *stack, *waitText, *waitEvents;
+    QTextBrowser *text, *context, *stack, *callees, *waitText, *waitEvents;
+    QWidget *calleesPage, *calleeNavigation;
+    QLabel *calleePageLabel;
+    QPushButton *previousCallees, *nextCallees;
     SourcePreview source;
     QString callSiteLocation, definitionLocation;
     QUrl callSiteUrl, definitionUrl, activeSourceUrl;

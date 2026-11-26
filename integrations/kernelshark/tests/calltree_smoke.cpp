@@ -780,12 +780,13 @@ void verifyAllLevels(KsMainWindow &window, int expected, [[maybe_unused]] bool v
         auto *panel = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
         auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
         auto *stack = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-stack"));
+        auto *sourcePage = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details-source-page"));
         auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
         auto *locate = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-locate"));
         auto *filterHint = window.findChild<QLabel *>(QStringLiteral("funcgraph-selection-filter-hint"));
         auto *showFiltered = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-show-filtered"));
         auto *cpus = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
-        require(panel && tabs && stack && toggle && locate && locate->isHidden() && filterHint && showFiltered && cpus &&
+        require(panel && tabs && stack && sourcePage && toggle && locate && locate->isHidden() && filterHint && showFiltered && cpus &&
                 !filterHint->isVisible() && !showFiltered->isVisible(), "stack reading or empty selection UI is missing");
         mouse(graph, QEvent::MouseButtonPress, painted);
         mouse(graph, QEvent::MouseButtonRelease, painted);
@@ -804,10 +805,10 @@ void verifyAllLevels(KsMainWindow &window, int expected, [[maybe_unused]] bool v
         require(stack->isVisible() && bar->value() == readingPosition, "reopening details reset the stack position");
         const auto wide = window.size();
         window.resize(840, wide.height());
-        waitFor([&] { return tabs->count() == 5; }, "stack did not switch to the narrow layout");
+        waitFor([&] { return tabs->indexOf(sourcePage) >= 0; }, "stack did not switch to the narrow layout");
         require(tabs->currentWidget() == stack && bar->value() == readingPosition, "narrow layout reset the stack position");
         window.resize(wide);
-        waitFor([&] { return tabs->count() == 3; }, "stack did not restore the wide layout");
+        waitFor([&] { return tabs->indexOf(sourcePage) < 0; }, "stack did not restore the wide layout");
         require(tabs->currentWidget() == stack && bar->value() == readingPosition, "wide layout reset the stack position");
         qInfo("PASS stack reading: reveal the newly selected frame, preserve manual scroll across tabs, collapse and resize");
 
@@ -827,7 +828,7 @@ void verifyAllLevels(KsMainWindow &window, int expected, [[maybe_unused]] bool v
         window.markEntry(data->size() - 1, DualMarkerState::B);
         window.revealTraceRow(0);
         window.resize(640, wide.height());
-        waitFor([&] { return tabs->count() == 5 && locate->isVisible(); }, "Locate missing in compact details");
+        waitFor([&] { return tabs->indexOf(sourcePage) >= 0 && locate->isVisible(); }, "Locate missing in compact details");
         require(locate->toolButtonStyle() == Qt::ToolButtonTextOnly && panel->width() <= 660 &&
                 panel->rect().contains(locate->mapTo(panel, locate->rect().bottomRight())),
                 "Locate did not fit the compact header");
@@ -3091,6 +3092,77 @@ void verifyWaitInspection(KsMainWindow &window)
     qInfo("PASS Events wait inspection: cold wake-up, reason round trip, switch-out/in, missing wait and A/B");
 }
 
+void verifyDirectCalls(KsMainWindow &window, const QString &file)
+{
+    const auto *data = window.traceDataStore();
+    constexpr int children = 35;
+    constexpr ssize_t lastRow = 74;
+    require(data->size() == lastRow + 1 && data->rows()[1]->ts == data->rows()[lastRow - 1]->ts,
+            "expected tied siblings, a recursive grandchild and an incomplete child");
+    auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    auto *page = window.findChild<QWidget *>(QStringLiteral("funcgraph-direct-calls-page"));
+    auto *calls = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-direct-calls"));
+    auto *previous = window.findChild<QPushButton *>(QStringLiteral("funcgraph-direct-calls-previous"));
+    auto *next = window.findChild<QPushButton *>(QStringLiteral("funcgraph-direct-calls-next"));
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
+    auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+    auto *cpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
+    require(overview && page && calls && previous && next && back && depth && cpu, "missing Direct Calls controls");
+    const auto link = [](ssize_t row) { return QStringLiteral("trace-call:%1").arg(row); };
+    const auto links = [calls] {
+        QStringList result;
+        for (auto block = calls->document()->begin(); block.isValid(); block = block.next())
+            for (auto item = block.begin(); !item.atEnd(); ++item) {
+                const auto href = item.fragment().charFormat().anchorHref();
+                if (!href.isEmpty())
+                    result.append(href);
+            }
+        return result;
+    };
+    QStringList expected;
+    expected.append(link(1));
+    for (int index = 1; index < children; ++index)
+        expected.append(link(2 * index + 3));
+
+    auto *markers = window.traceMarkers();
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(lastRow, DualMarkerState::B);
+    inspectFromEvents(window, 0, QStringLiteral("funcgraph-inspect-event"));
+    waitFor([&] { return overview->isVisible(); }, "root inspection did not open the details");
+    depth->setCurrentIndex(depth->findData(1));
+    require(cpu->findData(0) >= 0, "CPU 0 is not available for filtering");
+    cpu->setCurrentIndex(cpu->findData(0));
+    overview->setCurrentWidget(page);
+    require(links() == expected.mid(0, 32) && next->isEnabled() && !previous->isEnabled(),
+            "first page did not preserve tied row order or exclude the grandchild");
+    clickTraceLink(calls, link(1));
+    require(window.viewPtr()->selectedRow() == 1 && links() == QStringList{link(2)},
+            "the nested child's list did not link to the recursive call");
+    back->click();
+    require(window.viewPtr()->selectedRow() == 0 && links() == expected.mid(0, 32), "back did not restore the root");
+
+    next->click();
+    require(links() == expected.mid(32) && previous->isEnabled() && !next->isEnabled(),
+            "the final page lost tied calls or included the incomplete child");
+    window.resize(840, window.height());
+    QApplication::processEvents();
+    require(overview->currentWidget() == page && links() == expected.mid(32), "compact layout lost the current page");
+    clickTraceLink(calls, expected.last());
+    require(window.viewPtr()->selectedRow() == 71 && links().isEmpty() && back->isVisible(),
+            "navigation did not open the exact tied invocation and its empty child list");
+    require(depth->currentData().toInt() == 1 && cpu->currentData().toInt() == 0 &&
+            markers->markerAPos() == 0 && markers->markerBPos() == lastRow, "navigation changed filters or A/B markers");
+    back->click();
+    require(window.viewPtr()->selectedRow() == 0 && links() == expected.mid(32) && back->isHidden(),
+            "back did not restore the parent's last page and exact selection");
+    previous->click();
+    require(links() == expected.mid(0, 32), "Previous did not return to the first page");
+
+    window.loadDataFile(file);
+    require(back->isHidden() && links().isEmpty(), "reloading a trace left stale direct-call links");
+    qInfo("PASS Direct Calls: tied rows, recursive nesting, incomplete records, compact paging, back and reload");
+}
+
 void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool childActive)
 {
     const auto *data = window.traceDataStore();
@@ -3615,24 +3687,24 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
     source->setFocus();
     waitFor([&] { return source->hasFocus(); }, "could not focus the source pane");
     window.resize(840, wide.height());
-    waitFor([&] { return overviewTabs->count() == 4 && !sourceTabs->isVisible(); }, "narrow details did not switch to one column");
+    waitFor([&] { return overviewTabs->indexOf(sourcePage) >= 0 && !sourceTabs->isVisible(); }, "narrow details did not switch to one column");
     require(overviewTabs->currentWidget() == sourcePage && source->isVisible() && source->hasFocus() && summary->isVisible(),
             "narrow layout lost the active source pane or its focus");
     overviewTabs->setCurrentWidget(sourcePage);
     waitFor([&] { return source->isVisible() && source->width() > window.width() * 3 / 4; },
             "narrow source did not use the full pane");
     window.resize(wide);
-    waitFor([&] { return overviewTabs->count() == 3 && sourceTabs->isVisible(); }, "wide details did not restore both columns");
+    waitFor([&] { return sourceTabs->indexOf(sourcePage) >= 0 && sourceTabs->isVisible(); }, "wide details did not restore both columns");
     require(overviewTabs->currentWidget() == argumentsPage && sourceTabs->currentWidget() == sourcePage &&
             proxy->mapToSource(table->currentIndex()).row() == childEntry, "resizing details lost the active tab or selected event");
     graph->setFocus(Qt::TabFocusReason);
     waitFor([&] { return graph->hasFocus(); }, "timeline did not receive focus before resizing");
     window.resize(840, wide.height());
-    waitFor([&] { return overviewTabs->count() == 4; }, "details did not return to the narrow layout");
+    waitFor([&] { return overviewTabs->indexOf(sourcePage) >= 0; }, "details did not return to the narrow layout");
     require(overviewTabs->currentWidget() == sourcePage && graph->hasFocus(),
             "narrow layout lost the last inspected pane after leaving details");
     window.resize(wide);
-    waitFor([&] { return overviewTabs->count() == 3 && sourceTabs->isVisible(); }, "wide layout did not return");
+    waitFor([&] { return sourceTabs->indexOf(sourcePage) >= 0 && sourceTabs->isVisible(); }, "wide layout did not return");
     selectOriginalEvent(details, QStringLiteral("Return event"));
     require(window.viewPtr()->isVisible() && proxy->mapToSource(table->currentIndex()).row() == childExit,
             "return action did not show the original return event");
@@ -4044,7 +4116,7 @@ void verifyDisplayPreferences(KsMainWindow &window, const QString &mode)
 
 int main(int argc, char **argv)
 {
-    require(argc == 4, "usage: calltree-smoke PLUGIN TRACE.dat SCHED-ONLY.dat|--event-table-keys|--inspect-event|--inspect-wait|--inspect-tree|--find-calls|--compact-toolbar|--dense-search|--dense-tree|--task-picker|--large-catalog|--task-first-switch=PID|--task-revisit[=PID]|--task-revisit-baseline=PID|--task-revisit-oversized=PID|--time-ruler|--cursor-time|--zoom-precision|--clone-label|--cramped-labels|--tied-calls|--dense-calls|--dense-waits|--deep-paint|--pointer-hover|--all-levels=N|--stack-reading|--late-task|--latest-args|--details-sizing|--function-details=recorded|missing|preset|scheduling|no-scheduling|--reschedule-markers=recorded|unmarked|grouped|--wait-pixel|--wait-details=recorded|missing");
+    require(argc == 4, "usage: calltree-smoke PLUGIN TRACE.dat SCHED-ONLY.dat|--event-table-keys|--inspect-event|--inspect-wait|--inspect-tree|--find-calls|--compact-toolbar|--dense-search|--dense-tree|--task-picker|--large-catalog|--task-first-switch=PID|--task-revisit[=PID]|--task-revisit-baseline=PID|--task-revisit-oversized=PID|--time-ruler|--cursor-time|--zoom-precision|--clone-label|--cramped-labels|--tied-calls|--dense-calls|--dense-waits|--deep-paint|--pointer-hover|--all-levels=N|--stack-reading|--direct-calls|--late-task|--latest-args|--details-sizing|--function-details=recorded|missing|preset|scheduling|no-scheduling|--reschedule-markers=recorded|unmarked|grouped|--wait-pixel|--wait-details=recorded|missing");
     QTemporaryDir settings;
     require(settings.isValid(), "failed to create temporary settings directory");
     const auto optionArg = QByteArray(argv[3]);
@@ -4281,6 +4353,11 @@ done
             return;
         }
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
+        if (option == QStringLiteral("--direct-calls")) {
+            verifyDirectCalls(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--inspect-event")) {
             verifyEventInspection(window);
             window.close();
