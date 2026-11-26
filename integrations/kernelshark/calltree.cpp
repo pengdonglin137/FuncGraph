@@ -954,6 +954,7 @@ constexpr int indexBatchRows = 64;
 constexpr size_t recentTaskLimit = 3;
 constexpr size_t recentTaskBytesLimit = 64 * 1024 * 1024;
 constexpr qint64 maxRasterPixels = 4 * 1024 * 1024;
+constexpr int maxRasterPhases = 4;
 enum WaitState { Blocked, Preempted, Runnable };
 
 struct Wait {
@@ -4122,8 +4123,8 @@ private:
     };
 
     struct CallHit { const Slice *slice; int depth; };
-    struct GroupHit { size_t first, count; };
-    struct WaitHit { size_t index; };
+    struct GroupHit { size_t first, count; const Slice *selection = nullptr; };
+    struct WaitHit { size_t index; bool woken; };
     struct WaitGroupHit { size_t first, last, count; };
 
     struct WaitPhase {
@@ -4139,6 +4140,7 @@ private:
         ssize_t row;
         int64_t start, end;
         std::variant<CallHit, GroupHit, WaitHit, WaitGroupHit> detail;
+        bool highlighted = false;
         int rightmost = -1;
     };
 
@@ -4159,9 +4161,8 @@ private:
     };
 
     struct RasterFrame {
-        RasterKey key;
         QImage image;
-        qreal top;
+        qreal top, phase;
     };
 
     struct RowRange {
@@ -5951,10 +5952,10 @@ private:
     {
         if (plot.isEmpty())
             return {};
-        const QRect band(0, plot.top(), plot.right() + 1, laneCount * laneHeight);
+        const QRect band(0, 0, plot.right() + 1, laneCount * laneHeight);
         if (!timelineViewport)
             return band;
-        return band.intersected(QRect(0, viewportTop(), band.width(), timelineViewport->height()));
+        return band.intersected(QRect(0, viewportTop() - plot.top(), band.width(), timelineViewport->height()));
     }
 
     ssize_t rasterSelection() const
@@ -5985,10 +5986,17 @@ private:
             return;
         }
         const int laneCount = levels() + 1;
+        const auto localPlot = plot.translated(0, -plot.top());
+        const auto paintDirect = [&](int firstLane, int endLane) {
+            painter->save();
+            painter->translate(0, plot.top());
+            paintSlices(painter, localPlot, firstLane, endLane);
+            painter->restore();
+        };
         const auto engine = painter->paintEngine()->type();
         if (engine != QPaintEngine::OpenGL2) {
             clearPaintedHits();
-            paintSlices(painter, plot, 0, laneCount);
+            paintDirect(0, laneCount);
             return;
         }
 
@@ -5998,30 +6006,46 @@ private:
             return;
         }
         const auto ratio = painter->device()->devicePixelRatioF();
-        const RasterKey key{plot, histo->min, histo->max, histo->bin_size, rasterSelection(), color->currentIndex(),
+        const RasterKey key{localPlot, histo->min, histo->max, histo->bin_size, rasterSelection(), color->currentIndex(),
                             rescheduleMarkers->isChecked(), ratio, painter->font(), painter->renderHints()};
-        if (rasterFrame && paintedTrackBand.contains(visible) && rasterFrame->key == key) {
-            painter->drawImage(QPointF(0, rasterFrame->top), rasterFrame->image);
-            return;
+        if (!rasterKey || !(*rasterKey == key) || !paintedTrackBand.contains(visible)) {
+            clearPaintedHits();
+            const int firstLane = std::max(0, visible.top() / laneHeight - 1);
+            const int endLane = std::min(laneCount, visible.bottom() / laneHeight + 2);
+            paintedTrackBand = QRect(0, firstLane * laneHeight, visible.width(), (endLane - firstLane) * laneHeight);
+            rasterKey = key;
         }
 
-        clearPaintedHits();
-        const int firstLane = std::max(0, (visible.top() - plot.top()) / laneHeight - 1);
-        const int endLane = std::min(laneCount, (visible.bottom() - plot.top()) / laneHeight + 2);
-        const int bandTop = plot.top() + firstLane * laneHeight;
-        const int bandEnd = plot.top() + endLane * laneHeight;
-        paintedTrackBand = QRect(0, bandTop, visible.width(), bandEnd - bandTop);
-        const auto width = (plot.right() + 1) * ratio;
-        const auto pixelTop = qFloor(bandTop * ratio);
-        const auto height = qCeil(bandEnd * ratio) - pixelTop;
+        const auto deviceTop = plot.top() * ratio;
+        const auto phase = deviceTop - std::floor(deviceTop);
+        for (const auto &frame : qAsConst(rasterFrames)) {
+            if (frame.phase == phase) {
+                painter->drawImage(QPointF(0, plot.top() + frame.top), frame.image);
+                return;
+            }
+        }
+
+        const int bandTop = paintedTrackBand.top();
+        const int bandEnd = bandTop + paintedTrackBand.height();
+        const int firstLane = bandTop / laneHeight;
+        const int endLane = bandEnd / laneHeight;
+        const auto width = paintedTrackBand.width() * ratio;
+        const auto pixelTop = qFloor(bandTop * ratio + phase);
+        const auto height = qCeil(bandEnd * ratio + phase) - pixelTop;
         if (width <= 0 || height <= 0 || width > maxRasterPixels || height > maxRasterPixels ||
             qint64(qCeil(width)) * height > maxRasterPixels) {
-            paintSlices(painter, plot, firstLane, endLane);
+            paintDirect(firstLane, endLane);
             return;
+        }
+        const auto pixels = qint64(qCeil(width)) * height;
+        while (rasterFrames.size() >= maxRasterPhases || rasterPixels + pixels > maxRasterPixels) {
+            const auto &oldest = rasterFrames.front().image;
+            rasterPixels -= qint64(oldest.width()) * oldest.height();
+            rasterFrames.removeFirst();
         }
         QImage layer(qCeil(width), height, QImage::Format_ARGB32_Premultiplied);
         if (layer.isNull()) {
-            paintSlices(painter, plot, firstLane, endLane);
+            paintDirect(firstLane, endLane);
             return;
         }
         layer.setDevicePixelRatio(ratio);
@@ -6029,12 +6053,13 @@ private:
         QPainter raster(&layer);
         raster.setFont(key.font);
         raster.setRenderHints(key.hints);
-        const auto top = pixelTop / ratio;
+        const auto top = (pixelTop - phase) / ratio;
         raster.translate(0, -top);
-        paintSlices(&raster, plot, firstLane, endLane);
+        paintSlices(&raster, localPlot, firstLane, endLane);
         raster.end();
-        rasterFrame.emplace(RasterFrame{key, std::move(layer), top});
-        painter->drawImage(QPointF(0, top), rasterFrame->image);
+        rasterPixels += pixels;
+        rasterFrames.push_back({std::move(layer), top, phase});
+        painter->drawImage(QPointF(0, plot.top() + top), rasterFrames.back().image);
     }
 
     void paintSlices(QPainter *painter, const QRect &plot, int firstLane, int endLane)
@@ -6136,9 +6161,8 @@ private:
         const auto sliceBounds = [&](int lane, int left, int right) {
             return QRect(left, plot.top() + lane * laneHeight + 2, std::max(1, right - left), laneHeight - 4).intersected(plot);
         };
-        auto box = [&](int lane, int left, int right, const QColor &fill, const QString &text,
+        auto box = [&](const QRect &clipped, const QColor &fill, const QString &text,
                        bool isSelected, bool showSelectedName = false) {
-            const auto clipped = sliceBounds(lane, left, right);
             flushStrip();
             painter->fillRect(clipped, fill);
             if (isSelected) {
@@ -6162,7 +6186,6 @@ private:
                         metrics.horizontalAdvance(text) <= available))) {
                 paintInlineName(clipped, text, isSelected ? QColor(Qt::black) : sliceText);
             }
-            return clipped;
         };
         const auto paintSelectedName = [&]() -> QRect {
             if (nameAnchor.isEmpty())
@@ -6195,7 +6218,7 @@ private:
                 const int previousEnd = freeFrom;
                 freeFrom = std::max(freeFrom, hit.rightmost + 1 + labelGap);
                 const auto *call = std::get_if<CallHit>(&hit.detail);
-                if (call && selected != call->slice->entry && selected != call->slice->end) {
+                if (call && !hit.highlighted) {
                     const auto &name = call->slice->label;
                     const int inlineRoom = selectedBadge.intersects(rect) ? 0 : rect.width() - labelInset;
                     if (!name.isEmpty()) {
@@ -6245,8 +6268,11 @@ private:
         };
         const int cpuFilter = cpu->currentData().toInt();
         const auto colorMode = ColorMode(color->currentData().toInt());
-        firstHitLane = firstLane;
-        hitLanes.resize(endLane - firstLane);
+        const bool buildHits = hitLanes.empty();
+        if (buildHits) {
+            firstHitLane = firstLane;
+            hitLanes.resize(endLane - firstLane);
+        }
         auto laneStart = hits.size();
         const auto addHit = [&](Hit shape) {
             const auto right = shape.rect.right();
@@ -6268,6 +6294,38 @@ private:
             };
             const int groupTop = plot.top() + lane * laneHeight + 2;
             stripTop = groupTop;
+            const auto paintCallHit = [&](const Hit &shape) {
+                const auto &rect = shape.rect;
+                if (const auto *group = std::get_if<GroupHit>(&shape.detail)) {
+                    if (group->selection) {
+                        flushGroups();
+                        box(rect, groupFill, group->selection->label, true, true);
+                    } else if (!groupRun.isEmpty() && groupRun.right() + 1 == rect.left()) {
+                        groupRun.setRight(rect.right());
+                    } else {
+                        flushGroups();
+                        groupRun = rect;
+                    }
+                    return;
+                }
+
+                flushGroups();
+                const auto &slice = *std::get<CallHit>(shape.detail).slice;
+                const auto fill = sliceColor(slice.hash, slice.context, rows[slice.entry]->cpu, colorMode);
+                const bool markEntry = showReschedule && (slice.rescheduleSamples & EntryReschedule) && slice.startTime >= histo->min;
+                const bool markReturn = showReschedule && (slice.rescheduleSamples & ReturnReschedule) && slice.endTime <= histo->max;
+                if (shape.highlighted || markEntry || markReturn)
+                    box(rect, fill, shape.highlighted ? slice.label : QString{}, shape.highlighted, true);
+                else
+                    fillCall(rect, fill);
+                if ((markEntry || markReturn) && !rect.isEmpty()) {
+                    const int width = std::min(3, rect.width());
+                    if (markEntry)
+                        painter->fillRect(QRect(rect.left(), rect.top() + 1, width, 4), rescheduleInk);
+                    if (markReturn)
+                        painter->fillRect(QRect(rect.right() - width + 1, rect.bottom() - 4, width, 4), rescheduleInk);
+                }
+            };
             auto drawVisible = [&](auto begin, auto last, auto sliceOf) {
                 auto first = std::lower_bound(begin, last, histo->min, [&](const auto &item, int64_t time) {
                     return sliceOf(item).endTime < time;
@@ -6302,27 +6360,10 @@ private:
                     }
                     const auto count = after - first;
                     if (count == 1) {
-                        flushGroups();
-                        const bool highlight = selected == slice.entry || selected == slice.end;
-                        const auto fill = sliceColor(slice.hash, slice.context, rows[slice.entry]->cpu, colorMode);
-                        const int right = xOf(slice.endTime);
-                        const bool markEntry = showReschedule && (slice.rescheduleSamples & EntryReschedule) && slice.startTime >= histo->min;
-                        const bool markReturn = showReschedule && (slice.rescheduleSamples & ReturnReschedule) && slice.endTime <= histo->max;
-                        QRect rect;
-                        if (highlight || markEntry || markReturn)
-                            rect = box(lane, pixel, right, fill, highlight ? slice.label : QString{}, highlight, true);
-                        else {
-                            rect = sliceBounds(lane, pixel, right);
-                            fillCall(rect, fill);
-                        }
-                        if ((markEntry || markReturn) && !rect.isEmpty()) {
-                            const int width = std::min(3, rect.width());
-                            if (markEntry)
-                                painter->fillRect(QRect(rect.left(), rect.top() + 1, width, 4), rescheduleInk);
-                            if (markReturn)
-                                painter->fillRect(QRect(rect.right() - width + 1, rect.bottom() - 4, width, 4), rescheduleInk);
-                        }
-                        addHit({rect, slice.entry, slice.startTime, slice.endTime, CallHit{&slice, recordedDepth}});
+                        Hit shape{sliceBounds(lane, pixel, xOf(slice.endTime)), slice.entry, slice.startTime, slice.endTime,
+                                  CallHit{&slice, recordedDepth}, selected == slice.entry || selected == slice.end};
+                        paintCallHit(shape);
+                        addHit(std::move(shape));
                     } else {
                         const auto &tail = sliceOf(*(after - 1));
                         const Slice *groupSelection = nullptr;
@@ -6336,43 +6377,53 @@ private:
                                     groupSelection = &member;
                             }
                         }
-                        QRect rect;
-                        if (groupSelection) {
-                            flushGroups();
-                            rect = box(lane, pixel, pixel, groupFill, groupSelection->label, true, true);
-                        } else {
-                            rect = QRect(pixel, groupTop, 1, laneHeight - 4).intersected(plot);
-                            if (!groupRun.isEmpty() && groupRun.right() + 1 == pixel) {
-                                groupRun.setRight(pixel);
-                            } else {
-                                flushGroups();
-                                groupRun = rect;
-                            }
-                        }
-                        addHit({rect, -1, slice.startTime, tail.endTime,
-                                GroupHit{size_t(first - begin), size_t(count)}});
+                        Hit shape{sliceBounds(lane, pixel, pixel), -1, slice.startTime, tail.endTime,
+                                  GroupHit{size_t(first - begin), size_t(count), groupSelection}};
+                        paintCallHit(shape);
+                        addHit(std::move(shape));
                     }
                     first = after;
                 }
             };
-            if (cpuFilter < 0) {
-                drawVisible(callsInLane.slices.cbegin(), callsInLane.slices.cend(), [](const Slice &slice) -> const Slice & {
-                    return slice;
-                });
-            } else if (const auto subset = callsInLane.byCpu.constFind(cpuFilter); subset != callsInLane.byCpu.cend()) {
-                drawVisible(subset->cbegin(), subset->cend(), [&](size_t index) -> const Slice & { return callsInLane.slices[index]; });
+            auto &range = hitLanes[lane - firstLane];
+            if (buildHits) {
+                if (cpuFilter < 0) {
+                    drawVisible(callsInLane.slices.cbegin(), callsInLane.slices.cend(), [](const Slice &slice) -> const Slice & {
+                        return slice;
+                    });
+                } else if (const auto subset = callsInLane.byCpu.constFind(cpuFilter); subset != callsInLane.byCpu.cend()) {
+                    drawVisible(subset->cbegin(), subset->cend(), [&](size_t index) -> const Slice & { return callsInLane.slices[index]; });
+                }
+                range = {laneStart, hits.size(), &callsInLane};
+                laneStart = hits.size();
+            } else {
+                for (auto index = range.begin; index < range.end; ++index)
+                    paintCallHit(hits[index]);
             }
             flushGroups();
             flushStrip();
             const auto selectedBadge = paintSelectedName();
-            paintCallNames(laneStart, hits.size(), selectedBadge);
-            hitLanes[lane - firstLane] = {laneStart, hits.size(), &callsInLane};
-            laneStart = hits.size();
+            paintCallNames(range.begin, range.end, selectedBadge);
         }
         if (firstLane > 0)
             return;
         const int lane = 0;
         label(lane, QStringLiteral("Off-CPU"));
+        const auto paintWaitHit = [&](const Hit &shape) {
+            if (const auto *phase = std::get_if<WaitHit>(&shape.detail)) {
+                const auto &wait = waits.spans[phase->index];
+                const auto fill = phase->woken ? QColor("#a6ccad") : wait.state == Blocked ? QColor("#9aa3ad") : QColor("#f2c14e");
+                box(shape.rect, fill, waitPhaseTitle(wait, phase->woken), shape.highlighted);
+            } else {
+                box(shape.rect, groupFill, {}, shape.highlighted);
+            }
+        };
+        if (!buildHits) {
+            const auto &range = hitLanes[lane];
+            for (auto index = range.begin; index < range.end; ++index)
+                paintWaitHit(hits[index]);
+            return;
+        }
         const auto subset = waits.byCpu.constFind(cpuFilter);
         if (cpuFilter >= 0 && subset == waits.byCpu.cend()) {
             hitLanes[lane] = {laneStart, hits.size()};
@@ -6398,11 +6449,10 @@ private:
             (cpuFilter < 0 || rows[selection->out]->cpu == cpuFilter)
             ? size_t(selection - waits.spans.cbegin()) : waits.spans.size();
         const auto drawWait = [&](const WaitPhase &phase) {
-            const auto &wait = waits.spans[phase.index];
-            const auto fill = phase.woken ? QColor("#a6ccad") : wait.state == Blocked ? QColor("#9aa3ad") : QColor("#f2c14e");
-            const auto rect = box(lane, phase.left, phase.right, fill, waitPhaseTitle(wait, phase.woken),
-                                  waitPhaseSelected(phase));
-            addHit({rect, phase.row, phase.start, phase.end, WaitHit{phase.index}});
+            Hit shape{sliceBounds(lane, phase.left, phase.right), phase.row, phase.start, phase.end,
+                      WaitHit{phase.index, phase.woken}, waitPhaseSelected(phase)};
+            paintWaitHit(shape);
+            addHit(std::move(shape));
         };
         std::optional<WaitPhase> pending;
         WaitGroupHit shared{};
@@ -6414,8 +6464,9 @@ private:
             if (shared.count == 1) {
                 drawWait(*pending);
             } else {
-                const auto rect = box(lane, pending->left, pending->right, groupFill, {}, sharedSelected);
-                addHit({rect, -1, pending->start, sharedEnd, shared});
+                Hit shape{sliceBounds(lane, pending->left, pending->right), -1, pending->start, sharedEnd, shared, sharedSelected};
+                paintWaitHit(shape);
+                addHit(std::move(shape));
             }
             pending.reset();
         };
@@ -6508,7 +6559,9 @@ private:
 
     void clearPaintedHits()
     {
-        rasterFrame.reset();
+        rasterKey.reset();
+        rasterFrames.clear();
+        rasterPixels = 0;
         paintedTrackBand = {};
         hits.clear();
         hitLanes.clear();
@@ -6764,6 +6817,7 @@ private:
         if (!plot.contains(point))
             return nullptr;
         const auto relativeY = point.y() - plot.top();
+        const QPoint localPoint(point.x(), relativeY);
         const int lane = relativeY / laneHeight - firstHitLane;
         const auto offsetInLane = relativeY % laneHeight;
         if (lane < 0 || size_t(lane) >= hitLanes.size() || offsetInLane < 2 || offsetInLane >= laneHeight - 2)
@@ -6776,7 +6830,7 @@ private:
             --after;
             if (after->rightmost < point.x())
                 break;
-            if (after->rect.contains(point))
+            if (after->rect.contains(localPoint))
                 return &*after;
         }
         return nullptr;
@@ -7447,6 +7501,7 @@ private:
             if (group || waitGroup) {
                 const auto plot = graph->taskExtensionRect();
                 const int bin = mouse->pos().x() - plot.left();
+                const auto anchor = graph->mapToGlobal(shape->rect.bottomLeft() + QPoint(0, plot.top() + 1));
                 if (canZoomGroup(*shape)) {
                     QTimer::singleShot(0, this, [this, bin, revision] {
                         if (enabled && indexed && !loading && revision == interactionRevision)
@@ -7454,14 +7509,12 @@ private:
                     });
                 } else if (group) {
                     const auto *lane = hitLanes[(mouse->pos().y() - plot.top()) / laneHeight - firstHitLane].calls;
-                    const auto anchor = graph->mapToGlobal(shape->rect.bottomLeft() + QPoint(0, 1));
                     QTimer::singleShot(0, this, [this, lane, group = *group, anchor, revision] {
                         if (lane && enabled && indexed && !loading && revision == interactionRevision)
                             showGroup(*lane, group, anchor, revision);
                     });
                 } else {
                     const int column = shape->rect.left();
-                    const auto anchor = graph->mapToGlobal(shape->rect.bottomLeft() + QPoint(0, 1));
                     QTimer::singleShot(0, this, [this, group = *waitGroup, column, anchor, revision] {
                         if (enabled && indexed && !loading && revision == interactionRevision)
                             showWaitGroup(group, column, anchor, revision);
@@ -7500,7 +7553,9 @@ private:
     QScrollBar *timelineScroll = nullptr;
     bool viewportRefreshQueued = false;
     QRect paintedTrackBand;
-    std::optional<RasterFrame> rasterFrame;
+    std::optional<RasterKey> rasterKey;
+    QVector<RasterFrame> rasterFrames;
+    qint64 rasterPixels = 0;
     QWidget *hoverLine;
     QWidget *hoverRuler = nullptr;
     QLabel *hoverReadout = nullptr;

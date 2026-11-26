@@ -214,13 +214,15 @@ The first visit indexes a task in batches. Returning restores that task's CPU an
 
 指针在轨道或标尺上移动时，竖向参考线跟随指针，标尺显示该像素列起点的时间（纳秒精度），不吸附到附近事件。拖选或移出绘图区后隐藏，不改变 A/B 标记。 The pointer guide spans the tracks, and the ruler shows the start time of the pointed-at column in nanosecond precision, without snapping to nearby events or changing A/B.
 
-时间标尺固定在轨道顶部。缩放时自动调整刻度间隔和显示精度，拖动时间轴时，同一刻度随时间移动。在标尺上用 `W` / `S`，可以鼠标所在时间为中心缩放。 The time ruler stays visible above the scrolling tracks, adjusts tick spacing and precision as you zoom, and can anchor keyboard zoom.
+时间标尺固定在轨道顶部。缩放时按实际显示的秒数和小数位排布刻度，避免标签重叠；平移时，刻度随对应的时间移动。在标尺上用 `W` / `S`，可以鼠标所在时间为中心缩放。 The time ruler stays visible above the scrolling tracks. It fits nonoverlapping ticks to the displayed timestamp precision, keeps ticks aligned to their times during a pan, and can anchor keyboard zoom.
 
 **查找函数**：展开任务后，点工具栏的 **Find** 或按 `Ctrl+F`。在 **All calls** 模式输入部分函数名，或从 **Any duration** 选择最短耗时，即可查找当前任务、入口 CPU 和深度范围内的完整调用，不限于屏幕上的时间范围。点 **Results**（或在输入框按 `↓`）查看函数、时间、CPU、深度、入口／返回和耗时，单击结果或用方向键选中后按 `Enter` 跳转。也可用 **Next** / **Previous**（输入框内 `Enter` / `Shift+Enter`）逐条定位。`Esc` 先关闭结果列表，再按一次关闭查找。跳转不移动 A/B 标记。
 
 **Find** (`Ctrl+F`) searches the whole selected task, including events outside the viewport. In **All calls**, enter part of a function name or choose a minimum duration from **Any duration**. The current entry CPU and depth filters apply. Open **Results** (or press `↓` in the search field) to see the function, time, CPU, depth, event, and duration. Click a result or select one with the arrow keys and press `Enter`. **Next** / **Previous** or `Enter` / `Shift+Enter` in the field steps through matches. Jumps leave A/B unchanged. `Esc` closes the list first, then the search bar.
 
 窄窗口仍可直接选择任务和 CPU。**Find** 把查找类型、最短耗时和时间范围移到第二行，给输入框留出空间；结果和前后跳转按钮仍在第一行。调用深度和配色收进 **View** 菜单。拉宽窗口会恢复单行布局，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
+
+中等宽度下，指针读数与平移、缩放按钮共用一行，为轨道留出更多高度。指针时间始终可见；事件摘要被省略时，悬停看全文。窗口更窄时控件会分行，保留 A/B 和差值。 At medium widths the pointer readout shares a row with pan and zoom. The timestamp stays visible; hover over a shortened event summary for the full text. Narrower windows wrap the controls without hiding A/B or the delta.
 
 In narrow windows, **Find** moves the search type, minimum duration, and time range to a second row, leaving room for the query. Results and navigation stay on the first row. Widen the window to return to one row without changing the query, filters, or results.
 
@@ -267,6 +269,8 @@ The timeline stays full-width. **Events**, **Call Tree**, and **Selection Detail
 时间轴始终保持全宽。底部 **Events**（原始事件）、**Call Tree**（调用树）和 **Selection Details**（选中调用或等待的详情）共用一个可调高度的面板。点 **Hide details** 收起，点标签重新展开。也可以通过 **Tools → FuncGraph Call Tree** 直接进入调用树。
 
 默认给时间轴保留约三分之二的可用高度。拖动横向分隔条调整比例；收起再展开会恢复原高度，若收起期间缩放了窗口则按原比例恢复。 By default the timeline gets about two-thirds of the available height. Drag the divider to change it; reopening details restores the previous height or its share if the window was resized while collapsed.
+
+想多看几行源码或调用栈，可点 **Hide details** 左侧的 **Expand details** 图标，或按 `Ctrl+Shift+D`。它临时给详情区更多高度，保留时间轴、当前时间范围和选中的调用。再按一次恢复原比例；也可直接拖动分隔线设定新比例。 To see more source or stack frames, click **Expand details** beside **Hide details**, or press `Ctrl+Shift+D`. This temporarily enlarges the panel without changing the time window or selection. Use it again to restore the previous split, or drag the divider to set a new one.
 
 收起详情后仍可选中切片或等待段；重新打开 **Selection Details** 时才加载最后选中的详情。 You can still select slices and waits while the panel is collapsed. **Selection Details** loads only the latest selection when reopened.
 
@@ -507,7 +511,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 在生成命令中加入 `dense_interleaved=True` 可复测两个任务交错时的索引速度。同一测试还会验证聚合计数只包含所选任务，以及点击切片能打开准确的原始记录。 Add `dense_interleaved=True` to benchmark two interleaved tasks. The same check verifies per-task group counts and exact event selection on a slice click.
 
-用 `--deep-paint` 测量 48 层密集轨道的同视口重绘，以及平移或缩放后的首帧。报告将时间模型更新与绘制、`grabFramebuffer()` 读回分开计时；设 `FG_DEEP_PAINT_NATIVE_ONLY=1` 可在计时样本中跳过 FuncGraph 图层，作为原生轨道对照。测试还验证滚动后能命中新露出的轨道，且按住鼠标滚动或在点击尚未执行时滚动，都不会误触发缩放。 Use `--deep-paint` to measure repeated redraws and the first frame after a pan or zoom. It reports model update and paint plus framebuffer readback separately. Set `FG_DEEP_PAINT_NATIVE_ONLY=1` to omit the FuncGraph overlay during timed samples only. The test also checks that scrolling exposes usable hit targets and cancels clicks in progress or queued before zooming.
+用 `--deep-paint` 测量 48 层密集轨道的同视口重绘，以及平移、缩放和逐像素纵向滚动后的首帧。报告将模型或视口更新与绘制、`grabFramebuffer()` 读回分开计时；设 `FG_DEEP_PAINT_NATIVE_ONLY=1` 可在计时样本中跳过 FuncGraph 图层，作为原生轨道对照。测试比较短距离滚动与从底部返回同一位置的画面，并验证新露出的轨道能命中、滚动会取消未完成的点击。 Use `--deep-paint` to measure repeated redraws and the first frame after a pan, zoom, or one-pixel vertical scroll. It reports model or viewport updates separately from paint and framebuffer readback. Set `FG_DEEP_PAINT_NATIVE_ONLY=1` to omit the FuncGraph overlay during timed samples only. The test compares the same position reached by a short scroll and by returning from the bottom, checks hit targets on newly visible lanes, and verifies that scrolling cancels unfinished clicks.
 
 在 48 层样本中加入 `dense_interleaved=True`，用 `--peer-event-paint` 测量固定时间窗内切换无关任务事件的首帧。测试验证 Events 仍选中准确的行、相关调用的高亮能正常出现和清除、A/B 不变。 Add `dense_interleaved=True` to the 48-level fixture and run `--peer-event-paint` to measure switching between unrelated events at a fixed time range. The test checks exact Events selection, call highlighting, and unchanged A/B markers.
 
@@ -521,7 +525,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
   "$PWD/build/ks-deep-paint.dat" --deep-paint
 ```
 
-可用 `FG_DEEP_PAINT_FRAME=/path/to/frame.png` 保存顶部、平移、缩放和底部的对照帧。批绘制按设备像素对齐，包括非整数缩放。验证 1.5× 时，可设置 `QT_SCALE_FACTOR=1.5` 并将 Xvfb 屏幕改为 `2400x1500x24`，保持逻辑视口大小不变。 Set `FG_DEEP_PAINT_FRAME=/path/to/frame.png` to save top, pan, zoom, and bottom frames. Span batching aligns to device pixels at both integer and fractional scales. To test at 1.5×, set `QT_SCALE_FACTOR=1.5` and use a `2400x1500x24` Xvfb screen to keep the logical viewport size unchanged.
+可用 `FG_DEEP_PAINT_FRAME=/path/to/frame.png` 保存平移、缩放及滚动等对照帧，包括切换选中函数前后的同位置画面。纵向滚动会复用缓存覆盖的轨道；非整数缩放下，不同的设备像素对齐方式分别生成画面，但共用切片分组和点击区域。验证 1.5× 时，可设置 `QT_SCALE_FACTOR=1.5` 并将 Xvfb 屏幕改为 `2400x1500x24`，保持逻辑视口大小不变。 Set `FG_DEEP_PAINT_FRAME=/path/to/frame.png` to save pan, zoom, and scroll frames, including the same scroll positions before and after selecting a different call. Vertical scrolling reuses cached lanes. At fractional scale, each device-pixel alignment gets its own frame but shares the slice grouping and hit targets. To test at 1.5×, set `QT_SCALE_FACTOR=1.5` and use a `2400x1500x24` Xvfb screen to keep the logical viewport size unchanged.
 
 用 `--dense-search` 测量从输入到结果就绪（含防抖）、稀疏结果上细化关键词，以及从点击 **Next** 到原始事件选中的时间。测试检查缩短或替换关键词后能找回匹配项，并验证精确计数、时间顺序和 A/B 标记。 Run `--dense-search` to measure results-ready latency (including typing debounce), refining a sparse query, and the first jump to a raw event. It verifies that shortening or replacing the query restores matches, without changing trace order or A/B.
 

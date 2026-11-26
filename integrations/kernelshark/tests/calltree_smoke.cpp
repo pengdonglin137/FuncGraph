@@ -1256,13 +1256,15 @@ void verifyTimeRuler(KsMainWindow &window)
                 "expected separate labels and one tick per label between the ruler endpoints");
         require(qAbs(tickCenter(ticks.front()) - left * ratio) <= 1.0 &&
                 qAbs(tickCenter(ticks.back()) - right * ratio) <= 1.0, "ruler endpoints are not aligned with the plot");
-        std::vector<int64_t> times;
+        std::vector<std::pair<int64_t, int64_t>> times;
         for (size_t index = 0; index < labels.size(); ++index) {
             const auto pixel = tickCenter(ticks[index + 1]);
             require(labels[index].first <= pixel && labels[index].second >= pixel,
                     "ruler labels overlapped or did not align with their ticks");
-            const int column = qRound(pixel / ratio);
-            times.push_back(histo->min + (column - left) * histo->bin_size);
+            const int firstColumn = qCeil((pixel - 1) / ratio);
+            const int lastColumn = qFloor((pixel + 1) / ratio);
+            times.emplace_back(histo->min + (firstColumn - left) * histo->bin_size,
+                               histo->min + (lastColumn - left + 1) * histo->bin_size);
         }
         return times;
     };
@@ -1271,11 +1273,12 @@ void verifyTimeRuler(KsMainWindow &window)
     graph->grabFramebuffer();
     require(tickIsAligned(), "the ruler does not align with the start of the function tracks");
     const auto rulerPosition = ruler->mapToGlobal(QPoint());
-    const auto graphPosition = graph->mapToGlobal(QPoint());
+    const auto trackPosition = graph->mapToGlobal(graph->taskExtensionRect().topLeft());
     const auto top = ruler->grab().toImage();
     bar->setValue(bar->maximum());
     QApplication::processEvents();
-    require(graph->mapToGlobal(QPoint()).y() < graphPosition.y() && ruler->mapToGlobal(QPoint()) == rulerPosition &&
+    require(graph->mapToGlobal(graph->taskExtensionRect().topLeft()).y() < trackPosition.y() &&
+            ruler->mapToGlobal(QPoint()) == rulerPosition &&
             ruler->grab().toImage() == top && tickIsAligned(), "scrolling moved the ruler or changed its time labels");
     const auto last = data->size() - 1;
     window.markEntry(ssize_t(0), DualMarkerState::A);
@@ -1313,13 +1316,19 @@ void verifyTimeRuler(KsMainWindow &window)
         require(ruler->grab().save(screenshot), "could not save the time ruler screenshot");
     const auto beforePan = readGrid();
     const auto binSize = histo->bin_size;
+    const auto leftBeforePan = histo->min;
+    const auto spanBeforePan = histo->max - histo->min;
     showRange(graph, begin + 1311, end + 1311);
     const auto afterPan = readGrid();
-    const auto tolerance = qMax(binSize, histo->bin_size);
-    const auto common = std::count_if(beforePan.begin(), beforePan.end(), [&](int64_t time) {
-        return std::any_of(afterPan.begin(), afterPan.end(), [&](int64_t other) { return qAbs(time - other) <= tolerance; });
+    require(histo->min > leftBeforePan && histo->bin_size == binSize && histo->max - histo->min == spanBeforePan,
+            "ruler pan did not move the window at a fixed zoom");
+    const auto common = std::count_if(beforePan.begin(), beforePan.end(), [&](const auto &tick) {
+        return std::any_of(afterPan.begin(), afterPan.end(), [&](const auto &other) {
+            return tick.first < other.second && other.first < tick.second;
+        });
     });
     require(common >= 2, "tick timestamps shifted when panning at the same zoom");
+    qInfo("Ruler pan: %zu and %zu labeled ticks, %td stayed on the same timestamps", beforePan.size(), afterPan.size(), common);
     const auto cueHasInk = [&] {
         const auto image = ruler->grab().toImage();
         const auto ratio = image.devicePixelRatio();
@@ -2685,6 +2694,40 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
             model->zoomIn(.20, histo->n_bins / 2);
     });
     require(graph->zoomToTimeRange(start, end), "could not restore the full viewport after the benchmark");
+    const int canvasTop = graph->mapTo(scroll->widget(), graph->taskExtensionRect().topLeft()).y();
+    const int scrollStart = std::max(0, canvasTop - 16);
+    require(scrollStart + 15 < bar->maximum(), "dense fixture has no room for the scroll benchmark");
+    bar->setValue(scrollStart);
+    graph->grabFramebuffer();
+    measure("scroll", [&](int sample) {
+        bar->setValue(scrollStart + sample + 1);
+        require(bar->value() == scrollStart + sample + 1, "could not advance the vertical scroll benchmark");
+    }, false);
+    const auto compareScrollFrames = [&](const QString &label) {
+        std::array<QImage, 4> scrolledFrames;
+        for (size_t phase = 0; phase < scrolledFrames.size(); ++phase) {
+            bar->setValue(scrollStart + int(phase));
+            scrolledFrames[phase] = graph->grabFramebuffer();
+            require(!scrolledFrames[phase].isNull(), "could not capture the scrolled timeline");
+            if (!snapshot.isEmpty())
+                require(scrolledFrames[phase].save(QStringLiteral("%1.%2-%3.png").arg(snapshot, label).arg(phase)),
+                        "could not save a scrolled frame for comparison");
+        }
+        for (size_t phase = 0; phase < scrolledFrames.size(); ++phase) {
+            bar->setValue(bar->maximum());
+            graph->grabFramebuffer();
+            bar->setValue(scrollStart + int(phase));
+            require(graph->grabFramebuffer() == scrolledFrames[phase],
+                    "nearby scrolling painted different pixels from returning from the bottom");
+        }
+        return scrolledFrames.front();
+    };
+    const auto originalFrame = compareScrollFrames(QStringLiteral("scroll"));
+    const auto selected = window.viewPtr()->selectedRow() == 0 ? data->size() - 1 : 0;
+    window.revealTraceRow(selected);
+    require(window.viewPtr()->selectedRow() == selected, "could not select a different call in the dense trace");
+    require(compareScrollFrames(QStringLiteral("scroll-selected")) != originalFrame,
+            "changing the selected call left a stale highlight across scroll frames");
     const auto groupAt = [&](int lane) {
         const auto currentPlot = graph->taskExtensionRect();
         const int ypos = currentPlot.top() + lane * rowHeight + rowHeight / 2;
@@ -2711,7 +2754,6 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
         return !bottom.isNull() && tooltipAt(bottom);
     }, "the deepest visible lane did not paint a hit-testable group after scrolling");
     measure("bottom");
-    const int canvasTop = graph->mapTo(scroll->widget(), graph->taskExtensionRect().topLeft()).y();
     bar->setValue(std::max(0, canvasTop - 1));
     QApplication::processEvents();
     const auto top = groupAt(1);
@@ -2739,7 +2781,7 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
     mouse(graph, QEvent::MouseButtonRelease, settled);
     waitFor([&] { return histo->max - histo->min < span; }, "the dense group was not clickable after scrolling");
     QToolTip::hideText();
-    qInfo("PASS deep timeline paint: 48 dense lanes, exact scrolled hit targets, and cancellation of stale clicks");
+    qInfo("PASS deep timeline paint: 48 dense lanes, identical scrolled frames, exact hits, and cancellation of stale clicks");
 }
 
 void verifyDenseTree(KsMainWindow &window)
@@ -5928,6 +5970,27 @@ void verifyDetailsSizing(KsMainWindow &window)
     const auto proportionate = qRound(double(manualHeight) * reducedHeight / initialHeight);
     require(qAbs(details->height() - proportionate) <= 1 && window.viewPtr()->isVisible() && layoutOccupiesSplitter(),
             "reopening did not preserve the details share after resizing");
+#ifdef KS_HAS_TRACE_DETAILS_GROW
+    auto *grow = window.findChild<QToolButton *>(QStringLiteral("trace-details-grow"));
+    require(grow && grow->isVisible(), "missing the expand details control");
+    const int regular = reducedHeight / 3;
+    splitter->setSizes({reducedHeight - regular, regular});
+    QApplication::processEvents();
+    const int regularHeight = details->height();
+    grow->click();
+    require(details->height() > regularHeight && ruler->isVisible(), "expansion did not keep the timeline visible");
+    toggle->click();
+    require(grow->isHidden() && !grow->defaultAction()->isEnabled(), "expansion shortcut stayed enabled when collapsed");
+    toggle->click();
+    require(qAbs(details->height() - regularHeight) <= 1 && grow->accessibleName() == QStringLiteral("Expand details"),
+            "reopening restored the temporary expanded layout instead of the regular split");
+    grow->click();
+    window.resize(window.width(), window.height() + 100);
+    QApplication::processEvents();
+    const int restoredShare = qRound(double(regularHeight) * availableHeight() / reducedHeight);
+    grow->click();
+    require(qAbs(details->height() - restoredShare) <= 1, "restoring after resizing lost the original details share");
+#endif
     qInfo("PASS details sizing: default share on a sparse trace, collapse, manual height and proportional restore");
 }
 
@@ -6045,6 +6108,44 @@ void verifyLatestArgs(KsMainWindow &window)
     if (!preview.isEmpty())
         require(window.screen()->grabWindow(window.winId()).save(preview + QStringLiteral(".compact.png")),
                 "could not save the compact screenshot");
+#ifdef KS_HAS_TRACE_DETAILS_GROW
+    auto *grow = window.findChild<QToolButton *>(QStringLiteral("trace-details-grow"));
+    auto *details = window.findChild<QWidget *>(QStringLiteral("trace-details"));
+    auto *ruler = window.graphPtr()->findChild<QWidget *>(QStringLiteral("trace-time-ruler"));
+    require(grow && details && ruler && grow->isVisible(), "missing the expand details control");
+    const int regularHeight = details->height();
+    const int regularCodeHeight = source->viewport()->height();
+    const auto *readingHistogram = graph->model()->histo();
+    const auto readingRange = std::make_pair(readingHistogram->min, readingHistogram->max);
+    const auto selectedRow = window.viewPtr()->selectedRow();
+    const auto markers = std::make_pair(window.traceMarkers()->markerAPos(), window.traceMarkers()->markerBPos());
+    const auto checkTrace = [&] {
+        require(ruler->isVisible() && graph->isVisible() && returnValue->isVisible() && source->isVisible() &&
+                source->toPlainText() == beforeSource && window.viewPtr()->selectedRow() == selectedRow &&
+                markers == std::make_pair(window.traceMarkers()->markerAPos(), window.traceMarkers()->markerBPos()) &&
+                std::make_pair(readingHistogram->min, readingHistogram->max) == readingRange,
+                "resizing details changed the timeline, call selection or source tab");
+    };
+    window.activateWindow();
+    source->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return source->hasFocus(); }, "could not focus the source preview");
+    QTest::mouseClick(grow, Qt::LeftButton);
+    waitFor([&] { return source->viewport()->height() >= regularCodeHeight + 80; },
+            "expanding details did not make room for more source");
+    require(source->hasFocus() && grow->accessibleName() == QStringLiteral("Restore details height"),
+            "expanding details lost source focus or did not offer restoration");
+    checkTrace();
+    if (!preview.isEmpty()) {
+        QTest::qWait(80);
+        require(window.screen()->grabWindow(window.winId()).save(preview + QStringLiteral(".expanded.png")),
+                "could not save the expanded screenshot");
+    }
+    qInfo("Source preview height: %d to %d logical pixels", regularCodeHeight, source->viewport()->height());
+    QTest::keyClick(source, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier);
+    waitFor([&] { return qAbs(details->height() - regularHeight) <= 1; }, "shortcut did not restore the details height");
+    checkTrace();
+    qInfo("PASS expand details: added source space, exact height restore, stable focus and trace selection");
+#endif
 #if defined(KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN) && defined(KS_HAS_EVENT_TOOLBAR_EXTENSION)
     auto *view = window.viewPtr();
     auto *table = view->eventTable();
@@ -6182,6 +6283,31 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     const auto naturalWidths = tabWidths();
     require(qAbs(top(navigation) - top(markerTools)) <= 2 && qAbs(top(markerDelta) - top(markerTools)) <= 2 && allMarkerControlsVisible(),
             "wide timeline did not fit all navigation controls on one row");
+#ifdef KS_HAS_COMPACT_POINTER_NAVIGATION
+    auto *pointer = window.findChild<QWidget *>(QStringLiteral("trace-pointer-tools"));
+    auto *pointerTime = pointer ? pointer->findChild<QLabel *>(QStringLiteral("trace-pointer-time")) : nullptr;
+    auto *pointerInfo = pointer ? pointer->findChild<QLabel *>(QStringLiteral("trace-pointer-event-info")) : nullptr;
+    require(pointerTime && pointerInfo, "missing the pointer timestamp or event summary");
+    require(top(pointer) + pointer->height() <= top(navigation), "wide layout did not give pointer info its own row");
+    window.resize(840, expandedSize.height());
+    waitFor([&] { return qAbs(top(pointer) - top(navigation)) <= 2 && top(markerTools) > top(navigation) && allMarkerControlsVisible(); },
+            "medium-width navigation did not share a row with the pointer");
+    const auto controlGeometry = std::make_pair(navigation->geometry(), markerTools->geometry());
+    auto *hoverGraph = window.graphPtr()->glPtr();
+    hoverGraph->found(returned);
+    QApplication::processEvents();
+    require(pointerTime->isVisible() && !pointerTime->text().isEmpty() && pointerInfo->width() > 0 &&
+            pointerInfo->text().contains(QStringLiteral("CPU ")) && pointerInfo->text().contains(QStringLiteral("funcgraph_exit")) &&
+            pointerInfo->toolTip().contains(pointerInfo->text().toHtmlEscaped()) &&
+            pointerInfo->accessibleDescription() == pointerInfo->text() &&
+            controlGeometry == std::make_pair(navigation->geometry(), markerTools->geometry()),
+            "hovering did not retain the full event summary or moved timeline controls");
+    hoverGraph->notFound(data->rows()[returned]->ts, data->rows()[returned]->stream_id, -1, -1);
+    QApplication::processEvents();
+    require(pointerInfo->text().isEmpty() && pointerInfo->toolTip().isEmpty() &&
+            controlGeometry == std::make_pair(navigation->geometry(), markerTools->geometry()),
+            "leaving an event did not clear its summary or moved timeline controls");
+#endif
     for (int width : {640, 630, 520}) {
         window.resize(width, expandedSize.height());
         waitFor([&] { return top(markerTools) >= top(navigation) + navigation->height() && allMarkerControlsVisible() &&
@@ -6191,6 +6317,11 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
         require(window.width() == width && tabWidths() == naturalWidths && back->isVisible() && toggle->isVisible() &&
                 markers->markerAPos() == 0 && markers->markerBPos() == last,
                 "the marker row imposed a minimum width, clipped details tabs or changed A/B");
+#ifdef KS_HAS_COMPACT_POINTER_NAVIGATION
+        if (width == 520)
+            require(top(pointer) + pointer->height() <= top(navigation) && pointerTime->isVisible(),
+                    "very narrow layout did not separate the pointer from the navigation controls");
+#endif
         if (width == 520) {
             waitFor([&] { return back->toolButtonStyle() == Qt::ToolButtonIconOnly && back->toolTip().contains(back->text()) &&
                                  tabs->rect().contains(tabs->tabRect(2)); }, "the return action crowded the details tabs");

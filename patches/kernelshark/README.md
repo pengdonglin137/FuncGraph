@@ -70,6 +70,9 @@
 | `0068-keep-trace-details-back-available-across-workspace.patch` | 有可返回的详情页或事件时，焦点留在 Timeline 或 Find 也可以用 `Alt+←` 返回。 |
 | `0069-open-saved-session-from-start-page.patch` | 启动页可直接打开已保存的会话，分开排列记录与会话操作，并统一会话选择框的名称。 |
 | `0070-separate-recent-trace-names-from-directories.patch` | 启动页的最近记录分两行显示文件名和目录，悬停可查看完整路径。 |
+| `0071-expand-trace-details-without-losing-timeline.patch` | 一键临时扩大详情区，保留时间轴及普通分隔比例。 |
+| `0072-share-pointer-and-navigation-row-on-medium-windows.patch` | 中等宽度时指针读数与平移、缩放同排；事件摘要可省略，悬停仍可查看全文。 |
+| `0073-fit-time-ruler-ticks-to-their-displayed-precision.patch` | 按实际显示精度选择不重叠的标尺刻度，平移时保持整刻度基准。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

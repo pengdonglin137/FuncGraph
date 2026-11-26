@@ -1,0 +1,167 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -439,6 +439,18 @@
+ 	_traceDetailsTabs.setDrawBase(false);
+ 	_traceDetailsToggle.setObjectName(QStringLiteral("trace-details-toggle"));
+ 	_traceDetailsToggle.setText(tr("Hide details"));
++	_traceDetailsGrowAction.setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
++	_traceDetailsGrowAction.setShortcutContext(Qt::WindowShortcut);
++	_traceDetailsGrowAction.setAutoRepeat(false);
++	addAction(&_traceDetailsGrowAction);
++	_updateTraceDetailsGrowControl(false);
++	_traceDetailsGrowButton.setObjectName(QStringLiteral("trace-details-grow"));
++	_traceDetailsGrowButton.setDefaultAction(&_traceDetailsGrowAction);
++	_traceDetailsGrowButton.setToolButtonStyle(Qt::ToolButtonIconOnly);
++	_traceDetailsGrowButton.setFocusPolicy(Qt::TabFocus);
++	connect(&_traceDetailsGrowAction, &QAction::triggered, this, [this] {
++		_setTraceDetailsGrown(!_traceDetailsGrown);
++	});
+ 	_traceDetailsReturn.setObjectName(QStringLiteral("trace-details-return"));
+ 	_traceDetailsReturn.setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
+ 	_traceDetailsReturn.setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+@@ -453,6 +465,7 @@
+ 	header->setContentsMargins(0, 0, 4, 0);
+ 	header->addWidget(&_traceDetailsTabs, 1, Qt::AlignBottom);
+ 	header->addWidget(&_traceDetailsReturn);
++	header->addWidget(&_traceDetailsGrowButton);
+ 	header->addWidget(&_traceDetailsToggle);
+ 	auto *layout = new QVBoxLayout(&_traceDetails);
+ 	layout->setContentsMargins(0, 0, 0, 0);
+@@ -481,7 +494,10 @@
+ 		else
+ 			_traceDetailsTabs.setFocus(Qt::OtherFocusReason);
+ 	});
+-	connect(this, &KsMainWindow::traceRowsLoading, this, [this] { clearTraceDetailsReturn(); });
++	connect(this, &KsMainWindow::traceRowsLoading, this, [this] {
++		clearTraceDetailsReturn();
++		_setTraceDetailsGrown(false);
++	});
+ 	connect(&_data, &KsDataStore::updateWidgets, this, [this](KsDataStore *, KsDataStore::UpdateKind kind) {
+ 		if (kind == KsDataStore::UpdateKind::Rows)
+ 			clearTraceDetailsReturn();
+@@ -567,25 +583,64 @@
+ 	_traceDetailsReturn.hide();
+ }
+ 
++int KsMainWindow::_regularTraceDetailsHeight(int available) const
++{
++	return _traceDetailsAvailable > 0
++		? qBound(0, qRound(double(_traceDetailsHeight) * available / _traceDetailsAvailable), available)
++		: available / 3;
++}
++
++void KsMainWindow::_updateTraceDetailsGrowControl(bool grown)
++{
++	_traceDetailsGrown = grown;
++	const auto text = grown ? tr("Restore details height") : tr("Expand details");
++	_traceDetailsGrowAction.setText(text);
++	_traceDetailsGrowAction.setToolTip(tr("%1 (%2)").arg(text,
++		_traceDetailsGrowAction.shortcut().toString(QKeySequence::NativeText)));
++	_traceDetailsGrowAction.setIcon(style()->standardIcon(grown ? QStyle::SP_TitleBarNormalButton
++								    : QStyle::SP_TitleBarMaxButton));
++	_traceDetailsGrowButton.setAccessibleName(text);
++}
++
++void KsMainWindow::_setTraceDetailsGrown(bool grown)
++{
++	if (!_traceDetailsPages.isVisible() || grown == _traceDetailsGrown)
++		return;
++
++	const int available = qMax(0, _splitter.height() - _splitter.handleWidth());
++	const int previous = _traceDetails.height();
++	const int height = grown ? available * 3 / 5 : _regularTraceDetailsHeight(available);
++	if (grown) {
++		if (previous >= height)
++			return;
++		_traceDetailsHeight = previous;
++		_traceDetailsAvailable = available;
++		_session.saveSplitterSize(_splitter);
++	}
++	_splitter.setSizes({available - height, height});
++	_updateTraceDetailsGrowControl(grown && _traceDetails.height() > previous);
++}
++
+ void KsMainWindow::_setTraceDetailsExpanded(bool expanded)
+ {
+ 	if (expanded == !_traceDetailsPages.isHidden())
+ 		return;
+ 
+ 	const int available = qMax(0, _splitter.height() - _splitter.handleWidth());
+-	if (!expanded) {
++	if (!expanded && !_traceDetailsGrown) {
+ 		_traceDetailsHeight = _traceDetails.height();
+ 		_traceDetailsAvailable = available;
+ 	}
+ 	_traceDetailsPages.setVisible(expanded);
++	_traceDetailsGrowAction.setEnabled(expanded);
++	_traceDetailsGrowButton.setVisible(expanded);
+ 	_traceDetailsToggle.setText(expanded ? tr("Hide details") : tr("Show details"));
+ 	if (expanded) {
+ 		_traceDetails.setMaximumHeight(QWIDGETSIZE_MAX);
+-		const int height = _traceDetailsAvailable > 0
+-			? qBound(0, qRound(double(_traceDetailsHeight) * available / _traceDetailsAvailable), available)
+-			: available / 3;
++		const int height = _regularTraceDetailsHeight(available);
+ 		_splitter.setSizes({available - height, height});
+ 	} else {
++		_updateTraceDetailsGrowControl(false);
+ 		const int header = _traceDetails.sizeHint().height();
+ 		_traceDetails.setMaximumHeight(header);
+ 		_splitter.setSizes({available - header, header});
+@@ -720,7 +775,7 @@
+ 
+ 	if (_updateSessionSize) {
+ 		_session.saveMainWindowSize(*this);
+-		if (!_traceDetailsPages.isHidden())
++		if (!_traceDetailsPages.isHidden() && !_traceDetailsGrown)
+ 			_session.saveSplitterSize(_splitter);
+ 	}
+ }
+@@ -2153,6 +2208,8 @@
+ 
+ void KsMainWindow::_splitterMoved(int pos, int index)
+ {
++	if (_traceDetailsGrown)
++		_updateTraceDetailsGrowControl(false);
+ 	if (!_traceDetailsPages.isHidden())
+ 		_session.saveSplitterSize(_splitter);
+ }
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -131,6 +131,7 @@
+ 	void revealTraceRow(size_t row);
+ 
+ #define KS_HAS_TRACE_DETAILS 1
++#define KS_HAS_TRACE_DETAILS_GROW 1
+ 	void addTraceDetailsTab(QWidget *page, const QString &title);
+ 	void showTraceDetailsTab(QWidget *page);
+ 
+@@ -174,6 +175,8 @@
+ 	QTabBar		_traceDetailsTabs;
+ 	QStackedWidget	_traceDetailsPages;
+ 	QToolButton	_traceDetailsToggle;
++	QToolButton	_traceDetailsGrowButton;
++	QAction		_traceDetailsGrowAction;
+ 	QToolButton	_traceDetailsReturn;
+ 	QAction		_traceDetailsBack;
+ 	QPointer<QWidget> _traceReturnPage, _traceReturnDestination, _traceReturnFocus;
+@@ -181,6 +184,7 @@
+ 	int		_traceDetailsHeight = 0;
+ 	int		_traceDetailsAvailable = 0;
+ 	bool		_traceDetailsInitialized = false;
++	bool		_traceDetailsGrown = false;
+ 	void _offerTraceDetailsReturn(QWidget *page, QWidget *destination, QWidget *focus, ssize_t row = -1);
+ 	void _adaptTraceDetailsReturn(int availableWidth);
+ 
+@@ -352,6 +356,9 @@
+ 	void _splitterMoved(int pos, int index);
+ 	void _initTraceDetails();
+ 	void _setTraceDetailsExpanded(bool expanded);
++	void _setTraceDetailsGrown(bool grown);
++	void _updateTraceDetailsGrowControl(bool grown);
++	int _regularTraceDetailsHeight(int available) const;
+ 	void showEvent(QShowEvent *event) override;
+ 	void closeEvent(QCloseEvent *event) override;
+ 

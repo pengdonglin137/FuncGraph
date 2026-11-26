@@ -1,0 +1,272 @@
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -185,10 +185,10 @@
+ /** Create a default (empty) Trace graph widget. */
+ KsTraceGraph::KsTraceGraph(QWidget *parent)
+ : KsWidgetsLib::KsDataWidget(parent),
+-  _pointerBar(this),
+   _navigationControls(this),
+   _markerControls(&_navigationControls),
+-  _navigationRows(QBoxLayout::LeftToRight, &_navigationControls),
++  _pointerBar(&_navigationControls),
++  _navigationRows(&_navigationControls),
+   _markerRows(QBoxLayout::LeftToRight, &_markerControls),
+   _navigationBar(&_navigationControls),
+   _markerBar(&_markerControls),
+@@ -203,11 +203,7 @@
+   _scrollRightButton(">", this),
+   _labelP1("Pointer: ", this),
+   _labelP2("", this),
+-  _labelI1("", this),
+-  _labelI2("", this),
+-  _labelI3("", this),
+-  _labelI4("", this),
+-  _labelI5(new PointerInfoLabel(this)),
++  _pointerInfo(new PointerInfoLabel(&_pointerBar)),
+   _scrollArea(this),
+   _glWindow(&_scrollCanvas),
+   _timeRuler(new TimeRuler(&_glWindow, this)),
+@@ -223,9 +219,6 @@
+ 		_navigationBar.addWidget(b);
+ 	};
+ 
+-	_pointerBar.setMaximumHeight(FONT_HEIGHT * 1.75);
+-	_pointerBar.setOrientation(Qt::Horizontal);
+-
+ 	_navigationControls.setObjectName(QStringLiteral("trace-navigation-controls"));
+ 	_navigationRows.setContentsMargins(0, 0, 0, 0);
+ 	_navigationRows.setSpacing(2);
+@@ -243,9 +236,6 @@
+ 	_markerRows.setSpacing(2);
+ 	_markerRows.addWidget(&_markerBar, 0, Qt::AlignLeft);
+ 	_markerRows.addWidget(&_markerDeltaBar, 0, Qt::AlignLeft);
+-	_navigationRows.addWidget(&_navigationBar, 0, Qt::AlignLeft);
+-	_navigationRows.addWidget(&_markerControls, 0, Qt::AlignLeft);
+-	_navigationRows.addStretch(1);
+ 	_cpuTracksAction.setObjectName(QStringLiteral("trace-cpu-tracks"));
+ 	_cpuTracksAction.setCheckable(true);
+ 	_navigationBar.addAction(&_cpuTracksAction);
+@@ -256,28 +246,18 @@
+ 	_collapsedCpuHint.setAlignment(Qt::AlignCenter);
+ 	_collapsedCpuHint.setWordWrap(true);
+ 
+-	_pointerBar.addWidget(&_labelP1);
++	_pointerBar.setObjectName(QStringLiteral("trace-pointer-tools"));
++	auto *pointerLayout = new QHBoxLayout(&_pointerBar);
++	pointerLayout->setContentsMargins(4, 0, 4, 0);
++	pointerLayout->setSpacing(4);
++	pointerLayout->addWidget(&_labelP1);
++	_labelP2.setObjectName(QStringLiteral("trace-pointer-time"));
+ 	_labelP2.setFrameStyle(QFrame::Panel | QFrame::Sunken);
+ 	_labelP2.setStyleSheet("QLabel {background-color : white; color: black}");
+ 	_labelP2.setTextInteractionFlags(Qt::TextSelectableByMouse);
+ 	_labelP2.setFixedWidth(FONT_WIDTH * 16);
+-	_pointerBar.addWidget(&_labelP2);
+-	_pointerBar.addSeparator();
+-
+-	_labelI1.setStyleSheet("QLabel {color : blue;}");
+-	_labelI2.setStyleSheet("QLabel {color : green;}");
+-	_labelI3.setStyleSheet("QLabel {color : red;}");
+-	_labelI4.setStyleSheet("QLabel {color : blue;}");
+-
+-	_pointerBar.addWidget(&_labelI1);
+-	_pointerBar.addSeparator();
+-	_pointerBar.addWidget(&_labelI2);
+-	_pointerBar.addSeparator();
+-	_pointerBar.addWidget(&_labelI3);
+-	_pointerBar.addSeparator();
+-	_pointerBar.addWidget(&_labelI4);
+-	_pointerBar.addSeparator();
+-	_pointerBar.addWidget(_labelI5);
++	pointerLayout->addWidget(&_labelP2);
++	pointerLayout->addWidget(_pointerInfo, 1);
+ 
+ 	_glWindow.installEventFilter(this);
+ 
+@@ -332,7 +312,6 @@
+ 	connect(&_quickZoomOutButton,	&QPushButton::pressed,
+ 		this,			&KsTraceGraph::_quickZoomOut);
+ 
+-	_layout.addWidget(&_pointerBar);
+ 	_layout.addWidget(&_navigationControls);
+ 	auto *plotLayout = new QVBoxLayout;
+ 	plotLayout->setSpacing(0);
+@@ -475,9 +454,15 @@
+ void KsTraceGraph::_clearPointer()
+ {
+ 	_pointerRow = -1;
+-	for (auto *label : {&_labelP2, &_labelI1, &_labelI2, &_labelI3, &_labelI4, _labelI5})
+-		label->clear();
+-	_labelI5->setToolTip({});
++	_labelP2.clear();
++	_setPointerSummary({});
++}
++
++void KsTraceGraph::_setPointerSummary(const QString &summary)
++{
++	_pointerInfo->setText(summary);
++	_pointerInfo->setAccessibleDescription(summary);
++	_pointerInfo->setToolTip(summary.isEmpty() ? QString() : QStringLiteral("<qt>%1</qt>").arg(summary.toHtmlEscaped()));
+ }
+ 
+ void KsTraceGraph::_resetPointer(int64_t ts, int sd, int cpu, int pid)
+@@ -502,19 +487,10 @@
+ 		if (!kshark_instance(&kshark_ctx))
+ 			return;
+ 
+-		QString comm(traceEntryText(kshark_get_task(&entry)));
+-		comm.append("-");
+-		comm.append(QString("%1").arg(pid));
+-		_labelI1.setText(comm);
+-		_labelI2.setText(QString("CPU %1").arg(cpu));
++		_setPointerSummary(QStringLiteral("%1-%2 · CPU %3").arg(traceEntryText(kshark_get_task(&entry))).arg(pid).arg(cpu));
+ 	} else {
+-		_labelI1.setText("");
+-		_labelI2.setText("");
++		_setPointerSummary({});
+ 	}
+-
+-	for (auto *label : {&_labelI3, &_labelI4, _labelI5})
+-		label->clear();
+-	_labelI5->setToolTip({});
+ }
+ 
+ void KsTraceGraph::_setPointerInfo(size_t row)
+@@ -526,13 +502,11 @@
+ 	uint64_t sec, usec;
+ 	kshark_convert_nano(entry->ts, &sec, &usec);
+ 	_labelP2.setText(_t2str(sec, usec));
+-	_labelI1.setText(QStringLiteral("%1-%2").arg(traceEntryText(kshark_get_task(entry))).arg(kshark_get_pid(entry)));
+-	_labelI2.setText(QStringLiteral("CPU %1").arg(entry->cpu));
+-	_labelI3.setText(traceEntryText(kshark_get_aux_info(entry)));
+-	_labelI4.setText(traceEntryText(kshark_get_event_name(entry)));
+-	const auto info = traceEntryText(kshark_get_info(entry));
+-	_labelI5->setText(info);
+-	_labelI5->setToolTip(info.toHtmlEscaped());
++	QStringList summary{QStringLiteral("%1-%2").arg(traceEntryText(kshark_get_task(entry))).arg(kshark_get_pid(entry)),
++			    QStringLiteral("CPU %1").arg(entry->cpu), traceEntryText(kshark_get_aux_info(entry)),
++			    traceEntryText(kshark_get_event_name(entry)), traceEntryText(kshark_get_info(entry))};
++	summary.removeAll(QString());
++	_setPointerSummary(summary.join(QStringLiteral(" · ")));
+ }
+ 
+ /**
+@@ -778,7 +752,8 @@
+ 	const int markerWidth = _markerBar.sizeHint().width();
+ 	const int deltaWidth = _markerDeltaBar.sizeHint().width();
+ 	const int markerRowWidth = markerWidth + _markerRows.spacing() + deltaWidth;
+-	const int minWidth = std::max({navigationWidth, markerWidth, deltaWidth});
++	const int pointerWidth = _pointerBar.minimumSizeHint().width();
++	const int minWidth = std::max({navigationWidth, markerWidth, deltaWidth, pointerWidth});
+ 	const int available = width() - _layout.contentsMargins().left() - _layout.contentsMargins().right();
+ 	const bool markersWrap = available < markerRowWidth;
+ 	_markerRows.setDirection(markersWrap ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+@@ -788,15 +763,37 @@
+ 						  : qMax(markerHeight, deltaHeight);
+ 	if (_markerControls.minimumHeight() != markerGroupHeight)
+ 		_markerControls.setFixedHeight(markerGroupHeight);
+-	const bool wide = available >= navigationWidth + _navigationRows.spacing() + markerRowWidth;
+-	const auto direction = wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+-	if (_navigationRows.direction() != direction)
+-		_navigationRows.setDirection(direction);
++	const int gap = _navigationRows.spacing();
++	const auto layout = available >= navigationWidth + gap + markerRowWidth ? NavigationLayout::Wide
++		: available >= pointerWidth + FONT_WIDTH * 8 + gap + navigationWidth ? NavigationLayout::Compact
++		: NavigationLayout::Stacked;
++	if (_navigationLayout != layout) {
++		_navigationLayout = layout;
++		for (auto *group : {&_pointerBar, static_cast<QWidget *>(&_navigationBar), &_markerControls})
++			_navigationRows.removeWidget(group);
++		_navigationRows.setColumnStretch(0, layout == NavigationLayout::Compact ? 1 : 0);
++		_navigationRows.setColumnStretch(1, layout == NavigationLayout::Wide ? 1 : 0);
++		if (layout == NavigationLayout::Wide) {
++			_navigationRows.addWidget(&_pointerBar, 0, 0, 1, 2);
++			_navigationRows.addWidget(&_navigationBar, 1, 0, Qt::AlignLeft);
++			_navigationRows.addWidget(&_markerControls, 1, 1, Qt::AlignLeft);
++		} else if (layout == NavigationLayout::Compact) {
++			_navigationRows.addWidget(&_pointerBar, 0, 0);
++			_navigationRows.addWidget(&_navigationBar, 0, 1, Qt::AlignRight);
++			_navigationRows.addWidget(&_markerControls, 1, 0, 1, 2, Qt::AlignLeft);
++		} else {
++			_navigationRows.addWidget(&_pointerBar, 0, 0, 1, 2);
++			_navigationRows.addWidget(&_navigationBar, 1, 0, 1, 2, Qt::AlignLeft);
++			_navigationRows.addWidget(&_markerControls, 2, 0, 1, 2, Qt::AlignLeft);
++		}
++	}
+ 	if (_navigationControls.minimumWidth() != minWidth)
+ 		_navigationControls.setMinimumWidth(minWidth);
+ 	const int toolHeight = _navigationBar.sizeHint().height();
+-	const int navigationHeight = wide ? qMax(toolHeight, markerGroupHeight)
+-					 : toolHeight + _navigationRows.spacing() + markerGroupHeight;
++	const int pointerHeight = _pointerBar.sizeHint().height();
++	const int navigationHeight = (layout == NavigationLayout::Wide ? pointerHeight + gap + qMax(toolHeight, markerGroupHeight)
++		: layout == NavigationLayout::Compact ? qMax(pointerHeight, toolHeight) + gap + markerGroupHeight
++		: pointerHeight + toolHeight + markerGroupHeight + 2 * gap);
+ 	if (_navigationControls.height() != navigationHeight || _navigationControls.maximumHeight() != navigationHeight)
+ 		_navigationControls.setFixedHeight(navigationHeight);
+ 	return navigationHeight;
+@@ -824,8 +821,7 @@
+ 
+ 	/* Set the minimum height of the Graph widget. */
+ 	const int minimumHeight = qMin(_glWindow.height(), KS_GRAPH_HEIGHT + _glWindow.vSpacing()) +
+-				  _pointerBar.height() + navigationHeight + rulerHeight +
+-				  _layout.spacing() * 2 + _layout.contentsMargins().top() +
++				  navigationHeight + rulerHeight + _layout.spacing() + _layout.contentsMargins().top() +
+ 				  _layout.contentsMargins().bottom();
+ 	setMinimumHeight(minimumHeight);
+ 	_layout.activate();
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -11,6 +11,7 @@
+ #ifndef _KS_TRACEGRAPH_H
+ #define _KS_TRACEGRAPH_H
+ 
++#include <QGridLayout>
+ #include <QTimer>
+ 
+ // KernelShark
+@@ -76,6 +77,7 @@
+ 		    KsDataStore::UpdateKind kind = KsDataStore::UpdateKind::Rows);
+ 
+ 	void updateGeom();
++#define KS_HAS_COMPACT_POINTER_NAVIGATION 1
+ #define KS_HAS_STABLE_TASK_TIMELINE_SURFACE 1
+ 	void setTaskTimelineSurface(bool enabled) { _taskTimelineSurface = enabled; }
+ 	void scrollToTaskExtension();
+@@ -119,6 +121,7 @@
+ 	void _setPointerInfo(size_t);
+ 
+ 	void _clearPointer();
++	void _setPointerSummary(const QString &summary);
+ 
+ 	void _selfUpdate();
+ 
+@@ -131,9 +134,11 @@
+ 
+ 	QString _t2str(uint64_t sec, uint64_t usec);
+ 
+-	QToolBar	_pointerBar;
+-	QWidget		_navigationControls, _markerControls;
+-	QBoxLayout	_navigationRows, _markerRows;
++	enum class NavigationLayout { Unknown, Wide, Compact, Stacked };
++	NavigationLayout _navigationLayout = NavigationLayout::Unknown;
++	QWidget		_navigationControls, _markerControls, _pointerBar;
++	QGridLayout	_navigationRows;
++	QBoxLayout	_markerRows;
+ 	QToolBar	_navigationBar, _markerBar, _markerDeltaBar;
+ 	QAction		_cpuTracksAction;
+ 	QLabel		_collapsedCpuHint;
+@@ -144,9 +149,8 @@
+ 
+ 	QPushButton	_scrollLeftButton, _scrollRightButton;
+ 
+-	QLabel	_labelP1, _labelP2,				  // Pointer
+-		_labelI1, _labelI2, _labelI3, _labelI4;		  // Proc. info
+-	QLabel	*_labelI5;
++	QLabel	_labelP1, _labelP2;
++	QLabel	*_pointerInfo;
+ 	ssize_t _pointerRow = -1;
+ 
+ 	QTimer			_surfaceResizeTimer;

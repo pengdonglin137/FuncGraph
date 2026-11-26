@@ -1,0 +1,55 @@
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -76,13 +76,10 @@
+ 		const auto metrics = painter.fontMetrics();
+ 		const int right = left + plotWidth;
+ 		const int labelGap = metrics.horizontalAdvance(QLatin1Char('0')) * 2;
+-		const int labelWidth = qMax(metrics.boundingRect(formatTime(histo->min, 9)).width(),
+-					    metrics.boundingRect(formatTime(histo->max, 9)).width());
+-		const int intervals = qBound(1, plotWidth / (labelWidth + labelGap), 10);
+ 		const int64_t span = histo->max - histo->min;
+ 		if (span <= 0)
+ 			return;
+-		const int64_t step = tickStep(1 + (span - 1) / intervals);
++		const int64_t step = readableTickStep(metrics, histo->min, histo->max, histo->bin_size, labelGap);
+ 		const int decimals = tickDecimals(step);
+ 		paintTitle(painter, left, baseline - 5, histo->bin_size == 1);
+ 
+@@ -167,6 +164,36 @@
+ 		return decimals;
+ 	}
+ 
++	static int64_t readableTickStep(const QFontMetrics &metrics, int64_t first, int64_t last,
++					int64_t binSize, int labelGap)
++	{
++		auto widestDigit = QLatin1Char('0');
++		for (char digit = '1'; digit <= '9'; ++digit)
++			if (metrics.horizontalAdvance(QLatin1Char(digit)) > metrics.horizontalAdvance(widestDigit))
++				widestDigit = QLatin1Char(digit);
++		const auto units = [widestDigit](int64_t time) {
++			auto sample = formatTime(time, 0);
++			for (int index = 0; index < sample.size(); ++index)
++				if (sample.at(index).isDigit())
++					sample[index] = widestDigit;
++			return sample;
++		};
++		const auto firstUnits = units(first), lastUnits = units(last);
++		const auto span = last - first;
++		constexpr int maxIntervals = 10;
++		auto step = tickStep(1 + (span - 1) / maxIntervals);
++		while (step < span) {
++			const int decimals = tickDecimals(step);
++			const auto fraction = decimals ? QLatin1Char('.') + QString(decimals, widestDigit) : QString();
++			const int width = qMax(metrics.boundingRect(firstUnits + fraction).width(),
++					       metrics.boundingRect(lastUnits + fraction).width());
++			if (step / binSize >= width + labelGap)
++				break;
++			step = tickStep(step + 1);
++		}
++		return step;
++	}
++
+ 	static QString formatTime(int64_t time, int decimals)
+ 	{
+ 		const auto magnitude = time < 0 ? uint64_t(-(time + 1)) + 1 : uint64_t(time);
