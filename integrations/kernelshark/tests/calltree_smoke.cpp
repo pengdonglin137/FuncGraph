@@ -3163,6 +3163,77 @@ void verifyEventFollow(KsMainWindow &window)
     qInfo("PASS Events follow: keyboard and search ranks, marker-free reveal, zero redundant time-model resets");
 }
 
+void verifyEventCopy(KsMainWindow &window)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    const auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+    require(proxy && data->size() >= 4, "event copy test needs a trace with several rows");
+    const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    auto *markers = window.traceMarkers();
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    const auto originalMarkers = std::make_pair(markers->markerAPos(), markers->markerBPos());
+    data->applyNegEventFilter(data->rows()[0]->stream_id, {data->rows()[0]->event_id});
+    require(proxy->rowCount() > 1, "filter must leave several visible rows");
+    window.showTraceDetailsTab(view);
+    const int infoColumn = proxy->columnCount() - 1;
+    const auto info = proxy->index(0, infoColumn);
+    const int row = proxy->mapToSource(info).row();
+    const auto expectedInfo = info.data().toString();
+    require(row > 0 && !expectedInfo.isEmpty() && expectedInfo != proxy->sourceModel()->index(0, infoColumn).data().toString(),
+            "the fixture must distinguish the filtered row's Info from the source row at the same index");
+    window.revealTraceRow(row);
+    const auto range = std::make_pair(histo->min, histo->max);
+    table->edit(info);
+    auto *editor = table->findChild<QTextEdit *>();
+    require(editor && editor->isReadOnly() && editor->toPlainText() == expectedInfo,
+            "opening Info after filtering read the wrong source event");
+    window.activateWindow();
+    editor->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return editor->hasFocus(); }, "the Info editor could not receive focus");
+    const auto copy = [](QWidget *target) {
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier, QStringLiteral("c"));
+        QApplication::sendEvent(target, &key);
+        return QApplication::clipboard()->text();
+    };
+    auto *clipboard = QApplication::clipboard();
+    clipboard->setText(QStringLiteral("sentinel"));
+    editor->selectAll();
+    require(copy(editor) == expectedInfo, "the event shortcut stole a cell copy");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(editor, &escape);
+    table->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return table->hasFocus() && view->selectedRow() == row; }, "the selected event could not receive focus");
+    const auto checkCopy = [&](const QString &copied, int originalRow, const QString &fullInfo) {
+        require(copied.startsWith(QStringLiteral("Event #%1\n").arg(originalRow)) &&
+                copied.contains(QStringLiteral("Timestamp: %1 ns\n").arg(data->rows()[originalRow]->ts)) &&
+                copied.contains(QStringLiteral("Stream: %1\n").arg(data->rows()[originalRow]->stream_id)) &&
+                copied.contains(QStringLiteral("Info: %1").arg(fullInfo)), "copied text lost event identity or full fields");
+    };
+    checkCopy(copy(table), row, expectedInfo);
+    auto *searchBar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    require(searchBar, "missing Events search bar");
+    auto *search = searchBar->findChild<QLineEdit *>();
+    require(search, "missing Events search field");
+    search->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return search->hasFocus(); }, "the Events search field could not receive focus");
+    const auto query = QStringLiteral("funcgraph_exit");
+    search->setText(query);
+    search->selectAll();
+    require(copy(search) == query, "the event shortcut stole a search query copy");
+    const auto other = proxy->index(proxy->rowCount() - 1, infoColumn);
+    const int otherRow = proxy->mapToSource(other).row();
+    const auto otherInfo = other.data().toString();
+    inspectFromEvents(window, otherRow, QStringLiteral("trace-event-copy"), true, QStringLiteral("Copy event"));
+    checkCopy(clipboard->text(), otherRow, otherInfo);
+    require(view->selectedRow() == row && std::make_pair(histo->min, histo->max) == range &&
+            std::make_pair(markers->markerAPos(), markers->markerBPos()) == originalMarkers &&
+            !(data->rows()[0]->visible & KS_TEXT_VIEW_FILTER_MASK), "copying an event changed selection, zoom, A/B or filtering");
+    qInfo("PASS Events copy: filtered source mapping, full fields, and unchanged timeline state");
+}
+
 void verifyEventInspection(KsMainWindow &window)
 {
     auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
@@ -3913,6 +3984,7 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     auto *title = preview->findChild<QLabel *>(QStringLiteral("trace-filtered-event-title"));
     auto *fields = preview->findChild<QLineEdit *>(QStringLiteral("trace-filtered-event-fields"));
     auto *dismiss = preview->findChild<QPushButton *>(QStringLiteral("trace-filtered-event-dismiss"));
+    auto *copy = preview->findChild<QPushButton *>(QStringLiteral("trace-filtered-event-copy"));
     auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
     require(title && fields && fields->isReadOnly() && dismiss && details, "missing filtered row preview controls");
     window.markEntry(ssize_t(0), DualMarkerState::A);
@@ -3936,6 +4008,13 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     require(titleLabel, "missing inspected function title");
     const auto inspectedTitle = titleLabel->text();
     requestReturn();
+    require(copy && copy->isVisible(), "filtered event preview has no whole-event copy button");
+    copy->click();
+    const auto copied = QApplication::clipboard()->text();
+    require(copied.startsWith(QStringLiteral("Event #72\n")) && copied.contains(QStringLiteral("PID: 42\n")) &&
+            copied.contains(QStringLiteral("Timestamp: %1 ns\n").arg(data->rows()[returned]->ts)) &&
+            copied.contains(QStringLiteral("funcgraph_exit")) && view->selectedRow() < 0,
+            "copying a hidden event did not keep its exact fields and preview state");
     auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
     require(back && back->isVisible() && back->text() == QStringLiteral("Back to Selection Details"),
             "the filtered original event has no return to its inspection");
@@ -4974,6 +5053,11 @@ done
         }
         if (option == QStringLiteral("--event-follow")) {
             verifyEventFollow(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--event-copy")) {
+            verifyEventCopy(window);
             window.close();
             return;
         }

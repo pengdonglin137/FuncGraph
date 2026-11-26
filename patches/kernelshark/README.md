@@ -31,6 +31,7 @@
 | `0025-adapt-events-search-layout-to-window-width.patch` | Events 搜索栏在窄窗口换成两行，查询、导航和进度控件不需要通过溢出菜单访问。 |
 | `0026-unify-events-timeline-follow-navigation.patch` | 键盘选行与鼠标、搜索共用跟随开关；右键可单次定位且保留 A/B；跟随视口内的事件无需重置时间模型。 |
 | `0027-return-to-details-after-viewing-original-events.patch` | 从详情查看原始事件后，Events 页签旁提供返回入口，保留原来的详情内容与阅读位置。 |
+| `0028-copy-exact-events-after-filtering.patch` | 修复筛选后双击单元格可能打开错误事件的问题；通过快捷键、行菜单或隐藏事件预览复制准确的事件字段。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

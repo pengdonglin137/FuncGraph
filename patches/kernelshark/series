@@ -25,3 +25,4 @@
 0025-adapt-events-search-layout-to-window-width.patch
 0026-unify-events-timeline-follow-navigation.patch
 0027-return-to-details-after-viewing-original-events.patch
+0028-copy-exact-events-after-filtering.patch

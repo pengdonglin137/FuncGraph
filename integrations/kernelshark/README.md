@@ -61,6 +61,8 @@ Native filters that only change event visibility keep the FuncGraph lanes, inspe
 
 Turn off **Follow in timeline** to browse by mouse, keyboard, or search without moving the timeline or A/B markers. To locate one event without re-enabling automatic following, right-click it and choose **Show in timeline**. This brings the event into view at the current zoom and keeps both markers. 关闭 **Follow in timeline** 后，用鼠标、键盘或搜索浏览事件都不会移动时间轴或 A/B。需要单次定位时，右击目标事件并选择 **Show in timeline**；仅在需要时平移，不改缩放、A/B 或跟随开关。
 
+Press `Ctrl+C` with the Events table focused to copy the selected event, or right-click any row and choose **Copy event**. The same button is available in a hidden event preview. The clipboard includes the original row number, nanosecond timestamp, stream ID, and display fields, including the full `Info` text. Copying does not change the selection, filters, viewport, or A/B. **Events** 表格聚焦时按 `Ctrl+C` 复制选中事件，也可右击目标行选择 **Copy event**。隐藏事件预览同样提供复制按钮。剪贴板包含原始行号、纳秒时间戳、流 ID 和包括完整 `Info` 在内的显示字段，不改变选择、筛选、视口或 A/B。
+
 If wait phases share a pixel, the gray pixel zooms in on click. At maximum zoom it opens a menu to pick the exact phase and its original event.
 
 等待详情中的 **Call at switch-out** 可跳到该任务切出时仍在执行的最深层完整调用，继续查看调用栈和源码。它表示切出时的调用上下文，不一定是阻塞原因；**Blocked at** 仍单独显示 `sched_blocked_reason`。用详情区左上角的返回箭头 **Back to wait** 回到原等待阶段及其选中的事件，不移动 A/B，也不修改筛选。没有匹配调用（例如纯调度记录）时不显示该链接。
@@ -241,6 +243,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态、可见的选中行和手调列宽，搜索结果随可见行刷新；实际重载则重建索引。
 
 同一样本用 `--filtered-original-event` 验证通过 **Original events** 预览被筛选的返回事件，可返回原详情；也检查取消筛选、关闭预览和重载时的行为。
+
+同一样本用 `--event-copy` 验证筛选后双击 `Info` 读取的是正确事件，快捷键复制选中行，右键复制所指行。`--filtered-original-event` 也验证可复制隐藏行。
 
 可用跨度足够缩放的记录，将第二份记录参数换成 `--event-table-keys`，单独验证点击事件后的键盘操作和搜索框输入。
 
