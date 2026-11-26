@@ -666,8 +666,8 @@ def main():
     start_time = time.time()
     pre = prefilter.Filter(pids=args.pid, comms=args.comm, cpus=args.cpu, time_range=args.time_range,
                            graph=args.graph, notrace=args.notrace)
-    raw_pids = (pre.raw_pid_selection(inputs.raw.FOCUS_MARKER)
-                if len(args.ftrace_file) == 1 and not args.initial_raw_wait else None)
+    raw_pids = (pre.raw_pid_selection(inputs.raw.FOCUS_MARKER, select_wait=args.initial_raw_wait is not None)
+                if len(args.ftrace_file) == 1 else None)
     progress('read')
     try:
         if args.uftrace:
@@ -706,7 +706,10 @@ def main():
         del builder, raw_lines
     else:
         focus_record = None
-        wait_records = inputs.raw.extract_wait_records(raw_lines) if args.initial_raw_wait else None
+        wait_records = None
+        if args.initial_raw_wait is not None:
+            wait_records = (raw_pids.wait_records if raw_pids is not None
+                            else inputs.raw.extract_wait_records(raw_lines))
         if args.initial_raw_call is not None:
             markers = [index for index, line in enumerate(raw_lines) if line == inputs.raw.FOCUS_MARKER]
             if len(markers) == 1 and markers[0] + 1 < len(raw_lines):

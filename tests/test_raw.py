@@ -271,8 +271,10 @@ class RawInputTest(unittest.TestCase):
         with mock.patch.object(raw, '_helper', return_value=str(executable)):
             with self.assertRaisesRegex(raw.RawInputError, 'corrupt container'):
                 raw.read_lines(str(self.path))
-            with self.assertRaisesRegex(raw.RawInputError, 'corrupt container'):
-                raw.read_lines(str(self.path), project=prefilter.Filter(pids=[42]).raw_pid_selection(raw.FOCUS_MARKER))
+            for select_wait in (False, True):
+                project = prefilter.Filter(pids=[42]).raw_pid_selection(raw.FOCUS_MARKER, select_wait=select_wait)
+                with self.assertRaisesRegex(raw.RawInputError, 'corrupt container'):
+                    raw.read_lines(str(self.path), project=project)
 
     def test_nanosecond_merge_and_model(self):
         self.path.write_text('1.000000100 |  0) task-42 |  root() {\n'
@@ -341,6 +343,43 @@ class NativeRawTest(unittest.TestCase):
         projection = selection.raw_pid_selection(raw.FOCUS_MARKER)
         self.assertEqual(inputs.read_lines([str(text)], raw_project=projection)[0], decoded)
         self.assertIsNone(projection.stats)
+
+    def test_streamed_wait_records_match_batch_selection(self):
+        recording = container(sched=True, sched_only=True, migrate_wait=True, wake_at_switch_out=True, wait_search=True)
+        self.path.write_bytes(recording)
+        out, wake = len(recording) - 8192 + 16, len(recording) - 4096 + 16
+        marked = raw.read_lines(str(self.path), focus=(f'0:{out}', f'1:{wake + 40}', f'1:{wake}'))
+        out_marker, in_marker, wake_marker = raw.WAIT_MARKERS
+        wake_index = marked.index(wake_marker)
+        wake_row = marked[wake_index + 1]
+        other_target = wake_row.replace('pid=42', 'pid=43')
+        self.assertNotEqual(other_target, wake_row)
+        identical_wake = wake_row.encode().decode()
+        self.assertIsNot(identical_wake, wake_row)
+        cases = {
+            'migrated': marked,
+            'other wake target': marked[:wake_index + 1] + [other_target] + marked[wake_index + 2:],
+            'identical preceding wake': marked[:wake_index] + [identical_wake] + marked[wake_index:],
+            'missing wake marker': [line for line in marked if line != wake_marker],
+            'duplicate wake marker': marked + [wake_marker, identical_wake],
+            'duplicate switch-out marker': marked + [out_marker],
+            'missing switch-in row': [line for line in marked if line != in_marker] + [in_marker],
+        }
+        for case, rows in cases.items():
+            for pids in ([42], [57], [42, 57], [99999]):
+                with self.subTest(case=case, pids=pids):
+                    selection = prefilter.Filter(pids=pids)
+                    project = selection.raw_pid_selection(raw.FOCUS_MARKER, select_wait=True)
+                    expected_rows = list(rows)
+                    expected_records = raw.extract_wait_records(expected_rows)
+                    expected, stats = prefilter.apply(expected_rows, selection, wake_context=expected_records[3])
+                    actual = project(iter(rows))
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(project.stats, stats)
+                    for actual_row, expected_row in zip(actual, expected):
+                        self.assertIs(actual_row, expected_row)
+                    for actual_record, expected_record in zip(project.wait_records, expected_records):
+                        self.assertIs(actual_record, expected_record)
 
     def test_tracecmd_forward_and_backward_lookups_match_sequential_reads(self):
         test_dir = Path(self.directory.name)

@@ -12,6 +12,7 @@ from .constants import PROJECT_DIR
 MAGIC = b'\x17\x08Dtracing'
 FOCUS_MARKER = '# funcgraph-focus-entry'
 WAIT_MARKERS = ('# funcgraph-focus-switch-out', '# funcgraph-focus-switch-in', '# funcgraph-focus-wake')
+_WAIT_SLOTS = dict(zip(WAIT_MARKERS, (1, 2, 3)))
 _workspace = None
 _executable = None
 
@@ -96,3 +97,31 @@ def extract_wait_records(lines):
     for index in sorted((index for positions in markers.values() for index in positions), reverse=True):
         del lines[index]
     return tuple(records)
+
+
+class WaitRecords:
+    """Capture the original neighbors of unique wait markers while streaming rows."""
+
+    def __init__(self):
+        self.records = [None] * 4
+
+    def rows(self, lines):
+        seen = set()
+        previous = pending = None
+        for line in lines:
+            if pending is not None:
+                self.records[pending] = line
+                pending = None
+            slot = _WAIT_SLOTS.get(line) if line.startswith('#') else None
+            if slot is None:
+                yield line
+            elif slot in seen:
+                self.records[slot] = None
+                if slot == 1:
+                    self.records[0] = None
+            else:
+                seen.add(slot)
+                if slot == 1:
+                    self.records[0] = previous
+                pending = slot
+            previous = line

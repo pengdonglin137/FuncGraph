@@ -13,6 +13,7 @@ timeline) sees a smaller, still well-formed trace:
 import re
 from decimal import Decimal
 
+from .raw import WaitRecords
 from .timeline import RE_SWITCH, RE_FUNC_HEAD, RE_SCHED_WAKEUP, TimelineBuilder
 
 RE_RAW_TASK = re.compile(r'\d+\.\d{9} \|  \d+\) [^|]+?-(\d+) \| ')
@@ -59,9 +60,9 @@ class Filter:
     def active(self):
         return bool(self.pids or self.comms or self.cpus or self.time_range or self.graph or self.notrace)
 
-    def raw_pid_selection(self, entry_marker):
+    def raw_pid_selection(self, entry_marker, *, select_wait=False):
         if self.pids and not (self.comms or self.cpus or self.time_range or self.graph or self.notrace):
-            return RawPidSelection(self.pids, entry_marker)
+            return RawPidSelection(self.pids, entry_marker, select_wait)
         return None
 
     def describe(self):
@@ -84,12 +85,18 @@ class Filter:
 class RawPidSelection:
     """Project the native decoder's explicit-task rows before materializing a list."""
 
-    def __init__(self, pids, entry_marker):
+    def __init__(self, pids, entry_marker, select_wait=False):
         self.pids = pids
         self.entry_marker = entry_marker
+        self.select_wait = select_wait
+        self.wait_records = None
         self.stats = None
 
     def __call__(self, lines):
+        wait = WaitRecords() if self.select_wait else None
+        deferred_wake = None
+        if wait is not None:
+            lines = wait.rows(lines)
         pids = self.pids
         kept = []
         cpu_current = {}
@@ -120,11 +127,24 @@ class RawPidSelection:
                         probe = TimelineBuilder([])
                     _, cpu, _, pid, *_ = probe._prologue(line)
                     include = (cpu_current.get(cpu) if pid is None else pid) in pids
-            if include:
+            if wait is not None and line is wait.records[3]:
+                if probe is None:
+                    probe = TimelineBuilder([])
+                pos = probe._prologue(line)[-1]
+                wake = RE_SCHED_WAKEUP.search(line, pos)
+                deferred_wake = (len(kept), line, include, bool(wake and int(wake[3]) in pids))
+            elif include:
                 if focus:
                     entry_index = len(kept)
                 kept.append(line)
             focus = False
+        if wait is not None:
+            self.wait_records = tuple(wait.records)
+            if deferred_wake is not None:
+                index, line, ordinary, selected = deferred_wake
+                keep_wake = selected if wait.records[3] is not None else ordinary
+                if keep_wake:
+                    kept.insert(index, line)
         self.stats = {'in': available, 'out': len(kept)}
         if entry_markers == 1 and entry_index is not None:
             kept.insert(entry_index, self.entry_marker)
