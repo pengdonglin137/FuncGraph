@@ -5060,6 +5060,10 @@ private:
     {
         if (!indexed || loading || position >= matches.size() || window->graphPtr()->isBusy())
             return;
+#ifdef KS_HAS_RETURN_TO_EVENT
+        const auto *events = window->viewPtr();
+        const auto eventOrigin = events->isVisible() ? events->selectedRow() : -1;
+#endif
         const auto origin = currentViewPosition();
         auto **rows = window->traceDataStore()->rows();
         const auto index = matches[position];
@@ -5079,8 +5083,16 @@ private:
             const auto lane = int(std::distance(lanes.begin(), lanes.find(call.depth))) + 1;
             window->graphPtr()->scrollToTaskExtensionLane(lane * laneHeight + laneHeight / 2);
             revealCall(candidate.row, call.entry, std::make_pair(start, end));
+#ifdef KS_HAS_TRACE_DETAILS
+            if (!details->isVisible())
+                window->showTraceDetailsTab(details);
+#endif
             rememberViewJump(origin);
         }
+#ifdef KS_HAS_RETURN_TO_EVENT
+        if (eventOrigin >= 0)
+            window->offerReturnToEvent(eventOrigin, details);
+#endif
         matchPosition = position;
         showSearchResults();
     }

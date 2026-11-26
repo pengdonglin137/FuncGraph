@@ -22,9 +22,9 @@ This opens the native UI without generating HTML or requiring `sudo`. With no pa
 
 启动不生成 HTML，也不需要 `sudo`。不传文件时进入启动页，可选最近的记录、按 `Ctrl+O` 打开文件，或恢复上次会话。要直接打开当前目录的文件，请显式传入 `trace.dat`。想跳过启动页直接恢复工作区，传 `--restore-last-session`；没有保存过会话时仍可从启动页选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
 
-Use **File → Sessions → Export Session** to name a workspace, then open it directly with `--session` even after working on other recordings. A session refers to the original trace files rather than storing their data.
+Use **File → Sessions → Export Session** to name a workspace. To reopen it, choose **Open Saved Session…** on the start page or under **File → Sessions**, or pass `--session FILE` at launch. A session refers to the original trace files rather than storing their data.
 
-用 **File → Sessions → Export Session** 保存命名工作区。之后即使切换到其他记录，也能用 `--session` 直接返回该工作区。会话引用原始记录，不包含记录数据。
+用 **File → Sessions → Export Session** 保存命名工作区。下次可在启动页或 **File → Sessions** 中点击 **Open Saved Session…** 重新打开，也可以启动时传入 `--session FILE`。会话引用原始记录，不包含记录数据。
 
 ### Capture and open / 采集后直接打开
 
@@ -50,12 +50,12 @@ After building, run this once as your desktop user (no `sudo`). Run it again to 
 ./fgreport kernelshark --install-desktop
 ```
 
-- **Reopen a recording:** search for **KernelShark (FuncGraph)** in the application menu. Choose a recent recording or use **Open Trace File…** (`Ctrl+O`).
-- **Resume analysis:** on desktops that show app actions, right-click **KernelShark (FuncGraph)** and choose **Restore Last Session**. A normal click still opens the start page.
+- **Reopen a recording:** search for **KernelShark (FuncGraph)** in the application menu. In **Recent traces**, the directory appears beneath the file name; hover for the full path. Double-click a recording, select it and press `Enter`, or use **Open Trace File…** (`Ctrl+O`).
+- **Resume analysis:** on the start page, use **Restore Last Session** or **Open Saved Session…**. On desktops that show app actions, right-click **KernelShark (FuncGraph)** to restore the last session directly.
 - **Open a file you already have:** in the file manager, right-click it and choose **Open With → KernelShark (FuncGraph)**. This needs `update-mime-database` and `update-desktop-database` (`shared-mime-info` and `desktop-file-utils` on Debian/Ubuntu); without them the application menu still works.
 
-- **回看记录**：在应用菜单搜索 **KernelShark (FuncGraph)**，从启动页选最近记录，或用 **Open Trace File…**（`Ctrl+O`）选文件。
-- **继续分析**：如果桌面支持应用快捷操作，右键 **KernelShark (FuncGraph)** 选择「恢复上次会话」。普通点击仍进入启动页。
+- **回看记录**：在应用菜单搜索 **KernelShark (FuncGraph)**。启动页的 **Recent traces** 在文件名下方显示目录，悬停可查看完整路径。双击记录或选中后按 `Enter` 打开；也可以用 **Open Trace File…**（`Ctrl+O`）选文件。
+- **继续分析**：在启动页点击 **Restore Last Session**，或用 **Open Saved Session…** 选择已保存的会话。如果桌面支持应用快捷操作，右键 **KernelShark (FuncGraph)** 可直接恢复上次会话。
 - **打开手头的文件**：在文件管理器右键选择 **打开方式 → KernelShark (FuncGraph)**。需要 `update-mime-database` 和 `update-desktop-database`（Debian/Ubuntu 上对应 `shared-mime-info` 和 `desktop-file-utils`）；缺少时仍可从应用菜单启动。
 
 Setup only affects your account. It recognizes trace-cmd recordings by their file signature, not by suffix, and does not change generic `.dat` associations or write default application preferences. Both entry points use the current build and the usual preset defaults. Add `-p NAME` when registering to pin a preset. Register again after moving the checkout. Use `./fgreport kernelshark --uninstall-desktop` to remove both entry points.
@@ -204,9 +204,9 @@ If a filter hides the requested original row, **Events** previews the exact row 
 
 When you open an original event from **Selection Details**, focus moves to the Events table. Press `Alt+←` or click **Back to Selection Details** to return to the same call or wait and detail pane without moving the timeline or A/B. 从 **Selection Details** 打开原始事件后，焦点会移到 **Events** 表格。按 `Alt+←` 或点 **Back to Selection Details**，可回到同一个调用或等待及原来的详情子页，不移动时间轴或 A/B。
 
-In the **Events** table, select a supported event and press `Enter` or click **Inspect** to focus its call or wait details. For `sched_switch`, choose the switch-out or switch-in task. Press `Alt+←` in the details or click **Back to Events** to return to the exact original row (or its preview if filtered out). Search settings, the timeline view, and A/B stay put when you return.
+In the **Events** table, select a supported event and press `Enter` or click **Inspect** to focus its call or wait details. For `sched_switch`, choose the switch-out or switch-in task. While **Back to Events** is available, click it or press `Alt+←` to return to the exact original row (or its preview if filtered out). The shortcut works even after following a **Find** result or focusing the timeline. Returning leaves the search settings, timeline view, and A/B unchanged.
 
-在 **Events** 表格选中支持的事件后，按 `Enter` 或点 **Inspect**，即可查看调用或等待详情。对 `sched_switch`，可选择切出或切入的任务。在详情中按 `Alt+←` 或点 **Back to Events** 可返回原来的事件行；如果该行已被筛选隐藏，则显示预览。返回时不改变搜索条件、时间轴视图或 A/B。
+在 **Events** 表格选中支持的事件后，按 `Enter` 或点 **Inspect**，即可查看调用或等待详情。对 `sched_switch`，可选择切出或切入的任务。只要 **Back to Events** 可用，就可以点击它或按 `Alt+←` 返回原来的事件行；如果该行已被筛选隐藏，则显示预览。即使刚从 **Find** 跳到结果，或焦点已移到时间轴，快捷键仍可用。返回时不改变搜索条件、时间轴视图或 A/B。
 
 首次展开任务时分批建立索引。切回某个任务会恢复该任务的 CPU、深度、纵向滚动位置和上次检查的函数或等待段，不改动水平时间范围、原始事件选择、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看位置仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
@@ -243,6 +243,10 @@ To navigate rather than scan visually, choose **Resched: any / entry / return** 
 **Find** starts in **Off-CPU: any** for a task with waits but no calls. Search types that the selected task cannot provide are disabled. Returning to a task that supports your chosen type restores that type; function names and blocked-location queries are kept separately.
 
 任务只有等待、没有完整调用时，**Find** 默认进入 **Off-CPU: any**，不可用的搜索类型会置灰。切回支持所选类型的任务时，会恢复该类型；函数名与阻塞位置的查询文本分别保留。
+
+Choosing a **Find** result opens its details without moving keyboard focus out of **Find**. If a row was selected in the visible **Events** table before the jump, use **Back to Events** or `Alt+←` to return to that row. This is separate from **Back to view**, which restores the timeline position.
+
+选择 **Find** 结果会打开详情，键盘焦点仍留在 **Find**。如果跳转前在可见的 **Events** 表格中选中了事件，可点 **Back to Events** 或按 `Alt+←` 回到原行。想恢复时间轴位置，请用独立的 **Back to view**。
 
 **限定查找时间**：默认 **Whole task**。选 **In view** 保存当前视口范围；平移、缩放或跳转结果都不会改范围，需用旁边的刷新按钮重新取当前视口。选 **Between A/B** 则使用两个标记之间的范围，移动标记会更新结果，A/B 先后不限。边界时间也计入：调用或等待只要与范围相交就会匹配，耗时仍按完整区间；重调度只看入口或返回事件本身的时间。
 

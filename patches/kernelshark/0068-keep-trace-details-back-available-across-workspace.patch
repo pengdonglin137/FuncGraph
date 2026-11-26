@@ -1,0 +1,14 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -380,8 +380,8 @@ void KsMainWindow::_initTraceDetails()
+ 	_traceDetailsReturn.hide();
+ 	_traceDetailsBack.setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
+-	_traceDetailsBack.setShortcutContext(Qt::WidgetWithChildrenShortcut);
++	_traceDetailsBack.setShortcutContext(Qt::WindowShortcut);
+ 	_traceDetailsBack.setAutoRepeat(false);
+ 	_traceDetailsBack.setEnabled(false);
+-	_traceDetails.addAction(&_traceDetailsBack);
++	addAction(&_traceDetailsBack);
+ 	connect(&_traceDetailsBack, &QAction::triggered, &_traceDetailsReturn, &QToolButton::click);
+ 	auto *header = new QHBoxLayout;

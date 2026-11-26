@@ -65,3 +65,6 @@
 0065-wrap-events-actions-and-marker-delta-independently.patch
 0066-keep-timeline-task-plot-transient.patch
 0067-reuse-viewport-sized-funcgraph-surface.patch
+0068-keep-trace-details-back-available-across-workspace.patch
+0069-open-saved-session-from-start-page.patch
+0070-separate-recent-trace-names-from-directories.patch

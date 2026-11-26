@@ -20,6 +20,7 @@
 #include <QErrorMessage>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -2863,6 +2864,41 @@ void clickSearchResult(QTableView *table, int row, int column = 0)
     QApplication::sendEvent(table->viewport(), &release);
 }
 
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+void verifySearchReturnToEvents(KsMainWindow &window, QAction *find, QLineEdit *query, int origin, int result)
+{
+    auto *view = window.viewPtr();
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+    require(back && details, "missing details controls for finding from Events");
+    window.showTraceDetailsTab(view);
+    window.revealTraceRow(origin);
+    const auto filters = view->localFilters();
+    const auto markerPositions = [&] {
+        auto *markers = window.traceMarkers();
+        return std::make_pair(markers->markerAPos(), markers->markerBPos());
+    };
+    const auto markers = markerPositions();
+    const auto text = query->text();
+    require(view->isVisible() && view->selectedRow() == origin, "could not start Timeline Find from a selected event");
+    window.activateWindow();
+    find->trigger();
+    waitFor([&] { return query->hasFocus(); }, "could not focus Timeline Find from Events");
+    QTest::keyClick(query, Qt::Key_Return);
+    require(details->isVisible() && !view->isVisible() && view->selectedRow() == result && query->hasFocus(),
+            "a Find result did not open its details and retain the search focus");
+    require(back->isVisible() && back->text() == QStringLiteral("Back to Events"),
+            "finding from Events discarded the original row");
+    const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    QTest::keyClick(query, Qt::Key_Left, Qt::AltModifier);
+    require(view->isVisible() && view->selectedRow() == origin && view->eventTable()->hasFocus() && back->isHidden() &&
+            view->localFilters() == filters && markerPositions() == markers && query->text() == text &&
+            range == std::make_pair(histo->min, histo->max), "returning from Find changed the search or Events context");
+    qInfo("PASS Find from Events: show result details, keep query focus, and return to the original event");
+}
+#endif
+
 void verifyWaitSearch(KsMainWindow &window, bool dense)
 {
     const auto *data = window.traceDataStore();
@@ -3095,6 +3131,9 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     expect(QStringLiteral("1 matching wait"));
     next->trigger();
     require(revealed == 4, "moving A/B did not refresh the wait search at the new switch-out boundary");
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+    verifySearchReturnToEvents(window, find, query, 3, 4);
+#endif
     QObject::disconnect(connection);
     qInfo("PASS wait search: states, minimum duration, blocker text, direct jump, both result orders and markers");
 }
@@ -3744,6 +3783,18 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     waitFor([&] { return next->isEnabled(); }, "could not reopen the deep-call search");
     next->trigger();
     require(returnView->isVisible(), "second navigation did not capture a fresh return point");
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+    verifySearchReturnToEvents(window, find, query, 0, boundaryRow);
+    auto *detailsToggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
+    auto *backToEvents = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(detailsToggle && backToEvents, "missing collapsible details controls");
+    detailsToggle->click();
+    require(!window.viewPtr()->isVisible() && !details->isVisible(), "details did not collapse before Find");
+    find->trigger();
+    QTest::keyClick(query, Qt::Key_Return);
+    require(details->isVisible() && title->text() == QStringLiteral("boundary") && revealed == boundaryRow &&
+            query->hasFocus() && backToEvents->isHidden(), "Find did not reopen the collapsed call details correctly");
+#endif
     query->setText(QStringLiteral("root"));
     waitFor([&] { return results->isEnabled(); }, "results were not ready before trace reload");
     results->trigger();
@@ -4402,6 +4453,48 @@ void verifyWaitInspection(KsMainWindow &window)
             "returning to a hidden wake-up lost the exact preview or changed filters or time range");
     store->clearAllFilters();
     require(preview->isHidden() && selected() == wake, "clearing filters did not select the original wake-up row");
+#if defined(KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN) && defined(KS_HAS_EVENT_TOOLBAR_EXTENSION)
+    auto *eventSearchBar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    auto *eventSearch = eventSearchBar ? eventSearchBar->findChild<QLineEdit *>() : nullptr;
+    auto *findForRoundTrip = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    auto *query = window.findChild<QLineEdit *>(QStringLiteral("funcgraph-timeline-find-query"));
+    auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-find-status"));
+    auto *resultsTable = window.findChild<QTableView *>(QStringLiteral("funcgraph-timeline-results-table"));
+    require(eventSearch && findForRoundTrip && query && status && resultsTable, "missing search controls for Events round trip");
+    eventSearch->setText(QStringLiteral("sched_wak"));
+    store->applyNegEventFilter(data->rows()[reason]->stream_id, {data->rows()[reason]->event_id});
+    for (const bool focusTimeline : {false, true}) {
+        require(table->hasFocus() && selected() == wake, "could not start from the Events keyboard selection");
+        QTest::keyClick(table, Qt::Key_Return);
+        waitFor([&] { return wait->isVisible() && findForRoundTrip->isEnabled(); }, "could not inspect a wait before searching");
+        findForRoundTrip->trigger();
+        waitFor([&] { return query->hasFocus() && status->text() == QStringLiteral("1 matching wait"); },
+                "Find did not focus the query or find the inspected wait");
+        QTest::keyClick(query, Qt::Key_Down);
+        waitFor([&] { return resultsTable->hasFocus(); }, "could not browse wait results with the keyboard");
+        QTest::keyClick(resultsTable, Qt::Key_Return);
+        waitFor([&] { return query->hasFocus() && selected() == out; }, "the wait result did not select its switch-out");
+        require(back->isVisible() && !view->isVisible() && badge->text() == QStringLiteral("Blocked"),
+                "navigating a wait result discarded the Events return target or failed to update details");
+        const auto searchRange = std::make_pair(histo->min, histo->max);
+        if (focusTimeline) {
+            QTest::keyClick(query, Qt::Key_Escape);
+            require(graph->hasFocus(), "closing Find did not return focus to Timeline");
+        }
+        QTest::keyClick(focusTimeline ? static_cast<QWidget *>(graph) : query, Qt::Key_Left, Qt::AltModifier);
+        require(view->isVisible() && selected() == wake && table->hasFocus() && back->isHidden(),
+                focusTimeline ? "Alt+Left from Timeline did not restore the inspected Events row"
+                              : "Alt+Left from Find did not restore the inspected Events row");
+        require(eventSearch->text() == QStringLiteral("sched_wak") &&
+                !(data->rows()[reason]->visible & KS_TEXT_VIEW_FILTER_MASK) &&
+                markers->markerAPos() == out && markers->markerBPos() == in &&
+                searchRange == std::make_pair(histo->min, histo->max),
+                "returning after Find changed the Events search, filter, markers or timeline range");
+    }
+    store->clearAllFilters();
+    showRange(graph, visibleRange.first, visibleRange.second);
+    qInfo("PASS Events → Inspect → Find → Back: exact row, keyboard focus, filters, markers and viewport");
+#endif
     inspectFromEvents(window, wake, QStringLiteral("funcgraph-inspect-wait"));
     require(visibleRange == std::make_pair(histo->min, histo->max), "reinspecting a visible wait moved its viewport");
     require(wait->toPlainText().contains(QStringLiteral("I/O wait\nYes")), "wait inspection lost its blocked reason");
@@ -5915,6 +6008,37 @@ void verifyLatestArgs(KsMainWindow &window)
     if (!preview.isEmpty())
         require(window.screen()->grabWindow(window.winId()).save(preview + QStringLiteral(".compact.png")),
                 "could not save the compact screenshot");
+#if defined(KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN) && defined(KS_HAS_EVENT_TOOLBAR_EXTENSION)
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    auto *query = window.findChild<QLineEdit *>(QStringLiteral("funcgraph-timeline-find-query"));
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    const auto launchRow = view->selectedRow();
+    require(launchRow >= 0 && title && find && query && back, "missing controls for the real trace round trip");
+    window.showTraceDetailsTab(view);
+    window.activateWindow();
+    table->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return table->hasFocus(); }, "could not focus Events for real call inspection");
+    QTest::keyClick(table, Qt::Key_Return);
+    waitFor([&] { return back->isVisible() && title->text() == QStringLiteral("vfs_read"); },
+            "could not inspect the real vfs_read event");
+    find->trigger();
+    waitFor([&] { return query->hasFocus(); }, "could not focus Find for the real call");
+    const auto callee = QStringLiteral("ext4_file_read_iter");
+    query->setText(callee);
+    QTest::keyClick(query, Qt::Key_Return);
+    waitFor([&] { return title->text() == callee && view->selectedRow() != launchRow; },
+            "Find did not locate the recorded callee");
+    const auto *histo = graph->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    QTest::keyClick(query, Qt::Key_Left, Qt::AltModifier);
+    require(view->isVisible() && table->hasFocus() && view->selectedRow() == launchRow && back->isHidden() &&
+            query->text() == callee && range == std::make_pair(histo->min, histo->max),
+            "returning from a real call result did not restore the original row and preserve the Find context");
+    qInfo("PASS real cat capture: Events → vfs_read → Find ext4_file_read_iter → Back to Events");
+#endif
     qInfo("PASS latest preset: real cat vfs_read, named arguments, and kernel source preview");
 }
 
@@ -7266,10 +7390,25 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
             result.append(list->item(row)->toolTip());
         return result;
     };
+    const auto verifyRecentRow = [&](int row, const QString &path) {
+        const auto *item = list->item(row);
+        const QFileInfo recording(path);
+        require(item && item->text() == recording.fileName() && item->toolTip() == path &&
+                item->data(Qt::AccessibleTextRole).toString().contains(recording.absolutePath()) &&
+                list->sizeHintForRow(row) >= 2 * list->fontMetrics().height(),
+                "recent trace row did not separate the file name and directory with a full accessible path");
+    };
 #ifdef KS_HAS_START_PAGE_SESSION_RESTORE
     auto *restore = window.findChild<QPushButton *>(QStringLiteral("trace-start-restore"));
+    auto *openSession = window.findChild<QPushButton *>(QStringLiteral("trace-start-open-session"));
     const auto *data = window.traceDataStore();
     require(!data->size(), "start page opened the session automatically");
+    window.resize(520, window.height());
+    QApplication::processEvents();
+    require(openSession && openSession->isVisible() && openSession->isEnabled() && window.width() <= 520 &&
+            start->rect().contains(QRect(openSession->mapTo(start, QPoint()), openSession->size())) &&
+            (!restore || start->rect().contains(QRect(restore->mapTo(start, QPoint()), restore->size()))),
+            "the start page cannot open a saved session in a narrow window");
     if (mode == QStringLiteral("write")) {
         require(!restore, "a fresh start offers to restore a nonexistent session");
 #ifdef KS_HAS_STARTUP_MODES
@@ -7294,8 +7433,9 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
         require(loads == 1 && !start->isVisible() && details->isVisible() && paths() == QStringList{original},
                 "loading the first trace did not replace the start page or allowed a nested load");
         window.loadDataFile(copy);
-        require(paths() == QStringList{copy, original} && list->item(0)->text() != list->item(1)->text(),
-                "recent traces should be newest-first and disambiguate matching basenames");
+        require(paths() == QStringList{copy, original}, "recent traces should be newest-first");
+        verifyRecentRow(0, copy);
+        verifyRecentRow(1, original);
         window.loadDataFile(QFileInfo(original).absolutePath() + "/./" + QFileInfo(original).fileName());
         require(paths() == QStringList{original, copy}, "opening a known trace duplicated it instead of moving it to the top");
 #ifdef KS_HAS_START_PAGE_SESSION_RESTORE
@@ -7308,13 +7448,37 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
         require(view->selectedRow() == 0, "could not prepare a selected row for the session");
     } else if (mode == QStringLiteral("blank-exit")) {
         require(paths() == QStringList{original, copy}, "blank window did not keep recent traces");
-    } else if (mode == QStringLiteral("restore") || mode == QStringLiteral("direct-restore")) {
+    } else if (mode == QStringLiteral("restore") || mode == QStringLiteral("direct-restore") || mode == QStringLiteral("open-saved")) {
+        if (mode == QStringLiteral("open-saved")) {
+            const auto namedSession = QFileInfo(window.lastSessionFile()).absoluteDir().filePath(QStringLiteral("Saved analysis.json"));
+            require(QFile::copy(window.lastSessionFile(), namedSession), "could not prepare a named workspace");
+            const auto chooseFile = [&](const QString &path) {
+                QTimer::singleShot(0, &window, [path] {
+                    auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                    require(dialog && dialog->windowTitle() == QStringLiteral("Open Saved Session") &&
+                            dialog->nameFilters().join(QLatin1Char(' ')).contains(QStringLiteral("*.json")),
+                            "the start page did not open a session file chooser");
+                    if (path.isEmpty()) {
+                        dialog->reject();
+                    } else {
+                        dialog->selectFile(path);
+                        static_cast<QDialog *>(dialog)->accept();
+                    }
+                });
+                QTest::mouseClick(openSession, Qt::LeftButton);
+            };
+            chooseFile({});
+            require(start->isVisible() && data->size() == 0 && paths() == QStringList{original, copy},
+                    "canceling the workspace chooser changed the start page");
+            chooseFile(namedSession);
+        } else {
 #ifdef KS_HAS_STARTUP_MODES
-        if (mode == QStringLiteral("direct-restore"))
-            window.restoreLastSession();
-        else
+            if (mode == QStringLiteral("direct-restore"))
+                window.restoreLastSession();
+            else
 #endif
-            QTest::mouseClick(restore, Qt::LeftButton);
+                QTest::mouseClick(restore, Qt::LeftButton);
+        }
         require(!start->isVisible() && details->isVisible() && data->size() >= 2,
                 "restoring from the start page did not reopen the saved trace");
         const auto *view = window.viewPtr();
@@ -7328,6 +7492,8 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
 #endif
     } else if (mode == QStringLiteral("read-clear")) {
         require(paths() == QStringList{original, copy}, "recent paths did not survive restart");
+        verifyRecentRow(0, original);
+        verifyRecentRow(1, copy);
         list->setCurrentRow(0);
         QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
         QApplication::sendEvent(list, &enter);
@@ -7647,6 +7813,7 @@ int main(int argc, char **argv)
         const auto recentDir = qgetenv("FG_TEST_RECENT_ROOT");
         require(!recentDir.isEmpty(), "recent traces subprocess needs an isolated cache directory");
         qputenv("KS_USER_CACHE_DIR", recentDir);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     }
     const bool testPreset = QByteArray(argv[3]) == "--function-details=preset";
     const bool testSessionPreset = recentChild && optionArg.endsWith("-funcgraph-session");
@@ -7725,7 +7892,7 @@ done
                 ? QStringList{QStringLiteral("write-funcgraph-session"), QStringLiteral("resave-funcgraph-session"), QStringLiteral("restore-funcgraph-session")}
                 : QStringList{QStringLiteral("write"),
 #ifdef KS_HAS_START_PAGE_SESSION_RESTORE
-                          QStringLiteral("blank-exit"), QStringLiteral("restore"),
+                          QStringLiteral("blank-exit"), QStringLiteral("restore"), QStringLiteral("open-saved"),
 #endif
 #ifdef KS_HAS_STARTUP_MODES
                           QStringLiteral("direct-restore"),
