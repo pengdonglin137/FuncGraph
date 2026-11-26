@@ -15,12 +15,15 @@
 #include <QDesktopServices>
 #include <QDockWidget>
 #include <QElapsedTimer>
+#include <QErrorMessage>
 #include <QEventLoop>
 #include <QFile>
+#include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -33,6 +36,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStatusBar>
+#include <QStyledItemDelegate>
 #include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -1511,6 +1515,55 @@ void verifyTaskPicker(KsMainWindow &window, const QString &file)
     qInfo("PASS task picker: mouse and keyboard, name and exact PID, function filter, cancel, and reload");
 }
 
+void verifyEventColumnFit(KsMainWindow &window)
+{
+    class MeasuringDelegate : public QStyledItemDelegate {
+    public:
+        QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+        {
+            ++measurements[index.column()];
+            return QStyledItemDelegate::sizeHint(option, index);
+        }
+        mutable QHash<int, int> measurements;
+    } delegate;
+
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    auto *header = table->horizontalHeader();
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    const int info = header->count() - 1;
+    require(data->size() >= 1000000 && info >= 0 &&
+                table->model()->headerData(info, Qt::Horizontal).toString() == QStringLiteral("Info"),
+            "column fit needs a large trace with Info available");
+    auto *originalDelegate = table->itemDelegate();
+    const int originalPrecision = header->resizeContentsPrecision();
+    table->setItemDelegate(&delegate);
+    header->setResizeContentsPrecision(320);
+    QElapsedTimer timer;
+    QVector<double> fitTimes;
+    for (int trial = 0; trial < 4; ++trial) {
+        delegate.measurements.clear();
+        timer.start();
+        view->loadData(data);
+        fitTimes.append(timer.nsecsElapsed() / 1.e6);
+        require(delegate.measurements.value(info) == 96 && header->resizeContentsPrecision() == 320 &&
+                    table->model()->rowCount() == data->size(),
+                "initial fit did not bound Info measurement or changed manual precision or row count");
+    }
+    delegate.measurements.clear();
+    const auto originalWidth = table->columnWidth(info);
+    table->setColumnWidth(info, header->minimumSectionSize());
+    require(QMetaObject::invokeMethod(header, "sectionHandleDoubleClicked", Qt::DirectConnection, Q_ARG(int, info)) &&
+                table->columnWidth(info) > header->minimumSectionSize() && delegate.measurements.value(info) == 320,
+            "header double-click did not use the full manual fit budget");
+    table->setColumnWidth(info, originalWidth);
+    header->setResizeContentsPrecision(originalPrecision);
+    table->setItemDelegate(originalDelegate);
+    std::sort(fitTimes.begin(), fitTimes.end());
+    qInfo("PASS Events column fit: %zd rows; initial 96 Info cells, manual 320, Events load p50 %.1f ms",
+          data->size(), (fitTimes[1] + fitTimes[2]) / 2);
+}
+
 void verifyEventColumnResize(KsMainWindow &window)
 {
     auto *view = window.viewPtr();
@@ -1976,6 +2029,19 @@ void verifyTallTimeline(KsMainWindow &window)
         const int offset = (level + 1) * rowHeight + rowHeight / 2;
         host->scrollToTaskExtensionLane(offset);
         QApplication::processEvents();
+#ifdef KS_HAS_CPU_TRACK_COLLAPSE
+        if (level == frames / 2 || level == 0) {
+            const auto *range = graph->model()->histo();
+            const auto originalRange = std::make_pair(range->min, range->max);
+            const int trackTop = graph->taskExtensionTop();
+            host->cpuTracksAction()->trigger();
+            QApplication::processEvents();
+            require(graph->cpuTracksExpanded() == (level == 0) && graph->comboGraphCount() == 1 &&
+                        (level == 0 ? graph->taskExtensionTop() > trackTop : graph->taskExtensionTop() < trackTop) &&
+                        std::make_pair(range->min, range->max) == originalRange,
+                    "toggling CPU tracks changed a combo plot or the time range of the FuncGraph lane");
+        }
+#endif
         const auto image = graph->grabFramebuffer();
         const QPoint point(xAt(graph, start + (end - start) * 3 / 4), graph->taskExtensionRect().top() + offset);
         require(image.height() == qRound(scroll->viewport()->height() * graph->devicePixelRatioF()) &&
@@ -3617,7 +3683,29 @@ void verifyEventInspection(KsMainWindow &window, const QString &trace)
     };
     const auto selected = [&] { return window.viewPtr()->selectedRow(); };
     openMenu(schedRow, false);
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+    auto *inspect = searchBar->findChild<QToolButton *>(QStringLiteral("funcgraph-inspect-selected-event"));
+    auto *eventType = searchBar->findChild<QComboBox *>(QStringLiteral("trace-events-type"));
+    require(inspect && eventType, "missing Events toolbar inspection or filter");
+    window.resize(650, window.height());
+    QApplication::processEvents();
+    require(inspect->isVisible() && searchBar->rect().contains(QRect(inspect->mapTo(searchBar, QPoint()), inspect->size())),
+            "the narrow Events toolbar clipped Inspect");
+    view->clearSelection();
+    require(!inspect->isEnabled(), "Inspect is enabled without a selected event");
+    char *exitName = kshark_get_event_name(data->rows()[otherExit]);
+    const auto exitFilter = eventType->findData(QString::fromUtf8(exitName));
+    std::free(exitName);
+    require(exitFilter > 0, "missing event type filter for returns");
+    eventType->setCurrentIndex(exitFilter);
+    view->revealRow(schedRow);
+    require(selected() < 0 && !inspect->isEnabled(), "Inspect is enabled for a filtered-out selection");
+    view->revealRow(otherExit);
+    require(selected() == otherExit && inspect->isEnabled(), "Inspect did not bind the selected visible return");
+    inspect->click();
+#else
     openMenu(otherExit, true);
+#endif
     waitFor([&] { return tabs->currentIndex() == 2 && title->text() == QStringLiteral("boundary"); },
             "opening a return event did not load the matching task and call");
     require(selected() == otherExit && tasks->currentData().toList().value(1).toInt() == 7,
@@ -3634,6 +3722,10 @@ void verifyEventInspection(KsMainWindow &window, const QString &trace)
             "returning to Events did not restore keyboard navigation");
     require(selected() == otherExit && back->isHidden() && search->text() == QStringLiteral("boundary") &&
             visibleRange == std::make_pair(histo->min, histo->max), "returning to Events lost the launch row, search, or viewport");
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+    require(eventType->currentIndex() == exitFilter, "Inspect or Back to Events reset the event-type filter");
+    eventType->setCurrentIndex(0);
+#endif
     openMenu(otherExit, true);
     require(visibleRange == std::make_pair(histo->min, histo->max), "reinspecting a visible call moved its viewport");
     openMenu(incomplete, true);
@@ -3663,7 +3755,14 @@ void verifyEventInspection(KsMainWindow &window, const QString &trace)
             "could not reestablish the Events return before reload");
     window.loadDataFile(trace);
     require(back->isHidden(), "reloading a trace kept a return to an old Events row");
-    qInfo("PASS Events context menu: cold start, return to Events, exact entry and return, task switch, filters and reload");
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+    window.showTraceDetailsTab(view);
+    view->clearSelection();
+    require(!inspect->isEnabled(), "reloading let Inspect reuse a stale event selection");
+    view->revealRow(childEntry);
+    require(inspect->isEnabled(), "Inspect did not reclassify events after trace reload");
+#endif
+    qInfo("PASS Events inspection: cold start, return to Events, exact entry and return, task switch, filters and reload");
 }
 
 void verifyWaitInspection(KsMainWindow &window)
@@ -3687,7 +3786,16 @@ void verifyWaitInspection(KsMainWindow &window)
     const auto outTime = data->rows()[out]->ts;
     showRange(graph, outTime, outTime + histo->n_bins);
     require(histo->max < wakeTime, "fixture did not put the wake-up off-screen");
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+    auto *view = window.viewPtr();
+    window.showTraceDetailsTab(view);
+    auto *inspect = view->findChild<QToolButton *>(QStringLiteral("funcgraph-inspect-selected-event"));
+    view->revealRow(wake);
+    require(inspect && inspect->isVisible() && inspect->isEnabled(), "wake-up event is not supported by toolbar Inspect");
+    inspect->click();
+#else
     inspectFromEvents(window, wake, QStringLiteral("funcgraph-inspect-wait"), true, QStringLiteral("Inspect wait in FuncGraph"));
+#endif
     waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Woken · runnable"); },
             "cold wake-up inspection did not open the matched wait");
     require(selected() == wake && selectedPid() == 42, "wake-up inspection followed the waker instead of the target");
@@ -3699,7 +3807,9 @@ void verifyWaitInspection(KsMainWindow &window)
     auto *store = const_cast<KsDataStore *>(data);
     store->applyNegEventFilter(data->rows()[wake]->stream_id, {data->rows()[wake]->event_id});
     back->click();
+#ifndef KS_HAS_EVENT_TOOLBAR_EXTENSION
     auto *view = window.viewPtr();
+#endif
     auto *preview = view->findChild<QWidget *>(QStringLiteral("trace-filtered-event"));
     auto *previewTitle = view->findChild<QLabel *>(QStringLiteral("trace-filtered-event-title"));
     require(view->isVisible() && back->isHidden() && preview && preview->isVisible() && previewTitle &&
@@ -3725,7 +3835,20 @@ void verifyWaitInspection(KsMainWindow &window)
     waitFor([&] { return window.statusBar()->currentMessage().contains(QStringLiteral("no complete recorded wait for PID 43")); },
             "an unpaired switch-out was presented as a complete interval");
     require(window.viewPtr()->isVisible() && selectedPid() == 43, "unpaired inspection reused another task's details");
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+    view->revealRow(in);
+    require(selected() == in && inspect->isEnabled(), "Inspect is not available for a switch with both task choices");
+    inspect->click();
+    auto *menu = inspect->findChild<QMenu *>(QStringLiteral("funcgraph-inspect-switch-tasks"));
+    require(menu && menu->isVisible() && menu->actions().size() == 2, "Inspect did not offer both switch task choices");
+    const auto choices = menu->actions();
+    require(choices[0]->text() == QStringLiteral("Switch-out · PID 43") &&
+            choices[1]->text() == QStringLiteral("Switch-in · PID 42"), "Inspect decoded the wrong PIDs for this switch");
+    menu->close();
+    choices[1]->trigger();
+#else
     inspectFromEvents(window, in, QStringLiteral("funcgraph-inspect-switch-in"), true, QStringLiteral("Switch-in · PID 42"));
+#endif
     waitFor([&] { return wait->isVisible() && selectedPid() == 42; }, "switch-in did not reopen the waiting task");
     require(selected() == in && badge->text() == QStringLiteral("Woken · runnable") &&
             markers->markerAPos() == out && markers->markerBPos() == in, "switch-in inspection moved markers or lost the exact event");
@@ -4063,6 +4186,119 @@ void verifyDenseEventSearch(KsMainWindow &window, bool compact)
           compact ? "compact" : "dense", total, ticks, static_cast<long long>(longestGap));
 }
 
+void checkNativeCpuIntervals(kshark_context *context, const KsDataStore *data, int stream)
+{
+    const int cpuCount = context->stream[stream]->n_cpus;
+    for (int cpu = 0; cpu < cpuCount; ++cpu) {
+        kshark_entry_collection *referenceList = nullptr;
+        const auto *reference = kshark_add_collection_to_list(context, &referenceList, data->rows(),
+            data->size(), KsUtils::matchCPUVisible, stream, &cpu, 1, 0);
+        const auto *indexed = kshark_find_data_collection(context->collections, KsUtils::matchCPUVisible,
+            stream, &cpu, 1);
+        require(reference && indexed && indexed->size == reference->size &&
+                (!reference->size ||
+                 (std::equal(reference->resume_points, reference->resume_points + reference->size,
+                             indexed->resume_points) &&
+                  std::equal(reference->break_points, reference->break_points + reference->size,
+                             indexed->break_points))),
+                "indexed CPU collection differs from the full trace scan");
+        kshark_free_collection_list(referenceList);
+    }
+}
+
+void verifyNativeFilterVisibility(KsMainWindow &window, const QString &file)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    require(data->size() > 0, "native filter fixture is empty");
+    const int firstStream = data->rows()[0]->stream_id;
+    const int firstEvent = data->rows()[0]->event_id;
+    const int firstTask = data->rows()[0]->pid;
+    window.appendDataFile(file + QStringLiteral(".other.dat"));
+    kshark_context *context = nullptr;
+    require(kshark_instance(&context) && context->n_streams == 2, "expected two native filter streams");
+    int secondStream = -1, secondEvent = -1;
+    QVector<uint16_t> originalVisibility;
+    for (ssize_t row = 0; row < data->size(); ++row) {
+        const auto *entry = data->rows()[row];
+        if (entry->stream_id != firstStream) {
+            secondStream = entry->stream_id;
+            secondEvent = entry->event_id;
+        }
+        originalVisibility.push_back(entry->visible);
+    }
+    require(secondStream >= 0, "the appended stream has no Events rows");
+
+    auto *view = window.viewPtr();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(view->eventTable()->model());
+    require(proxy, "native filter fixture has no Events proxy");
+    const auto check = [&] {
+        int visible = 0;
+        for (int row = 0; row < data->size(); ++row) {
+            auto expected = *data->rows()[row];
+            expected.visible = originalVisibility[row] | (0xff & ~KS_PLUGIN_UNTOUCHED_MASK);
+            kshark_apply_filters(context, context->stream[expected.stream_id], &expected);
+            require(data->rows()[row]->visible == expected.visible, "bulk filter changed visibility bits incorrectly");
+            if (expected.visible & KS_TEXT_VIEW_FILTER_MASK)
+                require(proxy->mapToSource(proxy->index(visible++, 0)).row() == row,
+                        "native filter changed the original Events row mapping");
+        }
+        require(proxy->rowCount() == visible, "native filter did not expose the expected rows");
+        checkNativeCpuIntervals(context, data, firstStream);
+        checkNativeCpuIntervals(context, data, secondStream);
+    };
+    const int cpu = 1;
+    const auto findCollection = [&](int stream, int number) {
+        return kshark_find_data_collection(context->collections, KsUtils::matchCPUVisible, stream, &number, 1);
+    };
+    const auto findCpu = [&] {
+        return findCollection(firstStream, cpu);
+    };
+    const auto *cpuCollection = findCpu();
+    require(cpuCollection && cpuCollection->size > 0, "the first stream must have a CPU 1 collection");
+    const auto originalMask = context->filter_mask;
+    context->filter_mask = KS_TEXT_VIEW_FILTER_MASK | KS_GRAPH_VIEW_FILTER_MASK | KS_EVENT_VIEW_FILTER_MASK;
+    data->applyNegEventFilter(firstStream, {firstEvent});
+    check();
+    require(findCpu() == cpuCollection, "event-only filtering replaced an unchanged CPU collection");
+    const auto *sameStreamCollection = findCollection(firstStream, 0);
+    const auto *otherStreamCollection = findCollection(secondStream, 0);
+    require(sameStreamCollection && otherStreamCollection, "missing unchanged CPU reference collections");
+    const auto checkUnchanged = [&] {
+        require(findCollection(firstStream, 0) == sameStreamCollection &&
+                findCollection(secondStream, 0) == otherStreamCollection,
+                "CPU filtering rebuilt indexes from unaffected CPUs or recordings");
+    };
+    data->applyNegCPUFilter(firstStream, {cpu});
+    check();
+    checkUnchanged();
+    require(!findCpu() || findCpu()->size == 0, "native CPU filter left a visible index for the hidden CPU");
+
+    context->filter_mask = KS_TEXT_VIEW_FILTER_MASK;
+    kshark_filter_add_id(context, secondStream, KS_HIDE_EVENT_FILTER, secondEvent);
+    data->update();
+    check();
+    checkUnchanged();
+    require(findCpu() && findCpu()->size > 0, "switching to Events-only filtering did not restore the CPU collection");
+    data->applyNegEventFilter(secondStream, {});
+    check();
+    const auto *tableOnlyCollection = findCpu();
+    data->applyNegTaskFilter(firstStream, {firstTask});
+    check();
+    require(findCpu() == tableOnlyCollection, "Events-only task filtering replaced a CPU index");
+    data->clearAllFilters();
+    check();
+    require(findCpu() == tableOnlyCollection && proxy->rowCount() == data->size(),
+            "clearing Events-only filters replaced a CPU index or did not restore all Events");
+    context->filter_mask = originalMask;
+    context->filter_mask = KS_TEXT_VIEW_FILTER_MASK | KS_GRAPH_VIEW_FILTER_MASK | KS_EVENT_VIEW_FILTER_MASK;
+    data->applyNegCPUFilter(firstStream, {cpu});
+    data->clearAllFilters();
+    check();
+    checkUnchanged();
+    context->filter_mask = originalMask;
+    qInfo("PASS native visibility: two streams, filter masks, exact rows and selective CPU index reuse");
+}
+
 void verifyDenseEventFilters(KsMainWindow &window)
 {
     auto *data = const_cast<KsDataStore *>(window.traceDataStore());
@@ -4108,6 +4344,311 @@ void verifyDenseEventFilters(KsMainWindow &window)
     std::sort(clearTimes.begin(), clearTimes.end());
     qInfo("PASS dense Events filters: %zd rows, %d visible; filter p50 %.1f ms, clear p50 %.1f ms",
           data->size(), visibleRows, filterTimes[2], clearTimes[2]);
+}
+
+#ifdef KS_HAS_CPU_TRACK_COLLAPSE
+void verifyCpuTrackCollapse(KsMainWindow &window)
+{
+    auto *traceGraph = window.graphPtr();
+    auto *graph = traceGraph->glPtr();
+    auto *action = traceGraph->findChild<QAction *>(QStringLiteral("trace-cpu-tracks"));
+    auto *hint = traceGraph->findChild<QLabel *>(QStringLiteral("trace-cpu-tracks-hint"));
+    auto *ruler = traceGraph->findChild<QWidget *>(QStringLiteral("trace-time-ruler"));
+    auto *scrollArea = traceGraph->findChild<QScrollArea *>();
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    auto *view = window.viewPtr();
+    require(data->size() > 0 && action && hint && ruler && scrollArea, "missing CPU track collapse controls");
+    auto *scroll = scrollArea->verticalScrollBar();
+    const int stream = data->rows()[0]->stream_id;
+    const int originalCpuCount = graph->cpuGraphCount(stream);
+    require(originalCpuCount >= 8 && originalCpuCount == graph->configuredCpuTrackCount() &&
+                action->isEnabled() && action->isChecked() && !hint->isVisible(),
+            "CPU collapse smoke needs a trace with many CPU tracks and no other streams");
+
+    auto paint = [&] {
+        QApplication::processEvents();
+        if (scrollArea->isVisible())
+            graph->grabFramebuffer();
+    };
+    const auto *histo = graph->model()->histo();
+    auto horizontalRange = [&] { return std::make_tuple(histo->min, histo->max, histo->n_bins); };
+    paint();
+    const auto initialRange = horizontalRange();
+    action->trigger();
+    paint();
+    require(hint->isVisible() && !action->isChecked() && graph->totGraphCount() == 0 &&
+                graph->cpuGraphCount(stream) == originalCpuCount && horizontalRange() == initialRange,
+            "collapsing a CPU-only view must show recovery instructions without changing CPU choices or time");
+    action->trigger();
+    paint();
+    require(!hint->isVisible() && ruler->isVisible() && graph->totGraphCount() == originalCpuCount,
+            "expanding from the empty view did not restore the CPU plots");
+
+    int taskRow = 0;
+    while (taskRow < data->size() && data->rows()[taskRow]->pid <= 0)
+        ++taskRow;
+    require(taskRow < data->size(), "no non-idle task to plot");
+    const auto *entry = data->rows()[taskRow];
+    const int task = entry->pid, firstCpu = entry->cpu;
+    traceGraph->cpuReDraw(stream, {firstCpu});
+    traceGraph->addTaskPlot(stream, task);
+    graph->setTaskExtension(stream, task, 1000);
+    traceGraph->updateGeom();
+    window.resize(720, 720);
+    paint();
+    window.markEntry(taskRow, DualMarkerState::A);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    window.revealTraceRow(taskRow);
+    paint();
+    const auto range = horizontalRange();
+    const auto labelWidth = graph->timePlotLeft();
+    const int rowCount = view->eventTable()->model()->rowCount();
+    const auto selected = view->selectedRow();
+    auto *markers = window.traceMarkers();
+    const int cpuHeight = KS_GRAPH_HEIGHT + graph->vSpacing();
+    const int expandedTaskTop = graph->taskExtensionTop();
+    scroll->setValue(expandedTaskTop + 120);
+    paint();
+    const int expandedScroll = scroll->value();
+    require(expandedScroll == expandedTaskTop + 120 && markers->markerA()._mark.cpuIsVisible(),
+            "failed to place the viewport in a scrolled task extension with a CPU marker");
+
+    int dataUpdates = 0;
+    const auto watch = QObject::connect(data, &KsDataStore::updateWidgets, &window, [&] { ++dataUpdates; });
+    action->trigger();
+    paint();
+    require(!hint->isVisible() && ruler->isVisible() && graph->totGraphCount() == 1 &&
+                graph->taskExtensionTop() == expandedTaskTop - cpuHeight && scroll->value() == expandedScroll - cpuHeight &&
+                !markers->markerA()._mark.cpuIsVisible() && markers->markerA()._mark.taskIsVisible(),
+            "collapse lost the viewport anchor or kept a marker on a hidden CPU track");
+    action->trigger();
+    paint();
+    require(graph->totGraphCount() == 2 && graph->taskExtensionTop() == expandedTaskTop &&
+                scroll->value() == expandedScroll && markers->markerA()._mark.cpuIsVisible(),
+            "expand did not restore the configured CPU, marker, and viewport anchor");
+
+    scroll->setValue(0);
+    action->trigger();
+    paint();
+    int hitStream, hitCpu, hitTask;
+    const QPoint hit(graph->timePlotLeft() + 10, graph->taskExtensionTop() - 4 - KS_GRAPH_HEIGHT / 2);
+    require(graph->getPlotInfo(hit, &hitStream, &hitCpu, &hitTask) && hitStream == stream && hitCpu == -1 && hitTask == task &&
+                graph->taskExtensionRect().top() == graph->taskExtensionTop(),
+            "collapsed task or its extension could not be found at the relocated track coordinates");
+    action->trigger();
+    paint();
+    require(graph->getPlotInfo(hit, &hitStream, &hitCpu, &hitTask) && hitStream == stream && hitCpu == firstCpu && hitTask == -1,
+            "expansion did not restore hit-testing of the selected CPU plot");
+    QObject::disconnect(watch);
+    require(horizontalRange() == range && graph->timePlotLeft() == labelWidth &&
+                markers->markerAPos() == taskRow && markers->markerBPos() == data->size() - 1 &&
+                view->selectedRow() == selected && view->eventTable()->model()->rowCount() == rowCount && dataUpdates == 0,
+            "CPU collapse changed the time window, A/B, Events selection or data visibility");
+    qInfo("PASS CPU track collapse: %d default tracks, empty hint, retained CPU selection, exact task hit and anchored scroll", originalCpuCount);
+}
+#endif
+
+void verifyDenseNativeCpuFilters(KsMainWindow &window)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+    kshark_context *context = nullptr;
+    require(proxy && data->size() >= 1000000 && proxy->rowCount() == data->size() &&
+                kshark_instance(&context) && context->n_streams == 1,
+            "dense CPU filter needs a million visible rows in one stream");
+    const int stream = data->rows()[0]->stream_id;
+    const int cpuCount = context->stream[stream]->n_cpus;
+    require(cpuCount >= 16, "the dense native CPU fixture needs at least 16 CPUs");
+    const int cpuToHide = cpuCount - 1;
+    int hiddenRows = 0, lastVisible = -1;
+    int taskToHide = data->rows()[0]->pid, taskRows = 0;
+    for (int row = 0; row < data->size(); ++row) {
+        const auto *entry = data->rows()[row];
+        if (entry->cpu == cpuToHide)
+            ++hiddenRows;
+        else
+            lastVisible = row;
+        if (entry->pid == taskToHide)
+            ++taskRows;
+    }
+    require(hiddenRows > 0 && lastVisible >= 0 && taskRows > 0 && taskRows < data->size(),
+            "the dense CPU fixture needs both matching and remaining rows");
+    const auto findCpu = [&](int cpu) {
+        return kshark_find_data_collection(context->collections, KsUtils::matchCPUVisible, stream, &cpu, 1);
+    };
+    const auto checkIntervals = [&] {
+        checkNativeCpuIntervals(context, data, stream);
+    };
+    for (int cpu = 0; cpu < cpuCount; ++cpu)
+        require(findCpu(cpu) && findCpu(cpu)->size > 0, "the fixture must preindex every recorded CPU");
+    checkIntervals();
+    window.showTraceDetailsTab(view);
+    window.revealTraceRow(lastVisible);
+    QApplication::processEvents();
+    const auto *histogram = window.graphPtr()->glPtr()->model()->histo();
+    const auto range = std::make_pair(histogram->min, histogram->max);
+    QElapsedTimer timer;
+    QVector<double> hideTimes, clearTimes, taskTimes, taskClearTimes;
+    for (int trial = 0; trial < 5; ++trial) {
+        timer.start();
+        data->applyNegCPUFilter(stream, {cpuToHide});
+        QApplication::processEvents();
+        hideTimes.push_back(timer.nsecsElapsed() / 1.e6);
+        require(proxy->rowCount() == data->size() - hiddenRows && view->selectedRow() == lastVisible &&
+                    proxy->mapToSource(proxy->index(proxy->rowCount() - 1, 0)).row() == lastVisible,
+                "native CPU filter lost rows or replaced the selected event");
+        require(!findCpu(cpuToHide) || findCpu(cpuToHide)->size == 0,
+                "hidden CPU retained a nonempty visible index");
+        timer.restart();
+        data->clearAllFilters();
+        QApplication::processEvents();
+        clearTimes.push_back(timer.nsecsElapsed() / 1.e6);
+        require(proxy->rowCount() == data->size() && findCpu(cpuToHide) && findCpu(cpuToHide)->size > 0 &&
+                    std::make_pair(histogram->min, histogram->max) == range,
+                "clearing the native CPU filter did not restore the rows and index");
+        timer.restart();
+        data->applyNegTaskFilter(stream, {taskToHide});
+        QApplication::processEvents();
+        taskTimes.push_back(timer.nsecsElapsed() / 1.e6);
+        require(proxy->rowCount() == data->size() - taskRows && std::make_pair(histogram->min, histogram->max) == range,
+                "filtering a task across CPUs changed the timeline range or event count");
+        timer.restart();
+        data->clearAllFilters();
+        QApplication::processEvents();
+        taskClearTimes.push_back(timer.nsecsElapsed() / 1.e6);
+        require(proxy->rowCount() == data->size() && view->selectedRow() == lastVisible,
+                "clearing the native task filter did not restore the rows and reading selection");
+    }
+    data->applyNegCPUFilter(stream, {cpuToHide});
+    checkIntervals();
+    data->applyNegTaskFilter(stream, {taskToHide});
+    checkIntervals();
+    data->clearAllFilters();
+    checkIntervals();
+    const auto median = [](QVector<double> &values) {
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    qInfo("PASS dense native CPU filters: %zd rows on %d CPUs; hide CPU/clear %.1f/%.1f ms, "
+          "hide task/clear %.1f/%.1f ms (p50)", data->size(), cpuCount,
+          median(hideTimes), median(clearTimes), median(taskTimes), median(taskClearTimes));
+}
+
+void verifyDenseLocalEventFilters(KsMainWindow &window)
+{
+    const auto *data = window.traceDataStore();
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+    auto *cpu = view->findChild<QComboBox *>(QStringLiteral("trace-events-cpu"));
+    auto *type = view->findChild<QComboBox *>(QStringLiteral("trace-events-type"));
+    require(proxy && cpu && type && data->size() >= 1000000 && proxy->rowCount() == data->size(),
+            "dense local filters need a million initially visible rows and both dropdowns");
+    const int cpuIndex = cpu->findData(1);
+    const int typeIndex = type->findText(QStringLiteral("sched/sched_switch"));
+    require(cpuIndex > 0 && typeIndex > 0, "fixture must have CPU 1 and sched_switch events");
+    int switchId = -1;
+    for (ssize_t row = 0; row < data->size() && switchId < 0; ++row) {
+        const auto *entry = data->rows()[row];
+        auto representative = *entry;
+        representative.visible |= KS_PLUGIN_UNTOUCHED_MASK;
+        char *name = kshark_get_event_name(&representative);
+        if (name && QString::fromUtf8(name) == QStringLiteral("sched/sched_switch"))
+            switchId = entry->event_id;
+        free(name);
+    }
+    require(switchId >= 0, "fixture has no sched_switch ID");
+
+    struct Visible {
+        int count = 0;
+        int first = -1;
+        int last = -1;
+        void add(int row)
+        {
+            if (!count++)
+                first = row;
+            last = row;
+        }
+    } allRows, cpuRows, typeRows, bothRows;
+    for (int row = 0; row < data->size(); ++row) {
+        const auto *entry = data->rows()[row];
+        allRows.add(row);
+        if (entry->cpu == 1)
+            cpuRows.add(row);
+        if (entry->event_id == switchId) {
+            typeRows.add(row);
+            if (entry->cpu == 1)
+                bothRows.add(row);
+        }
+    }
+    require(bothRows.count > 100000 && cpuRows.count < allRows.count && typeRows.count < allRows.count,
+            "dense local filters need a meaningful intersection and rows hidden by either choice");
+    window.showTraceDetailsTab(view);
+    window.revealTraceRow(bothRows.last);
+    QApplication::processEvents();
+    const auto *histogram = window.graphPtr()->glPtr()->model()->histo();
+    auto *markers = window.traceMarkers();
+    const auto range = std::make_pair(histogram->min, histogram->max);
+    const auto markerRows = std::make_pair(markers->markerAPos(), markers->markerBPos());
+    QElapsedTimer timer;
+    const auto measure = [&](QComboBox *combo, int index, const Visible &expected, QVector<double> &times) {
+        timer.start();
+        combo->setCurrentIndex(index);
+        QApplication::processEvents();
+        times.push_back(timer.nsecsElapsed() / 1.e6);
+        require(proxy->rowCount() == expected.count && table->verticalHeader()->count() == expected.count &&
+                proxy->mapToSource(proxy->index(0, 0)).row() == expected.first &&
+                proxy->mapToSource(proxy->index(expected.count - 1, 0)).row() == expected.last &&
+                view->selectedRow() == bothRows.last,
+                "dense dropdown filter changed event geometry, original rows or selection");
+        require(std::make_pair(histogram->min, histogram->max) == range &&
+                std::make_pair(markers->markerAPos(), markers->markerBPos()) == markerRows,
+                "dense dropdown filter moved the timeline or A/B");
+    };
+    QVector<double> cpuOn, cpuOff, typeOn, typeOff, bothOn, bothOff;
+    for (int trial = 0; trial < 7; ++trial) {
+        measure(cpu, cpuIndex, cpuRows, cpuOn);
+        measure(type, typeIndex, bothRows, bothOn);
+        measure(cpu, 0, typeRows, bothOff);
+        measure(type, 0, allRows, typeOff);
+        measure(type, typeIndex, typeRows, typeOn);
+        measure(type, 0, allRows, typeOff);
+        measure(cpu, cpuIndex, cpuRows, cpuOn);
+        measure(cpu, 0, allRows, cpuOff);
+    }
+    const auto median = [](QVector<double> &values) {
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    qInfo("PASS dense local Events filters: %zd rows; CPU apply/clear %.1f/%.1f ms, "
+          "type apply/clear %.1f/%.1f ms, add type to CPU/remove CPU %.1f/%.1f ms (p50)",
+          data->size(), median(cpuOn), median(cpuOff), median(typeOn), median(typeOff),
+          median(bothOn), median(bothOff));
+
+    table->clearSelection();
+    int originalTop = data->size() / 2;
+    while (data->rows()[originalTop]->cpu == 1)
+        ++originalTop;
+    int nextVisible = originalTop + 1;
+    while (data->rows()[nextVisible]->cpu != 1)
+        ++nextVisible;
+    view->setTopRow(originalTop);
+    QApplication::processEvents();
+    require(table->rowAt(0) == originalTop && view->selectedRow() < 0,
+            "failed to set the reference scroll position without selecting an event");
+    cpu->setCurrentIndex(cpuIndex);
+    QApplication::processEvents();
+    require(proxy->mapToSource(proxy->index(table->rowAt(0), 0)).row() == nextVisible && view->selectedRow() < 0,
+            "filtering jumped away from the reading position or selected a different event");
+    cpu->setCurrentIndex(0);
+    QApplication::processEvents();
+    if (table->rowAt(0) != nextVisible)
+        qWarning("Cleared Events filter: top row %d, expected %d; scrollbar %d", table->rowAt(0), nextVisible,
+                 table->verticalScrollBar()->value());
+    require(table->rowAt(0) == nextVisible && view->selectedRow() < 0,
+            "clearing a filter lost the reading position without selection");
 }
 
 void verifyEventCpuFilter(KsMainWindow &window, const QString &file)
@@ -4241,6 +4782,14 @@ void verifyEventTypeFilter(KsMainWindow &window, const QString &file)
     require(view->selectedRow() == selected && !preview->isVisible(), "clearing the type did not restore the precise selection");
     clickComboItem(types, types->findData(otherEntry));
     checkRows(otherEntry, -1);
+    clickComboItem(cpu, cpu->findData(1));
+    require(proxy->rowCount() == 0 && view->eventTable()->verticalHeader()->count() == 0 &&
+            proxy->headerData(eventCol, Qt::Horizontal).toString() == QStringLiteral("Event") &&
+            !proxy->mapFromSource(source->index(selected, 0)).isValid() && preview->isVisible(),
+            "empty intersection lost the column headers or did not preview the selected event");
+    clickComboItem(cpu, 0);
+    require(view->selectedRow() == selected && !preview->isVisible(),
+            "clearing the empty intersection did not restore the selected event");
 
     auto *show = view->findChild<QPushButton *>(QStringLiteral("trace-filtered-event-reveal"));
     auto *search = bar->findChild<QLineEdit *>();
@@ -4370,11 +4919,11 @@ void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool ch
 
 void verifyDetailsSizing(KsMainWindow &window)
 {
-    auto *splitter = qobject_cast<QSplitter *>(window.centralWidget());
     auto *details = window.findChild<QWidget *>(QStringLiteral("trace-details"));
     auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
     auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
     auto *traceGraph = window.graphPtr();
+    auto *splitter = qobject_cast<QSplitter *>(traceGraph->parentWidget());
     auto *ruler = traceGraph->findChild<QWidget *>(QStringLiteral("trace-time-ruler"));
     require(splitter && details && toggle && tabs && ruler && ruler->isVisible(), "missing timeline or details controls");
     QApplication::processEvents();
@@ -5353,6 +5902,174 @@ void verifyDisplayPreferences(KsMainWindow &window, const QString &mode)
 #endif
 }
 
+void verifyTraceLoading(KsMainWindow &window, const QString &file)
+{
+    const auto *data = window.traceDataStore();
+    const auto expectedRows = data->size();
+    QTemporaryDir files;
+    require(expectedRows > 1 && files.isValid(), "trace loading needs a valid trace and a temporary directory");
+    const auto extra = files.filePath(QStringLiteral("append copy.dat"));
+    const auto sessionFile = files.filePath(QStringLiteral("session.json"));
+    require(QFile::copy(file, extra), "could not prepare append trace");
+    int started = 0, finished = 0;
+    QObject watcher;
+    QObject::connect(&window, &KsMainWindow::traceRowsLoading, &watcher, [&] { ++started; });
+    QObject::connect(&window, &KsMainWindow::traceRowsLoaded, &watcher, [&] { ++finished; });
+    QElapsedTimer timer;
+    QVector<qint64> opens, restores;
+    for (int trial = 0; trial < 5; ++trial) {
+        timer.start();
+        window.loadDataFile(file);
+        opens.append(timer.nsecsElapsed());
+        require(data->size() == expectedRows, "reopening changed the number of rows");
+    }
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    const auto *marked = data->rows()[0];
+    timer.start();
+    window.appendDataFile(extra);
+    const auto appendMs = timer.nsecsElapsed() / 1.e6;
+    require(data->size() == expectedRows * 2 && data->rows()[window.traceMarkers()->markerAPos()] == marked,
+            "appending lost rows or the original A marker");
+
+    kshark_context *context = nullptr;
+    require(kshark_instance(&context) && context->n_streams == 2, "appending did not keep two streams");
+    KsSession session;
+    session.saveDataStreams(context);
+    session.saveGraphs(context, *window.graphPtr());
+    session.saveDualMarker(window.traceMarkers());
+    session.exportToFile(sessionFile);
+    const auto markerPos = window.traceMarkers()->markerAPos();
+    for (int trial = 0; trial < 5; ++trial) {
+        timer.start();
+        window.loadSession(sessionFile);
+        restores.append(timer.nsecsElapsed());
+        require(data->size() == expectedRows * 2 && window.traceMarkers()->markerAPos() == markerPos,
+                "restoring lost streams or the saved marker");
+    }
+    require(started == 11 && finished == started, "loading didn't send one start and completion per operation");
+    std::sort(opens.begin(), opens.end());
+    std::sort(restores.begin(), restores.end());
+    qInfo("PASS trace loading: %zd rows; open p50 %.1f ms, append %.1f ms, restore p50 %.1f ms",
+          expectedRows, opens[2] / 1.e6, appendMs, restores[2] / 1.e6);
+
+    const auto invalid = files.filePath(QStringLiteral("invalid.dat"));
+    QFile invalidFile(invalid);
+    require(invalidFile.open(QIODevice::WriteOnly) && invalidFile.write("not a recording\n") > 0,
+            "could not prepare invalid trace");
+    invalidFile.close();
+    const auto *preserved = data->rows()[markerPos];
+    bool showedError = false;
+    QTimer dismiss;
+    QObject::connect(&dismiss, &QTimer::timeout, &watcher, [&] {
+        for (auto *error : window.findChildren<QErrorMessage *>())
+            if (error->isVisible()) {
+                showedError = true;
+                error->reject();
+            }
+    });
+    dismiss.start(5);
+    window.appendDataFile(invalid);
+    dismiss.stop();
+    require(showedError && started == 12 && finished == started && context->n_streams == 2 &&
+                data->size() == expectedRows * 2 && data->rows()[window.traceMarkers()->markerAPos()] == preserved,
+            "failed append did not preserve the data, original selection or loading lifecycle");
+}
+
+void verifySlowTraceLoading(KsMainWindow &window, const QString &file)
+{
+    const auto *data = window.traceDataStore();
+    const auto expectedRows = data->size();
+    require(expectedRows >= 1000000, "slow loading needs a large trace");
+    int ticks = 0;
+    bool sawProgress = false;
+    bool preventedClose = false;
+    QTimer heartbeat;
+    QObject::connect(&heartbeat, &QTimer::timeout, &window, [&] {
+        ++ticks;
+        auto *progress = window.findChild<QDialog *>(QStringLiteral("trace-loading-progress"));
+        if (progress && progress->isVisible() && !sawProgress) {
+            sawProgress = true;
+            preventedClose = !window.close() && window.isVisible();
+        }
+    });
+    QElapsedTimer time;
+    time.start();
+    heartbeat.start(5);
+    window.loadDataFile(file);
+    heartbeat.stop();
+    require(ticks > 1 && (!sawProgress || preventedClose) && window.isVisible() &&
+                !window.findChild<QDialog *>(QStringLiteral("trace-loading-progress")) && data->size() == expectedRows,
+            "the GUI stopped processing timers, allowed closing while reading, or left transient loading state behind");
+    qInfo("PASS slow loading: %zd rows in %lld ms; %d GUI ticks, progress %s", expectedRows,
+          static_cast<long long>(time.elapsed()), ticks, sawProgress ? "shown" : "not needed");
+}
+
+void verifyRecentTraces(const QString &mode, const QString &trace)
+{
+    KsMainWindow window;
+    window.show();
+    QApplication::processEvents();
+    auto *start = window.findChild<QWidget *>(QStringLiteral("trace-start-page"));
+    auto *open = window.findChild<QPushButton *>(QStringLiteral("trace-start-open"));
+    auto *list = window.findChild<QListWidget *>(QStringLiteral("trace-start-recent"));
+    auto *menu = window.findChild<QMenu *>(QStringLiteral("trace-open-recent"));
+    auto *details = window.findChild<QWidget *>(QStringLiteral("trace-details"));
+    require(start && start->isVisible() && open && open->isVisible() && list && menu && details && !details->isVisible(),
+            "empty window does not show the trace start page instead of the workspace");
+    const auto original = QFileInfo(trace).absoluteFilePath();
+    const auto copy = QDir(QString::fromLocal8Bit(qgetenv("KS_USER_CACHE_DIR"))).filePath(QFileInfo(original).fileName());
+    const auto paths = [&] {
+        QStringList result;
+        for (int row = 0; row < list->count(); ++row)
+            result.append(list->item(row)->toolTip());
+        return result;
+    };
+    if (mode == QStringLiteral("write")) {
+        require(paths().isEmpty(), "new user sees existing history");
+        require(QFile::copy(original, copy), "cannot create second trace with identical basename");
+        int loads = 0;
+        QObject::connect(&window, &KsMainWindow::traceRowsLoading, &window, [&] {
+            if (++loads == 1)
+                window.loadDataFile(copy);
+        });
+        window.loadDataFile(original);
+        require(loads == 1 && !start->isVisible() && details->isVisible() && paths() == QStringList{original},
+                "loading the first trace did not replace the start page or allowed a nested load");
+        window.loadDataFile(copy);
+        require(paths() == QStringList{copy, original} && list->item(0)->text() != list->item(1)->text(),
+                "recent traces should be newest-first and disambiguate matching basenames");
+        window.loadDataFile(QFileInfo(original).absolutePath() + "/./" + QFileInfo(original).fileName());
+        require(paths() == QStringList{original, copy}, "opening a known trace duplicated it instead of moving it to the top");
+    } else if (mode == QStringLiteral("read-clear")) {
+        require(paths() == QStringList{original, copy}, "recent paths did not survive restart");
+        list->setCurrentRow(0);
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(list, &enter);
+        require(!start->isVisible() && details->isVisible() && window.windowTitle().contains(original),
+                "Return did not open the selected trace from the start page");
+        require(QFile::remove(copy), "failed to prepare a missing recent trace");
+        menu->actions().at(1)->trigger();
+        QApplication::processEvents();
+        require(paths() == QStringList{original} && window.windowTitle().contains(original) && details->isVisible() &&
+                window.statusBar()->currentMessage().contains(copy),
+                "opening a missing recent path must keep the workspace intact and remove the stale entry");
+        const auto withoutSuffix = QDir(QString::fromLocal8Bit(qgetenv("KS_USER_CACHE_DIR")))
+                                       .filePath(QStringLiteral("trace recording without suffix"));
+        require(QFile::copy(original, withoutSuffix), "failed to prepare a trace without a filename suffix");
+        window.loadDataFile(withoutSuffix);
+        require(paths() == QStringList{withoutSuffix, original} && window.windowTitle().contains(withoutSuffix),
+                "a trace recognized by its file signature did not load without a .dat suffix");
+        menu->actions().last()->trigger();
+        QApplication::processEvents();
+        require(paths().isEmpty() && !menu->actions().first()->isEnabled() && QFileInfo::exists(original),
+                "clearing recent traces did not preserve the recording and clear both lists");
+    } else {
+        require(mode == QStringLiteral("empty") && paths().isEmpty() && !menu->actions().first()->isEnabled(),
+                "cleared history reappeared after restart");
+    }
+    window.close();
+}
+
 int main(int argc, char **argv)
 {
     require(argc == 4, "usage: calltree-smoke PLUGIN TRACE.dat SCHED-ONLY.dat|--event-table-keys|--inspect-event|--inspect-wait|--inspect-tree|--find-calls|--compact-toolbar|--dense-search|--dense-tree|--task-picker|--large-catalog|--task-first-switch=PID|--task-revisit[=PID]|--task-revisit-baseline=PID|--task-revisit-oversized=PID|--time-ruler|--cursor-time|--zoom-precision|--clone-label|--cramped-labels|--tied-calls|--dense-calls|--dense-waits|--deep-paint|--pointer-hover|--all-levels=N|--stack-reading|--direct-calls|--late-task|--latest-args|--details-sizing|--function-details=recorded|missing|preset|scheduling|no-scheduling|--reschedule-markers=recorded|unmarked|grouped|--wait-pixel|--wait-details=recorded|missing");
@@ -5360,10 +6077,16 @@ int main(int argc, char **argv)
     require(settings.isValid(), "failed to create temporary settings directory");
     const auto optionArg = QByteArray(argv[3]);
     const auto displayChild = optionArg.startsWith("--display-preferences=");
+    const auto recentChild = optionArg.startsWith("--recent-traces=");
     const auto settingsPath = displayChild ? qgetenv("FG_TEST_DISPLAY_ROOT") : settings.path().toLocal8Bit();
     require(!settingsPath.isEmpty(), "display preference subprocess needs an isolated settings directory");
     qputenv("XDG_CACHE_HOME", settings.path().toLocal8Bit());
     qputenv("XDG_CONFIG_HOME", settingsPath);
+    if (recentChild) {
+        const auto recentDir = qgetenv("FG_TEST_RECENT_ROOT");
+        require(!recentDir.isEmpty(), "recent traces subprocess needs an isolated cache directory");
+        qputenv("KS_USER_CACHE_DIR", recentDir);
+    }
     const bool testPreset = QByteArray(argv[3]) == "--function-details=preset";
     if (testPreset) {
         const auto configPath = settings.filePath(QStringLiteral("metadata-config"));
@@ -5403,6 +6126,25 @@ done
         qunsetenv("FUNCGRAPH_KERNELSHARK_NO_PRESET");
     }
     SmokeApplication app(argc, argv);
+    if (recentChild) {
+        verifyRecentTraces(QString::fromLocal8Bit(optionArg.mid(sizeof("--recent-traces=") - 1)),
+                           QString::fromLocal8Bit(argv[2]));
+        return 0;
+    }
+    if (optionArg == "--recent-traces") {
+        for (const auto *mode : {"write", "read-clear", "empty"}) {
+            QProcess child;
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert(QStringLiteral("FG_TEST_RECENT_ROOT"), settings.path());
+            child.setProcessEnvironment(env);
+            child.setProcessChannelMode(QProcess::ForwardedChannels);
+            child.start(app.applicationFilePath(), {QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]),
+                QStringLiteral("--recent-traces=") + QString::fromLatin1(mode)});
+            require(child.waitForStarted(5000) && child.waitForFinished(15000) &&
+                    child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, "recent trace subprocess failed");
+        }
+        return 0;
+    }
 #if defined(KS_HAS_TASK_TRACK_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
     if (optionArg == "--display-preferences") {
         for (const auto *mode : {"write", "read-reset", "defaults"}) {
@@ -5427,6 +6169,16 @@ done
     window.show();
     QTimer::singleShot(0, &window, [&] {
         window.loadDataFile(QString::fromLocal8Bit(argv[2]));
+        if (optionArg == "--trace-loading") {
+            verifyTraceLoading(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+        if (optionArg == "--slow-trace-loading") {
+            verifySlowTraceLoading(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
 #ifdef KS_HAS_TIMELINE_KEYS
         if (QByteArray(argv[3]) == "--event-table-keys") {
             verifyEventTableNavigation(window);
@@ -5493,6 +6245,13 @@ done
             window.close();
             return;
         }
+#ifdef KS_HAS_CPU_TRACK_COLLAPSE
+        if (option == QStringLiteral("--cpu-track-collapse")) {
+            verifyCpuTrackCollapse(window);
+            window.close();
+            return;
+        }
+#endif
         if (option == QStringLiteral("--deep-paint")) {
             verifyDeepPaint(window);
             window.close();
@@ -5548,6 +6307,11 @@ done
         }
         if (option == QStringLiteral("--event-column-resize")) {
             verifyEventColumnResize(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--event-column-fit")) {
+            verifyEventColumnFit(window);
             window.close();
             return;
         }
@@ -5627,6 +6391,21 @@ done
             window.close();
             return;
         }
+        if (option == QStringLiteral("--native-filter-visibility")) {
+            verifyNativeFilterVisibility(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--dense-local-event-filters")) {
+            verifyDenseLocalEventFilters(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--dense-native-cpu-filters")) {
+            verifyDenseNativeCpuFilters(window);
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--event-cpu-filter")) {
             verifyEventCpuFilter(window, QString::fromLocal8Bit(argv[2]));
             window.close();
@@ -5691,7 +6470,7 @@ done
         auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
         auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
         auto *details = window.findChild<QWidget *>(QStringLiteral("trace-details"));
-        auto *splitter = qobject_cast<QSplitter *>(window.centralWidget());
+        auto *splitter = qobject_cast<QSplitter *>(window.graphPtr()->parentWidget());
         require(tabs && toggle && details && splitter && splitter->count() == 2 && splitter->widget(1) == details &&
                 tabs->count() == 3 && tabs->tabText(0) == QStringLiteral("Events") &&
                 tabs->tabText(1) == QStringLiteral("Call Tree") && tabs->currentIndex() == 0 && window.viewPtr()->isVisible(),

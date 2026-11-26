@@ -1,0 +1,313 @@
+diff --git a/src/libkshark.c b/src/libkshark.c
+index 28fec77ad0a7..b1874a4147c5 100644
+--- a/src/libkshark.c
++++ b/src/libkshark.c
+@@ -1270,9 +1270,22 @@ static uint8_t active_filter_groups(const struct kshark_data_stream *stream)
+ 		 kshark_this_filter_is_set(stream->hide_task_filter)) ? FILTER_TASKS : 0);
+ }
+ 
++static inline void track_cpu_visibility(const struct kshark_cpu_visibility_changes *changes,
++					const struct kshark_entry *entry, uint16_t difference)
++{
++	if (!changes || !(difference & KS_GRAPH_VIEW_FILTER_MASK) ||
++	    entry->stream_id < 0 || entry->stream_id >= changes->count)
++		return;
++
++	const struct kshark_cpu_visibility_flags *stream = &changes->streams[entry->stream_id];
++	if (entry->cpu >= 0 && entry->cpu < stream->count)
++		stream->cpus[entry->cpu] = 1;
++}
++
+ static inline uint16_t apply_filter_groups(uint8_t mask,
+ 					   struct kshark_data_stream *stream,
+-					   uint8_t groups, struct kshark_entry *entry)
++					   uint8_t groups, struct kshark_entry *entry,
++					   const struct kshark_cpu_visibility_changes *changes)
+ {
+ 	const uint16_t previous = entry->visible;
+ 	uint16_t visible = previous;
+@@ -1285,11 +1298,13 @@ static inline uint16_t apply_filter_groups(uint8_t mask,
+ 		visible &= ~(mask & ~KS_GRAPH_VIEW_FILTER_MASK);
+ 
+ 	entry->visible = visible;
++	track_cpu_visibility(changes, entry, previous ^ visible);
+ 	return previous ^ visible;
+ }
+ 
+ static uint16_t filter_all_streams(struct kshark_context *kshark_ctx,
+-				   struct kshark_entry **data, size_t n_entries)
++				   struct kshark_entry **data, size_t n_entries,
++				   const struct kshark_cpu_visibility_changes *changes)
+ {
+ 	uint8_t groups[KS_MAX_STREAM_ID + 1];
+ 	uint16_t changed = 0;
+@@ -1306,7 +1321,7 @@ static uint16_t filter_all_streams(struct kshark_context *kshark_ctx,
+ 		struct kshark_entry *entry = data[row];
+ 		const int sd = entry->stream_id;
+ 		changed |= apply_filter_groups(kshark_ctx->filter_mask,
+-					       kshark_ctx->stream[sd], groups[sd], entry);
++					       kshark_ctx->stream[sd], groups[sd], entry, changes);
+ 	}
+ 
+ 	return changed;
+@@ -1315,10 +1330,11 @@ static uint16_t filter_all_streams(struct kshark_context *kshark_ctx,
+ /** Apply ID filters and return the union of the visibility bits that changed. */
+ uint16_t kshark_filter_entries_changed(struct kshark_context *kshark_ctx,
+ 				       int sd, struct kshark_entry **data,
+-				       size_t n_entries)
++				       size_t n_entries,
++				       const struct kshark_cpu_visibility_changes *changes)
+ {
+ 	if (sd < 0)
+-		return filter_all_streams(kshark_ctx, data, n_entries);
++		return filter_all_streams(kshark_ctx, data, n_entries, changes);
+ 
+ 	struct kshark_data_stream *stream = kshark_get_data_stream(kshark_ctx, sd);
+ 	if (!stream)
+@@ -1339,7 +1355,7 @@ uint16_t kshark_filter_entries_changed(struct kshark_context *kshark_ctx,
+ 	for (size_t row = 0; row < n_entries; ++row) {
+ 		struct kshark_entry *entry = data[row];
+ 		if (entry->stream_id == sd)
+-			changed |= apply_filter_groups(mask, stream, groups, entry);
++			changed |= apply_filter_groups(mask, stream, groups, entry, changes);
+ 	}
+ 	stream->filter_is_applied = groups != 0;
+ 	return changed;
+@@ -1367,7 +1383,7 @@ void kshark_filter_stream_entries(struct kshark_context *kshark_ctx,
+ 				  size_t n_entries)
+ {
+ 	if (sd >= 0)
+-		kshark_filter_entries_changed(kshark_ctx, sd, data, n_entries);
++		kshark_filter_entries_changed(kshark_ctx, sd, data, n_entries, NULL);
+ }
+ 
+ /**
+@@ -1388,7 +1404,7 @@ void kshark_filter_stream_entries(struct kshark_context *kshark_ctx,
+ void kshark_filter_all_entries(struct kshark_context *kshark_ctx,
+ 			       struct kshark_entry **data, size_t n_entries)
+ {
+-	kshark_filter_entries_changed(kshark_ctx, -1, data, n_entries);
++	kshark_filter_entries_changed(kshark_ctx, -1, data, n_entries, NULL);
+ }
+ 
+ /**
+@@ -1404,12 +1420,13 @@ void kshark_clear_all_filters(struct kshark_context *kshark_ctx,
+ 			      struct kshark_entry **data,
+ 			      size_t n_entries)
+ {
+-	kshark_clear_filters_changed(kshark_ctx, data, n_entries);
++	kshark_clear_filters_changed(kshark_ctx, data, n_entries, NULL);
+ }
+ 
+ /** Reset visibility and report which bits changed. Filter ID sets are unchanged. */
+ uint16_t kshark_clear_filters_changed(struct kshark_context *kshark_ctx,
+-				      struct kshark_entry **data, size_t n_entries)
++				      struct kshark_entry **data, size_t n_entries,
++				      const struct kshark_cpu_visibility_changes *changes)
+ {
+ 	struct kshark_data_stream *stream;
+ 	int *stream_ids, i;
+@@ -1419,6 +1436,7 @@ uint16_t kshark_clear_filters_changed(struct kshark_context *kshark_ctx,
+ 		struct kshark_entry *entry = data[row];
+ 		const uint16_t previous = entry->visible;
+ 		set_all_visible(&entry->visible);
++		track_cpu_visibility(changes, entry, previous ^ entry->visible);
+ 		changed |= previous ^ entry->visible;
+ 	}
+ 
+diff --git a/src/libkshark.h b/src/libkshark.h
+index 697eae87dd0d..f65f33408c5b 100644
+--- a/src/libkshark.h
++++ b/src/libkshark.h
+@@ -606,16 +606,28 @@ void kshark_filter_stream_entries(struct kshark_context *kshark_ctx, int sd,
+ void kshark_filter_all_entries(struct kshark_context *kshark_ctx,
+ 			       struct kshark_entry **data, size_t n_entries);
+ 
++struct kshark_cpu_visibility_flags {
++	uint8_t *cpus;
++	int count;
++};
++
++struct kshark_cpu_visibility_changes {
++	const struct kshark_cpu_visibility_flags *streams;
++	int count;
++};
++
+ uint16_t kshark_filter_entries_changed(struct kshark_context *kshark_ctx,
+ 				       int sd, struct kshark_entry **data,
+-				       size_t n_entries);
++				       size_t n_entries,
++				       const struct kshark_cpu_visibility_changes *changes);
+ 
+ void kshark_clear_all_filters(struct kshark_context *kshark_ctx,
+ 			      struct kshark_entry **data,
+ 			      size_t n_entries);
+ 
+ uint16_t kshark_clear_filters_changed(struct kshark_context *kshark_ctx,
+-				      struct kshark_entry **data, size_t n_entries);
++				      struct kshark_entry **data, size_t n_entries,
++				      const struct kshark_cpu_visibility_changes *changes);
+ 
+ void kshark_plugin_actions(struct kshark_data_stream *stream,
+ 			   void *record, struct kshark_entry *entry);
+diff --git a/src/KsUtils.cpp b/src/KsUtils.cpp
+index c51bf285e991..65adc00f2778 100644
+--- a/src/KsUtils.cpp
++++ b/src/KsUtils.cpp
+@@ -837,6 +837,35 @@ void KsDataStore::clear()
+ 	kshark_close_all(kshark_ctx);
+ }
+ 
++namespace {
++class CpuVisibilityChanges
++{
++public:
++	explicit CpuVisibilityChanges(kshark_context *context)
++	: _streams(context->stream_info.max_stream_id + 1)
++	{
++		const auto streamIds = KsUtils::getStreamIdList(context);
++		int totalCpus = 0;
++		for (const int sd: streamIds)
++			totalCpus += context->stream[sd]->n_cpus;
++		_flags.resize(totalCpus);
++		int offset = 0;
++		for (const int sd: streamIds) {
++			const int cpuCount = context->stream[sd]->n_cpus;
++			if (cpuCount > 0)
++				_streams[sd] = {_flags.data() + offset, cpuCount};
++			offset += cpuCount;
++		}
++	}
++
++	kshark_cpu_visibility_changes view() const { return {_streams.constData(), _streams.size()}; }
++
++private:
++	QVector<kshark_cpu_visibility_flags> _streams;
++	QVector<uint8_t> _flags;
++};
++}
++
+ /** Update the visibility of the entries (filter). */
+ void KsDataStore::update()
+ {
+@@ -845,20 +874,25 @@ void KsDataStore::update()
+ 	if (!kshark_instance(&kshark_ctx))
+ 		return;
+ 
+-	_refreshVisibility(kshark_filter_entries_changed(kshark_ctx, -1, _rows, _dataSize));
++	const CpuVisibilityChanges affected(kshark_ctx);
++	const auto cpus = affected.view();
++	_refreshVisibility(kshark_filter_entries_changed(kshark_ctx, -1, _rows, _dataSize, &cpus), cpus);
+ }
+ 
+-void KsDataStore::_refreshVisibility(uint16_t changed)
++void KsDataStore::_refreshVisibility(uint16_t changed, const kshark_cpu_visibility_changes &cpus)
+ {
+-	if (changed & KS_GRAPH_VIEW_FILTER_MASK) {
+-		unregisterCPUCollections();
+-		registerCPUCollections();
+-	}
++	if (changed & KS_GRAPH_VIEW_FILTER_MASK)
++		_registerCPUCollections(&cpus);
+ 	emit updateWidgets(this, UpdateKind::Visibility);
+ }
+ 
+ /** Register a collection of visible entries for each CPU. */
+ void KsDataStore::registerCPUCollections()
++{
++	_registerCPUCollections(nullptr);
++}
++
++void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *changes)
+ {
+ 	kshark_context *kshark_ctx(nullptr);
+ 
+@@ -866,21 +900,36 @@ void KsDataStore::registerCPUCollections()
+ 		return;
+ 
+ 	const auto streamIds = KsUtils::getStreamIdList(kshark_ctx);
++	const auto requiresIndex = [changes](int sd, int cpu) {
++		return !changes || (cpu < changes->streams[sd].count && changes->streams[sd].cpus[cpu]);
++	};
++	int targetCount = 0;
+ 	int totalCpus = 0;
+-	for (const int sd: streamIds)
+-		totalCpus += kshark_ctx->stream[sd]->n_cpus;
++	for (const int sd: streamIds) {
++		const int cpuCount = kshark_ctx->stream[sd]->n_cpus;
++		totalCpus += cpuCount;
++		if (changes)
++			for (int cpu = 0; cpu < cpuCount; ++cpu)
++				targetCount += requiresIndex(sd, cpu);
++	}
++	if (!changes)
++		targetCount = totalCpus;
++	if (!targetCount)
++		return;
+ 
+ 	QVector<QVector<QVector<size_t>>> indexes;
+-	if (totalCpus >= 4) {
++	if (targetCount >= 4) {
+ 		indexes.resize(kshark_ctx->stream_info.max_stream_id + 1);
+ 		for (const int sd: streamIds)
+ 			indexes[sd].resize(kshark_ctx->stream[sd]->n_cpus);
+ 
+ 		auto *const streams = indexes.data();
++		const bool allCpus = targetCount == totalCpus;
+ 		for (ssize_t row = 0; row < _dataSize; ++row) {
+ 			const auto *entry = _rows[row];
+ 			const int sd = entry->stream_id, cpu = entry->cpu;
+-			if (sd >= 0 && sd < indexes.size() && cpu >= 0 && cpu < streams[sd].size())
++			if (sd >= 0 && sd < indexes.size() && cpu >= 0 && cpu < streams[sd].size() &&
++			    (allCpus || requiresIndex(sd, cpu)))
+ 				streams[sd][cpu].push_back(row);
+ 		}
+ 	}
+@@ -888,6 +937,11 @@ void KsDataStore::registerCPUCollections()
+ 	for (const int sd: streamIds) {
+ 		const int nCPUs = kshark_ctx->stream[sd]->n_cpus;
+ 		for (int cpu = 0; cpu < nCPUs; ++cpu) {
++			if (!requiresIndex(sd, cpu))
++				continue;
++			if (changes)
++				kshark_unregister_data_collection(&kshark_ctx->collections,
++								KsUtils::matchCPUVisible, sd, &cpu, 1);
+ 			if (indexes.isEmpty()) {
+ 				kshark_register_data_collection(kshark_ctx, _rows, _dataSize,
+ 								KsUtils::matchCPUVisible, sd, &cpu, 1, 0);
+@@ -972,7 +1026,9 @@ void KsDataStore::_applyIdFilter(int filterId, QVector<int> vec, int sd)
+ 		return;
+ 	}
+ 
+-	_refreshVisibility(kshark_filter_entries_changed(kshark_ctx, sd, _rows, _dataSize));
++	const CpuVisibilityChanges affected(kshark_ctx);
++	const auto cpus = affected.view();
++	_refreshVisibility(kshark_filter_entries_changed(kshark_ctx, sd, _rows, _dataSize, &cpus), cpus);
+ }
+ 
+ /** Apply Show Task filter. */
+@@ -1037,7 +1093,9 @@ void KsDataStore::clearAllFilters()
+ 
+ 	free(streamIds);
+ 
+-	_refreshVisibility(kshark_clear_filters_changed(kshark_ctx, _rows, _dataSize));
++	const CpuVisibilityChanges affected(kshark_ctx);
++	const auto cpus = affected.view();
++	_refreshVisibility(kshark_clear_filters_changed(kshark_ctx, _rows, _dataSize, &cpus), cpus);
+ }
+ 
+ /**
+diff --git a/src/KsUtils.hpp b/src/KsUtils.hpp
+index ffc2094b8fa8..ece89325728b 100644
+--- a/src/KsUtils.hpp
++++ b/src/KsUtils.hpp
+@@ -278,7 +278,8 @@ private:
+ 	void _freeData();
+ 
+ 	void _applyIdFilter(int filterId, QVector<int> vec, int sd);
+-	void _refreshVisibility(uint16_t changed);
++	void _refreshVisibility(uint16_t changed, const kshark_cpu_visibility_changes &cpus);
++	void _registerCPUCollections(const kshark_cpu_visibility_changes *changes);
+ 
+ 	void _addPluginsToStream(kshark_context *kshark_ctx, int sd,
+ 				 QVector<kshark_dpi *> plugins);

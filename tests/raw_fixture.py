@@ -13,7 +13,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
               entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
-              nested_tied_child=False, stack_frames=0):
+              nested_tied_child=False, stack_frames=0, dense_wait_cpus=2):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -96,11 +96,12 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     if instance:
         name = instance.encode() + b'\0'
         buffer_option = packed('HI', 3, len(name) + 8) + packed('Q', 0) + name
-    second_cpu = repeated_child or dense_wait_pages
+    cpu_count = dense_wait_cpus if dense_wait_pages else 2 if repeated_child else 1
+    assert 2 <= dense_wait_cpus <= 128 and (dense_wait_pages or dense_wait_cpus == 2)
     metadata = (b'\x17\x08Dtracing6\0' + bytes([int(endian == '>'), width]) + packed('I', 4096) +
                 b'header_page\0' + sized(header) + b'header_event\0' + sized(b'') +
                 packed('I', 2) + sized(entry) + sized(exiting) + systems +
-                sized(kallsyms, 'I') + sized(b'', 'I') + sized(b'42 worker\n') + packed('I', 2 if second_cpu else 1) +
+                sized(kallsyms, 'I') + sized(b'', 'I') + sized(b'42 worker\n') + packed('I', cpu_count) +
                 b'options\0\0\0' + packed('HI', 4, len(clock_text)) + clock_text + uname_option + buffer_option + packed('H', 0) +
                 b'flyrecord\0')
     base = 1000000000
@@ -303,7 +304,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
 
         def wait_pages(cpu):
             events = []
-            for slot in range(cpu, 40, 2):
+            for slot in range(cpu % 2, 40, 2):
                 start = slot * 32
                 events.append((start, switching_data(42, 43, 2)))
                 if slot % 4 < 2:
@@ -313,16 +314,17 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                 events.append((end, switching_data(43, 42, 0)))
             payload = make_page(events).ljust(4096, b'\0')[8:]
             assert len(payload) == 4088
-            return b''.join(packed('Q', base + index * 40 * 32) + payload for index in range(dense_wait_pages))
+            return b''.join(packed('Q', base + index * 40 * 32 + cpu // 2) + payload for index in range(dense_wait_pages))
 
         page = wait_pages(0)
-    offset = (len(metadata) + (32 if second_cpu else 16) + 8 + len(clock_text) + 4095) // 4096 * 4096
+    offset = (len(metadata) + 16 * cpu_count + 8 + len(clock_text) + 4095) // 4096 * 4096
     metadata += packed('QQ', 0 if empty_top else offset, 0 if empty_top else (len(page) + 4095) // 4096 * 4096)
     if repeated_child:
         assert not instance and not empty_top and not warmup_pages
         metadata += packed('QQ', offset + 4096, 4096)
     elif dense_wait_pages:
-        metadata += packed('QQ', offset + len(page), len(page))
+        for cpu in range(1, cpu_count):
+            metadata += packed('QQ', offset + cpu * len(page), len(page))
     metadata += sized(clock_text)
     result = metadata.ljust(offset, b'\0') + (b'' if empty_top else page.ljust(4096, b'\0'))
     if repeated_child:
@@ -335,7 +337,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         second_cpu.append((98000, exit_data(0x1100, 1, 90000, 98000, 0)))
         result += make_page(second_cpu).ljust(4096, b'\0')
     elif dense_wait_pages:
-        result += wait_pages(1)
+        result = b''.join([result] + [wait_pages(cpu) for cpu in range(1, cpu_count)])
     if instance:
         suboffset = len(result)
         marker = metadata.index(buffer_option) + 6

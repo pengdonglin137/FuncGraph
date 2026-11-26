@@ -1,0 +1,364 @@
+diff --git a/src/libkshark.c b/src/libkshark.c
+index 44e553fed154..28fec77ad0a7 100644
+--- a/src/libkshark.c
++++ b/src/libkshark.c
+@@ -1254,60 +1254,95 @@ static void set_all_visible(uint16_t *v) {
+ 	*v |= 0xFF & ~KS_PLUGIN_UNTOUCHED_MASK;
+ }
+ 
+-static void filter_entries(struct kshark_context *kshark_ctx, int sd,
+-			   struct kshark_entry **data, size_t n_entries)
++enum filter_groups {
++	FILTER_EVENTS = 1 << 0,
++	FILTER_CPUS = 1 << 1,
++	FILTER_TASKS = 1 << 2,
++};
++
++static uint8_t active_filter_groups(const struct kshark_data_stream *stream)
+ {
+-	struct kshark_data_stream *stream = NULL;
+-	size_t i;
++	return ((kshark_this_filter_is_set(stream->show_event_filter) ||
++		 kshark_this_filter_is_set(stream->hide_event_filter)) ? FILTER_EVENTS : 0) |
++	       ((kshark_this_filter_is_set(stream->show_cpu_filter) ||
++		 kshark_this_filter_is_set(stream->hide_cpu_filter)) ? FILTER_CPUS : 0) |
++	       ((kshark_this_filter_is_set(stream->show_task_filter) ||
++		 kshark_this_filter_is_set(stream->hide_task_filter)) ? FILTER_TASKS : 0);
++}
+ 
+-	/* Sanity checks before starting. */
+-	if (sd >= 0) {
+-		/* We will filter particular Data stream. */
+-		stream = kshark_get_data_stream(kshark_ctx, sd);
+-		if (!stream)
+-			return;
++static inline uint16_t apply_filter_groups(uint8_t mask,
++					   struct kshark_data_stream *stream,
++					   uint8_t groups, struct kshark_entry *entry)
++{
++	const uint16_t previous = entry->visible;
++	uint16_t visible = previous;
++	set_all_visible(&visible);
+ 
+-		if (kshark_is_tep(stream) &&
+-		    kshark_tep_filter_is_set(stream)) {
+-			/* The advanced filter is set. */
+-			fprintf(stderr,
+-				"Failed to filter (sd = %i)!\n", sd);
+-			fprintf(stderr,
+-				"Reset the Advanced filter or reload the data.\n");
++	if (((groups & FILTER_CPUS) && !kshark_show_cpu(stream, entry->cpu)) ||
++	    ((groups & FILTER_TASKS) && !kshark_show_task(stream, entry->pid)))
++		visible &= ~mask;
++	else if ((groups & FILTER_EVENTS) && !kshark_show_event(stream, entry->event_id))
++		visible &= ~(mask & ~KS_GRAPH_VIEW_FILTER_MASK);
+ 
+-			return;
+-		}
++	entry->visible = visible;
++	return previous ^ visible;
++}
+ 
+-		if (!kshark_filter_is_set(kshark_ctx, sd) &&
+-		    !stream->filter_is_applied) {
+-			/* Nothing to be done. */
+-			return;
+-		}
++static uint16_t filter_all_streams(struct kshark_context *kshark_ctx,
++				   struct kshark_entry **data, size_t n_entries)
++{
++	uint8_t groups[KS_MAX_STREAM_ID + 1];
++	uint16_t changed = 0;
++
++	for (int sd = 0; sd <= kshark_ctx->stream_info.max_stream_id; ++sd) {
++		struct kshark_data_stream *stream = get_stream_object(kshark_ctx, sd);
++		if (!stream)
++			continue;
++		groups[sd] = active_filter_groups(stream);
++		stream->filter_is_applied = groups[sd] != 0;
+ 	}
+ 
+-	/* Apply only the Id filters. */
+-	for (i = 0; i < n_entries; ++i) {
+-		if (sd >= 0) {
+-			/*
+-			 * We only filter particular stream. Chack is the entry
+-			 * belongs to this stream.
+-			 */
+-			if (data[i]->stream_id != sd)
+-				continue;
+-		} else {
+-			/* We filter all streams. */
+-			stream = kshark_ctx->stream[data[i]->stream_id];
+-		}
++	for (size_t row = 0; row < n_entries; ++row) {
++		struct kshark_entry *entry = data[row];
++		const int sd = entry->stream_id;
++		changed |= apply_filter_groups(kshark_ctx->filter_mask,
++					       kshark_ctx->stream[sd], groups[sd], entry);
++	}
++
++	return changed;
++}
++
++/** Apply ID filters and return the union of the visibility bits that changed. */
++uint16_t kshark_filter_entries_changed(struct kshark_context *kshark_ctx,
++				       int sd, struct kshark_entry **data,
++				       size_t n_entries)
++{
++	if (sd < 0)
++		return filter_all_streams(kshark_ctx, data, n_entries);
++
++	struct kshark_data_stream *stream = kshark_get_data_stream(kshark_ctx, sd);
++	if (!stream)
++		return 0;
+ 
+-		/* Start with and entry which is visible everywhere. */
+-		set_all_visible(&data[i]->visible);
++	if (kshark_is_tep(stream) && kshark_tep_filter_is_set(stream)) {
++		fprintf(stderr, "Failed to filter (sd = %i)!\n", sd);
++		fprintf(stderr, "Reset the Advanced filter or reload the data.\n");
++		return 0;
++	}
+ 
+-		/* Apply Id filtering. */
+-		kshark_apply_filters(kshark_ctx, stream, data[i]);
++	const uint8_t groups = active_filter_groups(stream);
++	if (!groups && !stream->filter_is_applied)
++		return 0;
+ 
+-		stream->filter_is_applied =
+-			kshark_filter_is_set(kshark_ctx, sd)? true : false;
++	const uint8_t mask = kshark_ctx->filter_mask;
++	uint16_t changed = 0;
++	for (size_t row = 0; row < n_entries; ++row) {
++		struct kshark_entry *entry = data[row];
++		if (entry->stream_id == sd)
++			changed |= apply_filter_groups(mask, stream, groups, entry);
+ 	}
++	stream->filter_is_applied = groups != 0;
++	return changed;
+ }
+ 
+ /**
+@@ -1332,7 +1367,7 @@ void kshark_filter_stream_entries(struct kshark_context *kshark_ctx,
+ 				  size_t n_entries)
+ {
+ 	if (sd >= 0)
+-		filter_entries(kshark_ctx, sd, data, n_entries);
++		kshark_filter_entries_changed(kshark_ctx, sd, data, n_entries);
+ }
+ 
+ /**
+@@ -1353,7 +1388,7 @@ void kshark_filter_stream_entries(struct kshark_context *kshark_ctx,
+ void kshark_filter_all_entries(struct kshark_context *kshark_ctx,
+ 			       struct kshark_entry **data, size_t n_entries)
+ {
+-	filter_entries(kshark_ctx, -1, data, n_entries);
++	kshark_filter_entries_changed(kshark_ctx, -1, data, n_entries);
+ }
+ 
+ /**
+@@ -1368,12 +1403,24 @@ void kshark_filter_all_entries(struct kshark_context *kshark_ctx,
+ void kshark_clear_all_filters(struct kshark_context *kshark_ctx,
+ 			      struct kshark_entry **data,
+ 			      size_t n_entries)
++{
++	kshark_clear_filters_changed(kshark_ctx, data, n_entries);
++}
++
++/** Reset visibility and report which bits changed. Filter ID sets are unchanged. */
++uint16_t kshark_clear_filters_changed(struct kshark_context *kshark_ctx,
++				      struct kshark_entry **data, size_t n_entries)
+ {
+ 	struct kshark_data_stream *stream;
+ 	int *stream_ids, i;
++	uint16_t changed = 0;
+ 
+-	for (i = 0; i < n_entries; ++i)
+-		set_all_visible(&data[i]->visible);
++	for (size_t row = 0; row < n_entries; ++row) {
++		struct kshark_entry *entry = data[row];
++		const uint16_t previous = entry->visible;
++		set_all_visible(&entry->visible);
++		changed |= previous ^ entry->visible;
++	}
+ 
+ 	stream_ids = kshark_all_streams(kshark_ctx);
+ 	for (i = 0; i < kshark_ctx->n_streams; i++) {
+@@ -1382,6 +1429,7 @@ void kshark_clear_all_filters(struct kshark_context *kshark_ctx,
+ 	}
+ 
+ 	free(stream_ids);
++	return changed;
+ }
+ 
+ /**
+diff --git a/src/libkshark.h b/src/libkshark.h
+index 1514f332742b..bab41291cb00 100644
+--- a/src/libkshark.h
++++ b/src/libkshark.h
+@@ -606,10 +606,17 @@ void kshark_filter_stream_entries(struct kshark_context *kshark_ctx, int sd,
+ void kshark_filter_all_entries(struct kshark_context *kshark_ctx,
+ 			       struct kshark_entry **data, size_t n_entries);
+ 
++uint16_t kshark_filter_entries_changed(struct kshark_context *kshark_ctx,
++				       int sd, struct kshark_entry **data,
++				       size_t n_entries);
++
+ void kshark_clear_all_filters(struct kshark_context *kshark_ctx,
+ 			      struct kshark_entry **data,
+ 			      size_t n_entries);
+ 
++uint16_t kshark_clear_filters_changed(struct kshark_context *kshark_ctx,
++				      struct kshark_entry **data, size_t n_entries);
++
+ void kshark_plugin_actions(struct kshark_data_stream *stream,
+ 			   void *record, struct kshark_entry *entry);
+ 
+diff --git a/src/KsUtils.hpp b/src/KsUtils.hpp
+index 964d72497046..ffc2094b8fa8 100644
+--- a/src/KsUtils.hpp
++++ b/src/KsUtils.hpp
+@@ -278,6 +278,7 @@ private:
+ 	void _freeData();
+ 
+ 	void _applyIdFilter(int filterId, QVector<int> vec, int sd);
++	void _refreshVisibility(uint16_t changed);
+ 
+ 	void _addPluginsToStream(kshark_context *kshark_ctx, int sd,
+ 				 QVector<kshark_dpi *> plugins);
+diff --git a/src/KsUtils.cpp b/src/KsUtils.cpp
+index 1341c1b5e5dc..5dd610c8d336 100644
+--- a/src/KsUtils.cpp
++++ b/src/KsUtils.cpp
+@@ -845,12 +845,15 @@ void KsDataStore::update()
+ 	if (!kshark_instance(&kshark_ctx))
+ 		return;
+ 
+-	unregisterCPUCollections();
+-
+-	kshark_filter_all_entries(kshark_ctx, _rows, _dataSize);
+-
+-	registerCPUCollections();
++	_refreshVisibility(kshark_filter_entries_changed(kshark_ctx, -1, _rows, _dataSize));
++}
+ 
++void KsDataStore::_refreshVisibility(uint16_t changed)
++{
++	if (changed & KS_GRAPH_VIEW_FILTER_MASK) {
++		unregisterCPUCollections();
++		registerCPUCollections();
++	}
+ 	emit updateWidgets(this, UpdateKind::Visibility);
+ }
+ 
+@@ -942,8 +945,6 @@ void KsDataStore::_applyIdFilter(int filterId, QVector<int> vec, int sd)
+ 	if (!kshark_ctx->n_streams)
+ 		return;
+ 
+-	unregisterCPUCollections();
+-
+ 	/*
+ 	 * If the advanced event filter is set the data has to be reloaded,
+ 	 * because the advanced filter uses tep_records.
+@@ -953,10 +954,7 @@ void KsDataStore::_applyIdFilter(int filterId, QVector<int> vec, int sd)
+ 		return;
+ 	}
+ 
+-	kshark_filter_stream_entries(kshark_ctx, sd, _rows, _dataSize);
+-	registerCPUCollections();
+-
+-	emit updateWidgets(this, UpdateKind::Visibility);
++	_refreshVisibility(kshark_filter_entries_changed(kshark_ctx, sd, _rows, _dataSize));
+ }
+ 
+ /** Apply Show Task filter. */
+@@ -1004,8 +1002,6 @@ void KsDataStore::clearAllFilters()
+ 	if (!kshark_instance(&kshark_ctx) || !kshark_ctx->n_streams)
+ 		return;
+ 
+-	unregisterCPUCollections();
+-
+ 	streamIds = kshark_all_streams(kshark_ctx);
+ 	for (int i = 0; i < kshark_ctx->n_streams; ++i) {
+ 		sd = streamIds[i];
+@@ -1023,10 +1019,7 @@ void KsDataStore::clearAllFilters()
+ 
+ 	free(streamIds);
+ 
+-	kshark_clear_all_filters(kshark_ctx, _rows, _dataSize);
+-	registerCPUCollections();
+-
+-	emit updateWidgets(this, UpdateKind::Visibility);
++	_refreshVisibility(kshark_clear_filters_changed(kshark_ctx, _rows, _dataSize));
+ }
+ 
+ /**
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+index ca7f60336e18..82ec814db22e 100644
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -658,33 +658,25 @@ void KsTraceGraph::removeTaskPlot(int sd, int pid)
+ }
+ 
+ /** Update the content of all graphs. */
+-void KsTraceGraph::update(KsDataStore *data)
++void KsTraceGraph::update(KsDataStore *data, KsDataStore::UpdateKind kind)
+ {
+ 	_clearPointer();
+-	kshark_context *kshark_ctx(nullptr);
+-	QVector<int> streamIds;
+-
+-	if (!kshark_instance(&kshark_ctx))
+-		return;
+-
+-	streamIds = KsUtils::getStreamIdList(kshark_ctx);
+-	for (auto const &sd: streamIds)
+-		for (auto &pid: _glWindow._streamPlots[sd]._taskList) {
+-			kshark_unregister_data_collection(&kshark_ctx->collections,
+-							  kshark_match_pid,
+-							  sd, &pid, 1);
+-		}
++	if (kind == KsDataStore::UpdateKind::Rows) {
++		kshark_context *kshark_ctx(nullptr);
++		if (!kshark_instance(&kshark_ctx))
++			return;
+ 
+-	streamIds = KsUtils::getStreamIdList(kshark_ctx);
+-	for (auto const &sd: streamIds)
+-		for (auto &pid: _glWindow._streamPlots[sd]._taskList) {
+-			kshark_register_data_collection(kshark_ctx,
+-							data->rows(),
+-							data->size(),
+-							kshark_match_pid,
+-							sd, &pid, 1,
+-							25);
++		for (const int sd: KsUtils::getStreamIdList(kshark_ctx)) {
++			for (auto &pid: _glWindow._streamPlots[sd]._taskList) {
++				kshark_unregister_data_collection(&kshark_ctx->collections,
++								  kshark_match_pid,
++								  sd, &pid, 1);
++				kshark_register_data_collection(kshark_ctx,
++								data->rows(), data->size(),
++								kshark_match_pid, sd, &pid, 1, 25);
++			}
+ 		}
++	}
+ 
+ 	_glWindow.model()->update(data);
+ 	_markerReDraw();
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+index be8b9448d84d..33e7bde070d2 100644
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -70,7 +70,8 @@ public:
+ 
+ 	void removeTaskPlot(int sd, int pid);
+ 
+-	void update(KsDataStore *data);
++	void update(KsDataStore *data,
++		    KsDataStore::UpdateKind kind = KsDataStore::UpdateKind::Rows);
+ 
+ 	void updateGeom();
+ 	void scrollToTaskExtension();

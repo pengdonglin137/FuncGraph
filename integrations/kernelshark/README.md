@@ -20,6 +20,34 @@ This opens the native UI without generating HTML or requiring `sudo`. With no pa
 
 启动不生成 HTML，也不需要 `sudo`。不传文件时，优先打开当前目录的 `trace.dat`；没有则可用 **File → Open Trace File**（`Ctrl+O`）选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
 
+### Application menu / 应用菜单
+
+After building, run this once as your desktop user (no `sudo`). Run it again if you already registered a menu entry before file-manager support was added.
+
+构建后，用当前桌面用户运行一次，不需要 `sudo`。如果之前只注册过应用菜单入口，重新运行即可补上文件管理器入口。
+
+```bash
+./fgreport kernelshark --install-desktop
+```
+
+- **Reopen a recording:** search for **KernelShark (FuncGraph)** in the application menu. Choose a recent recording or use **Open Trace File…** (`Ctrl+O`).
+- **Open a file you already have:** in the file manager, right-click it and choose **Open With → KernelShark (FuncGraph)**. This needs `update-mime-database` and `update-desktop-database` (`shared-mime-info` and `desktop-file-utils` on Debian/Ubuntu); without them the application menu still works.
+
+- **回看记录**：在应用菜单搜索 **KernelShark (FuncGraph)**，从启动页选最近记录，或用 **Open Trace File…**（`Ctrl+O`）选文件。
+- **打开手头的文件**：在文件管理器右键选择 **打开方式 → KernelShark (FuncGraph)**。需要 `update-mime-database` 和 `update-desktop-database`（Debian/Ubuntu 上对应 `shared-mime-info` 和 `desktop-file-utils`）；缺少时仍可从应用菜单启动。
+
+Setup only affects your account. It recognizes trace-cmd recordings by their file signature, not by suffix, and does not change generic `.dat` associations or write default application preferences. Both entry points use the current build and the usual preset defaults. Add `-p NAME` when registering to pin a preset. Register again after moving the checkout. Use `./fgreport kernelshark --uninstall-desktop` to remove both entry points.
+
+设置只对当前用户生效。识别依据是 trace-cmd 文件头，不是扩展名；不会接管普通 `.dat`，也不会写入默认应用设置。两个入口都使用此仓库当前的构建和常规预设默认值。注册时加 `-p NAME` 可固定预设；移动仓库后重新注册。用 `./fgreport kernelshark --uninstall-desktop` 可移除两个入口。
+
+**File → Open Recent** also works while viewing a trace. It remembers up to eight successfully opened recordings locally, not the trace contents or your analysis state. Missing files are removed when selected; **Clear Recent Traces** clears the list without deleting recordings. To restore a full session, use **File → Sessions** instead.
+
+查看 trace 时也可通过 **File → Open Recent** 切换。最多在本机保留八个成功打开的记录路径，不保存 trace 内容或分析状态。点到已不存在的文件会移除对应条目；**Clear Recent Traces** 只清列表，不删文件。恢复完整会话仍用 **File → Sessions**。
+
+Opening, appending, and restoring a session read in the background. Fast reads skip the progress dialog; slower ones show an indeterminate indicator while the current workspace is protected from edits.
+
+打开、追加和恢复会话都在后台读取。小记录不闪进度框；读取较慢时显示等待指示，并暂时锁定工作区，避免在数据切换时误操作。
+
 ## Build the bundled UI / 构建仓库自带的界面
 
 KernelShark 2.2.1 is an optional pinned Git submodule. The build copies the pinned sources into `build/` and keeps the compiled UI and plugin there. It does not run `sudo`, install system files, or add Qt to FuncGraph's Python package. KernelShark keeps its upstream licenses in `third_party/kernelshark/LICENSES`.
@@ -37,6 +65,10 @@ bash integrations/kernelshark/build.sh
 ```
 
 ## Native Timeline / 原生时间轴
+
+Use **Collapse CPUs** in the timeline toolbar or **Plots → Collapse CPUs** to make room for task tracks and the FuncGraph timeline. This hides standalone CPU plots only, not events, and keeps your time window, A/B markers, and chosen CPU plots. **Expand CPUs** restores them. If there are no task plots yet, add one from an event's right-click menu in **Events**.
+
+CPU 轨道太多时，用时间轴工具栏的 **Collapse CPUs**（也可从 **Plots** 菜单进入）给任务和 FuncGraph 腾出空间。它只隐藏独立 CPU 轨道，不过滤事件，也不改变时间窗、A/B 或已选 CPU；点击 **Expand CPUs** 即可恢复。还没加任务轨道时，可从 **Events** 的事件右键菜单添加。
 
 Open a trace-cmd recording in the repository build. Right-click a task track (or a task's event on a CPU track) and choose **Expand FuncGraph Timeline**. Alternatively use **Tools → FuncGraph Timeline** and select a task in the toolbar. Choose an entry CPU and how many call levels to show; the CPU filter applies to switch-out CPU for waits. Expand one task at a time, and use the same menu to collapse it.
 
@@ -70,9 +102,13 @@ Click a function slice or a wait to select the recorded event and matching call 
 
 Native filters that only change event visibility keep the FuncGraph lanes, inspection, and task filters in place. **Events** keeps manual column widths and any selection that is still visible. The search settings stay in place; press Enter to search the new visible rows. To filter the FuncGraph lanes themselves, use their **CPU** and **Call depth** controls. 原生筛选仅改变事件可见性时，FuncGraph 保留轨道、详情和任务筛选；**Events** 保留手调列宽和仍可见的选中行。搜索条件不变，按 Enter 在新的可见行中重新查找。要筛选 FuncGraph 轨道本身，请使用工具栏的 **CPU** 和 **Call depth**。
 
+**Events** samples column widths when opening a trace so long records can appear sooner. Double-click a column divider to fit that column with a larger sample, or drag it to set the width directly. **Events** 打开记录时抽样估算列宽；若某列太窄，可双击表头分隔线用更多行重新适配，也可直接拖动分隔线。
+
 **Events → All CPUs** lists the CPUs recorded in the trace. Select one to show its events without changing the timeline or A/B. It combines with existing event filters; selecting **All CPUs** again clears only the CPU filter. If the selected event is hidden, its exact original row remains available in the preview. **Events → All CPUs** 下拉框按记录中的 CPU 筛选，不改变时间轴或 A/B。它可以与现有事件筛选叠加，选回 **All CPUs** 只清除 CPU 筛选；被隐藏的选中事件仍可在预览中查看。
 
 Use **All events** beside **All CPUs** to pick a recorded event type, for example `sched/sched_switch`. The two dropdowns combine: **CPU 3** and `sched/sched_switch` show only switches on CPU 3 in the table. Select **All events** to clear the type while retaining the CPU. 在 **All CPUs** 旁边的 **All events** 中可选择记录里的事件类型，例如 `sched/sched_switch`。两个筛选可以同时使用：选择 **CPU 3** 和 `sched/sched_switch` 只显示 CPU 3 上的调度切换；选回 **All events** 保留 CPU 筛选。
+
+When no event is selected, changing a filter keeps the top event in view or starts at the next matching event. 没有选中事件时，切换筛选保留表格顶部的阅读位置；若该行被隐藏，则从下一条可见事件开始显示。
 
 **Events** searches only visible rows. You can still navigate the timeline while it searches. Use **Pause** and **Resume** to continue from the same row, or edit the query to stop the current search. Changing filters or reloading the trace also cancels the search. On narrow windows the result controls wrap onto a second row. **Events** 只搜索可见行，期间仍可操作时间轴。可用暂停和继续从原处接着查；修改搜索条件、切换筛选或重载记录会停止本次搜索。窄窗口会把结果控件移到第二行。
 
@@ -154,7 +190,7 @@ The timeline stays full-width. **Events**, **Call Tree**, and **Selection Detail
 
 如果目标被筛选隐藏，详情会注明被排除的 CPU 或调用深度。**Locate** 不改筛选；需要立即查看时，点 **Show on timeline**，只调整挡住目标的筛选。 Use **Locate** to return to the inspected call or wait without changing filters. If the target is filtered out, **Selection Details** identifies the excluded CPU or depth. **Show on timeline** adjusts only the blocking filters and preserves the current details, event selection, and A/B markers.
 
-从事件表反查时，在函数入口或返回事件上右键，选择 **Inspect call in FuncGraph**。它会展开对应任务的时间轴并打开该次调用的详情；切片超出当前视口或太窄时自动调整时间范围，已清楚可见时不改变缩放。操作保留原始事件、A/B 标记和筛选。若入口或返回缺失，状态栏会提示没有完整调用。 In **Events**, right-click a function entry or return and choose **Inspect call in FuncGraph**. It opens the task timeline and details, fitting the slice only if it is off-screen or too narrow. It selects the exact event you clicked and leaves A/B and filters unchanged. Unpaired events report that no complete call was recorded.
+从事件表反查时，选中函数入口或返回事件，再点工具区的 **Inspect**；也可在目标行右键选择 **Inspect call in FuncGraph**。它会展开对应任务的时间轴并打开该次调用的详情；切片超出当前视口或太窄时才调整缩放。操作保留原始事件、A/B 标记和筛选。若入口或返回缺失，状态栏会提示没有完整调用。 In **Events**, select a function entry or return and click **Inspect**, or right-click the row and choose **Inspect call in FuncGraph**. It opens the task timeline and details, fitting the slice only if it is off-screen or too narrow. It keeps the exact event, A/B markers and filters. Unpaired events report that no complete call was recorded.
 
 选中函数后，顶部摘要固定显示执行上下文、耗时、返回值、CPU、调用深度和任务／PID。宽窗口中，左栏可查看参数、时间和调用栈；右栏的 **Source** 合并了 **Call Site** 和 **Definition**，优先显示调用位置；调用位置不可用时，自动定位到可用的函数定义。顶部按钮可在两段之间跳转。每处最多显示目标行前后各 12 行。调用位置用记录的返回地址减 1 解析；没有记录返回地址时，**Call Site** 会提示，不用函数定义冒充调用位置。窄窗口将 **Source** 放入全宽标签组。
 
@@ -188,7 +224,7 @@ Click a linked parent or frame in **Context & Timing** or **Call Stack** to insp
 
 For an off-CPU interval, **Wait summary** shows elapsed time, recorded blocked location and I/O-wait status. An observed wake-up adds a proportional phase bar using the timeline colors. **Related events** aligns event names, timestamps, and CPUs; click a recorded event to open it in **Events**. Drag the divider to resize both panes in wide windows. Narrow windows use full-width tabs.
 
-也可以在 **Events** 中右键点击阻塞原因、唤醒或 `sched_switch` 事件，选择 **Inspect wait in FuncGraph**。唤醒事件定位被唤醒的任务；`sched_switch` 子菜单区分切出和切入的 PID。必要时调整时间范围以显示对应阶段，而非只跳到事件时间。反查保留点中的原始事件和 A/B 标记；没有完整配对时会提示。 In **Events**, right-click a blocked-reason, wake-up, or `sched_switch` event and choose **Inspect wait in FuncGraph**. Wake-up follows the target task, not the waker. For `sched_switch`, choose the outgoing or incoming PID. The view fits the relevant phase if needed, keeps the clicked event and A/B markers, and reports when there is no complete recorded interval.
+在 **Events** 中选中阻塞原因、唤醒或 `sched_switch` 事件，再点 **Inspect**，也可用右键菜单的 **Inspect wait in FuncGraph**。唤醒事件定位被唤醒的任务；`sched_switch` 可选择切出或切入的 PID。必要时调整时间范围以显示对应阶段，而非只跳到事件时间。反查保留点中的原始事件和 A/B 标记；没有完整配对时会提示。 In **Events**, select a blocked-reason, wake-up, or `sched_switch` event and click **Inspect**, or use **Inspect wait in FuncGraph** in the context menu. Wake-up follows the target task, not the waker. For `sched_switch`, choose the outgoing or incoming PID. The view fits the relevant phase if needed, keeps the selected event and A/B markers, and reports when there is no complete recorded interval.
 
 ### Kernel preset / 内核预设
 
@@ -269,6 +305,10 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 `model-smoke` checks that events at the first and last timestamps stay visible, including after panning. It also checks counts for tied timestamps, empty windows, and events outside the visible range. `model-smoke` 验证窗口起止时刻的事件在平移后仍正确归桶，并检查同时间戳事件、空窗口和范围外事件的计数。
 
+将最后一个参数换成 `--recent-traces`，可用同一份有效记录验证启动页、键盘打开、跨进程历史记录、失效路径和清空历史。
+
+小记录可用 `--trace-loading` 验证打开、追加、会话恢复、失败保护并输出耗时；百万行以上的记录可用 `--slow-trace-loading` 检查读取时 GUI 定时器仍能运行。
+
 用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
 
 同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态、可见的选中行和手调列宽，搜索结果随可见行刷新；实际重载则重建索引。
@@ -295,11 +335,29 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮，并报告 Off-CPU 栅格绘制的 p50 和 p90（不含打开记录、建立索引、更新时间模型或 OpenGL 合成）。
 
-同一密集样本用 `--dense-event-filters` 验证 Events 在筛选前后仍映射到准确的原始行，并报告应用、清除筛选的端到端 p50 耗时（含 Qt 视图刷新）。
+同一密集样本用 `--dense-event-filters` 测量原生筛选，用 `--dense-local-event-filters` 测量 Events 的 CPU、类型及叠加筛选。两者都报告包含 Qt 视图刷新的端到端 p50；本地筛选还检查原始行、阅读位置、时间轴和 A/B。
+
+```bash
+PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-dense-local-filters.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=12000))'
+xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
+  "$PWD/build/ks-dense-local-filters.dat" --dense-local-event-filters
+```
 
 用 `container(repeated_child=True)` 和 `--event-cpu-filter` 验证窄窗下通过鼠标切换 CPU、与原生事件筛选叠加、搜索只覆盖可见行，以及重载后恢复 **All CPUs**。
 
 用 `--event-type-filter` 打开上述样本，同时将 `container(retaddr=True)` 的结果保存到样本文件名加 `.other.dat`。测试会追加第二份记录，验证同名事件跨记录合并、同编号的不同类型不串筛，以及预览明确提示筛选原因、只清除挡住目标行的本地筛选。
+
+同一对样本可用 `--native-filter-visibility` 验证原生筛选在不同记录和显示范围下更新正确的可见位，并复用可见性未变化的 CPU 和记录的索引。
+
+用 `--dense-native-cpu-filters` 测量真正需要重建轨道索引的筛选（隐藏一颗 CPU、跨 CPU 隐藏一个任务、清除筛选），并在计时之外对照逐 CPU 扫描得到的完整区间。
+
+同一份 32 CPU 样本可用 `--cpu-track-collapse` 验证布局开关不会触发筛选，以及窄窗口中的滚动锚点、A/B 和轨道命中。
+
+```bash
+PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-native-32cpu.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=750, dense_wait_cpus=32))'
+xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
+  "$PWD/build/ks-native-32cpu.dat" --dense-native-cpu-filters
+```
 
 用 `--dense-event-search` 在同一样本的 **Info** 列搜索，验证搜索期间 UI 仍能处理事件、暂停后继续不会漏匹配、结果首尾可以循环跳转，以及修改筛选后不会出现旧结果。
 
@@ -319,7 +377,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 同一份样本可用 `--compact-toolbar` 验证 640 逻辑像素下的任务、CPU、显示选项和查找控件。
 同一份样本也可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
 
-验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。同时检查返回时选中准确的原始行、保留查找条件和视口，以及重载后清除返回入口。
+验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。检查窄窗工具区的 **Inspect**、筛选后的原始行映射、右键菜单，以及返回后保留查找和视口、重载后清除返回入口。可设置 `QT_SCALE_FACTOR=1.25` 复测。
 同一个样本也可用 `--inspect-tree` 验证窄窗布局和精确跳转，以及从调用树打开切片、自动缩放和保留筛选。设置 `FG_CALL_TREE_SCREENSHOT` 可保存窄窗截图。 Use `--inspect-tree` with the same fixture to test compact layout, exact event jumps, selective zoom and filter preservation. Set `FG_CALL_TREE_SCREENSHOT` to save the narrow layout.
 
 用 `container(retaddr=True, child_name='child_with_a_long_kernel_symbol_and_suffix')` 和 `--selection-header` 验证窄窗口长标题下的按钮换行、焦点保留与短标题恢复单行。设置 `FG_SELECTION_HEADER_SCREENSHOT` 可保存窄窗截图。
@@ -407,6 +465,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 用 `container(extra_graph_tasks=50000)` 生成多任务样本，再用 `--large-catalog` 测量列表就绪时间、UI 心跳最长间隔以及任务下拉框打开、筛选和清除搜索的耗时。同时验证选中任务的滚动定位、精确 PID 查找、收起后恢复和重载。 Use `--large-catalog` with the same many-task fixture to measure catalog readiness, the longest UI heartbeat gap, and picker open and filter costs.
 
 Set `FG_TEST_CATALOG_NOTIFICATIONS=1` with `--large-catalog` to identify slow Qt events during the initial open. `--event-column-resize` checks that resizing the window preserves manual event column widths and selection while adapting the `Info` column. `--large-catalog` 可加 `FG_TEST_CATALOG_NOTIFICATIONS=1` 定位首次打开时耗时的 Qt 事件；`--event-column-resize` 验证窗口缩放保留手调列宽和精确选中行，只调整 `Info` 列。
+
+百万行以上的样本可用 `--event-column-fit` 检查初始列宽测量预算，以及双击分隔线是否继续使用完整的手动适配预算。
 
 For a real recording, use `--task-revisit=PID` with a function-graph task that fits in the cache. It reports the median time to restore the task index and the median time to present the first frame with its lanes. 对真实记录使用 `--task-revisit=PID`，可分别测量缓存恢复和首帧显示的耗时中位数；所选任务的索引需能驻留在缓存中。
 

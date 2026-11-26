@@ -1,0 +1,187 @@
+diff --git a/src/libkshark-collection.c b/src/libkshark-collection.c
+index 915983b98799..650aef50903f 100644
+--- a/src/libkshark-collection.c
++++ b/src/libkshark-collection.c
+@@ -70,6 +70,11 @@ static bool collection_add_entry(struct entry_list **list,
+ 	return true;
+ }
+ 
++struct collection_candidates {
++	const size_t *rows;
++	size_t count;
++};
++
+ static struct kshark_entry_collection *
+ kshark_data_collection_alloc(struct kshark_context *kshark_ctx,
+ 			     struct kshark_entry **data,
+@@ -79,12 +84,14 @@ kshark_data_collection_alloc(struct kshark_context *kshark_ctx,
+ 			     int sd,
+ 			     int *values,
+ 			     int n_val,
+-			     size_t margin)
++			     size_t margin,
++			     const struct collection_candidates *candidates)
+ {
+ 	struct kshark_entry_collection *col_ptr = NULL;
+ 	struct kshark_entry *last_vis_entry = NULL;
+ 	struct entry_list *col_list, *temp;
+ 	size_t resume_count = 0, break_count = 0;
++	size_t candidate = 0;
+ 	size_t i, j, last_added = 0;
+ 	ssize_t end;
+ 	bool good_data = false;
+@@ -121,6 +128,15 @@ kshark_data_collection_alloc(struct kshark_context *kshark_ctx,
+ 	}
+ 
+ 	for (i = first + margin; i < end; ++i) {
++		if (candidates) {
++			while (candidate < candidates->count && candidates->rows[candidate] < i)
++				++candidate;
++			if (candidate == candidates->count)
++				break;
++			i = candidates->rows[candidate++];
++			if (i >= end)
++				break;
++		}
+ 		if (!cond(kshark_ctx, data[i], sd, values)) {
+ 			/*
+ 			 * The entry is irrelevant for this collection.
+@@ -160,10 +176,16 @@ kshark_data_collection_alloc(struct kshark_context *kshark_ctx,
+ 			last_vis_entry = data[i];
+ 
+ 			/* Keep adding entries until the "next" record. */
+-			for (j = i + 1;
+-			     j != end && last_vis_entry->next != data[j];
+-			     j++)
+-				;
++			if (candidates && candidate < candidates->count &&
++			    candidates->rows[candidate] < end &&
++			    last_vis_entry->next == data[candidates->rows[candidate]]) {
++				j = candidates->rows[candidate];
++			} else {
++				for (j = i + 1;
++				     j != end && last_vis_entry->next != data[j];
++				     j++)
++					;
++			}
+ 
+ 			/*
+ 			 * If the number of added entries is smaller than the
+@@ -865,7 +887,7 @@ kshark_add_collection_to_list(struct kshark_context *kshark_ctx,
+ 					   0, n_rows,
+ 					   cond, sd,
+ 					   values, n_val,
+-					   margin);
++					   margin, NULL);
+ 
+ 	if (col) {
+ 		col->next = *col_list;
+@@ -875,6 +897,28 @@ kshark_add_collection_to_list(struct kshark_context *kshark_ctx,
+ 	return col;
+ }
+ 
++struct kshark_entry_collection *
++kshark_register_indexed_collection(struct kshark_context *kshark_ctx,
++				   struct kshark_entry **data, size_t n_rows,
++				   matching_condition_func cond,
++				   int sd, int *values, size_t n_val,
++				   const size_t *rows, size_t n_candidates)
++{
++	if (!data || n_rows == 0)
++		return NULL;
++
++	const struct collection_candidates candidates = { rows, n_candidates };
++	struct kshark_entry_collection *col =
++		kshark_data_collection_alloc(kshark_ctx, data, 0, n_rows, cond,
++					    sd, values, n_val, 0, &candidates);
++	if (col) {
++		col->next = kshark_ctx->collections;
++		kshark_ctx->collections = col;
++	}
++
++	return col;
++}
++
+ /**
+  * @brief Search the list of Data collections for a collection defined
+  *	  with a given Matching condition function and value. If such a
+diff --git a/src/libkshark.h b/src/libkshark.h
+index bab41291cb00..697eae87dd0d 100644
+--- a/src/libkshark.h
++++ b/src/libkshark.h
+@@ -804,6 +804,13 @@ kshark_register_data_collection(struct kshark_context *kshark_ctx,
+ 				int sd, int *values, size_t n_val,
+ 				size_t margin);
+ 
++struct kshark_entry_collection *
++kshark_register_indexed_collection(struct kshark_context *kshark_ctx,
++				   struct kshark_entry **data, size_t n_rows,
++				   matching_condition_func cond,
++				   int sd, int *values, size_t n_val,
++				   const size_t *rows, size_t n_candidates);
++
+ void kshark_unregister_data_collection(struct kshark_entry_collection **col,
+ 				       matching_condition_func cond,
+ 				       int sd, int *values, size_t n_val);
+diff --git a/src/KsUtils.cpp b/src/KsUtils.cpp
+index 5dd610c8d336..c51bf285e991 100644
+--- a/src/KsUtils.cpp
++++ b/src/KsUtils.cpp
+@@ -861,26 +861,44 @@ void KsDataStore::_refreshVisibility(uint16_t changed)
+ void KsDataStore::registerCPUCollections()
+ {
+ 	kshark_context *kshark_ctx(nullptr);
+-	int *streamIds, nCPUs, sd;
+ 
+-	if (!kshark_instance(&kshark_ctx))
++	if (_dataSize <= 0 || !kshark_instance(&kshark_ctx))
+ 		return;
+ 
+-	streamIds = kshark_all_streams(kshark_ctx);
+-	for (int i = 0; i < kshark_ctx->n_streams; ++i) {
+-		sd = streamIds[i];
++	const auto streamIds = KsUtils::getStreamIdList(kshark_ctx);
++	int totalCpus = 0;
++	for (const int sd: streamIds)
++		totalCpus += kshark_ctx->stream[sd]->n_cpus;
++
++	QVector<QVector<QVector<size_t>>> indexes;
++	if (totalCpus >= 4) {
++		indexes.resize(kshark_ctx->stream_info.max_stream_id + 1);
++		for (const int sd: streamIds)
++			indexes[sd].resize(kshark_ctx->stream[sd]->n_cpus);
++
++		auto *const streams = indexes.data();
++		for (ssize_t row = 0; row < _dataSize; ++row) {
++			const auto *entry = _rows[row];
++			const int sd = entry->stream_id, cpu = entry->cpu;
++			if (sd >= 0 && sd < indexes.size() && cpu >= 0 && cpu < streams[sd].size())
++				streams[sd][cpu].push_back(row);
++		}
++	}
+ 
+-		nCPUs = kshark_ctx->stream[sd]->n_cpus;
++	for (const int sd: streamIds) {
++		const int nCPUs = kshark_ctx->stream[sd]->n_cpus;
+ 		for (int cpu = 0; cpu < nCPUs; ++cpu) {
+-			kshark_register_data_collection(kshark_ctx,
+-							_rows, _dataSize,
+-							KsUtils::matchCPUVisible,
+-							sd, &cpu, 1,
+-							0);
++			if (indexes.isEmpty()) {
++				kshark_register_data_collection(kshark_ctx, _rows, _dataSize,
++								KsUtils::matchCPUVisible, sd, &cpu, 1, 0);
++			} else {
++				const auto &rows = indexes.at(sd).at(cpu);
++				kshark_register_indexed_collection(kshark_ctx, _rows, _dataSize,
++								   KsUtils::matchCPUVisible, sd, &cpu, 1,
++								   rows.constData(), rows.size());
++			}
+ 		}
+ 	}
+-
+-	free(streamIds);
+ }
+ 
+ /** Unregister all CPU collections. */

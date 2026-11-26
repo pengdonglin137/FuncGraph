@@ -4,6 +4,7 @@ import os
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -382,6 +383,9 @@ class FgreportTest(unittest.TestCase):
 
 
 class KernelSharkLaunchTest(unittest.TestCase):
+    desktop_id = 'io.github.pengdonglin137.FuncGraph.KernelShark'
+    trace_mime = 'application/x-funcgraph-trace-cmd'
+
     def setUp(self):
         from fglib.raw import MAGIC
 
@@ -402,6 +406,8 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.plugin = self.source / 'lib/plugin-funcgraph.so'
         self.plugin.parent.mkdir()
         self.plugin.touch()
+        self.launcher = self.checkout / 'fgreport'
+        self.launcher.touch()
         self.trace = self.home / '-capture with spaces.bin'
         self.trace.write_bytes(MAGIC)
         self.config = self.home / 'presets.ini'
@@ -409,6 +415,20 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.env = dict(os.environ, FG_CONFIG=self.config.name, FG_PRESET='from-env')
         self.env.pop('FUNCGRAPH_KERNELSHARK_NO_PRESET', None)
         self.env.pop('FUNCGRAPH_FGREPORT', None)
+        self.data_home = self.home / 'desktop data'
+        self.env['XDG_DATA_HOME'] = str(self.data_home)
+        self.env['XDG_CONFIG_HOME'] = str(self.home / 'desktop config')
+
+    def use_fake_desktop_tools(self, mime_status=0, include_desktop=True):
+        tools = self.home / 'desktop tools'
+        tools.mkdir()
+        for name, status in [('update-mime-database', mime_status), ('update-desktop-database', 0)]:
+            if not include_desktop and name == 'update-desktop-database':
+                continue
+            tool = tools / name
+            tool.write_text(f'#!/bin/sh\nexit {status}\n', encoding='utf-8')
+            tool.chmod(0o755)
+        self.env['PATH'] = str(tools)
 
     def run_launch(self, *args):
         return subprocess.run(
@@ -468,6 +488,106 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertEqual(process.returncode, 2)
         self.assertIn('Build it first: bash', process.stderr)
         self.assertIn(str(build), process.stderr)
+
+    def test_registers_menu_entry_without_launching_or_capturing_shell_defaults(self):
+        self.use_fake_desktop_tools()
+        process = self.run_launch('--install-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn('Added KernelShark (FuncGraph)', process.stdout)
+        self.assertIn('In the file manager', process.stdout)
+        entry = self.data_home / 'applications' / (self.desktop_id + '.desktop')
+        package = self.data_home / 'mime/packages' / (self.desktop_id + '.xml')
+        content = entry.read_text(encoding='utf-8')
+        self.assertIn('Name=KernelShark (FuncGraph)', content)
+        self.assertIn(f'"{self.launcher}" "kernelshark" "--checkout={self.checkout}" -- %f\n', content)
+        self.assertIn(f'MimeType={self.trace_mime};\n', content)
+        self.assertNotIn('--preset', content)
+        self.assertNotIn('--config', content)
+        mime_xml = package.read_text(encoding='utf-8')
+        self.assertIn(r'\x17\x08\x44\x74\x72\x61\x63\x69\x6e\x67', mime_xml)
+        self.assertNotIn('<glob', mime_xml)
+
+        process = self.run_launch('--install-desktop', '--config', self.config.name, '-p', 'my %f kernel')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(list(entry.parent.iterdir()), [entry])
+        content = entry.read_text(encoding='utf-8')
+        self.assertIn(f'"--config={self.config}" "--preset=my %%f kernel" -- %f\n', content)
+
+        unrelated = [entry.with_name('other.desktop'), package.with_name('other.xml')]
+        for path in unrelated:
+            path.touch()
+        self.program.unlink()
+        for _ in range(2):
+            process = self.run_launch('--uninstall-desktop')
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertFalse(entry.exists())
+            self.assertFalse(package.exists())
+            self.assertTrue(all(path.exists() for path in unrelated))
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('gio', 'update-mime-database', 'update-desktop-database')),
+                         'requires GLib and the desktop database tools')
+    def test_desktop_registers_trace_content_without_changing_generic_dat(self):
+        genuine = [self.home / filename for filename in ('binary file.dat', 'binary file.data', 'no suffix')]
+        for path in genuine:
+            path.write_bytes(self.trace.read_bytes() + b'\0'*16)
+        ordinary = self.home / 'ordinary.dat'
+        ordinary.write_bytes(bytes(range(128)))
+
+        def content_type(path):
+            result = subprocess.check_output(['gio', 'info', '-a', 'standard::content-type', str(path)],
+                                             env=self.env, text=True)
+            return result.split('standard::content-type: ', 1)[1].strip()
+
+        generic = content_type(ordinary)
+        process = self.run_launch('--install-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        for path in genuine:
+            self.assertEqual(content_type(path), self.trace_mime)
+        self.assertEqual(content_type(ordinary), generic)
+        registered = subprocess.check_output(['gio', 'mime', self.trace_mime], env=self.env, text=True)
+        self.assertIn(self.desktop_id + '.desktop', registered)
+        self.assertFalse((Path(self.env['XDG_CONFIG_HOME']) / 'mimeapps.list').exists())
+
+        process = self.run_launch('--uninstall-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertNotEqual(content_type(genuine[0]), self.trace_mime)
+        registered = subprocess.check_output(['gio', 'mime', self.trace_mime], env=self.env, text=True)
+        self.assertNotIn(self.desktop_id + '.desktop', registered)
+
+    def test_failed_mime_update_keeps_menu_entry_without_association(self):
+        self.use_fake_desktop_tools(mime_status=7)
+        process = self.run_launch('--install-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn('could not refresh desktop file associations', process.stderr)
+        entry, = (self.data_home / 'applications').glob('*.desktop')
+        self.assertNotIn('MimeType=', entry.read_text(encoding='utf-8'))
+
+    def test_desktop_registration_uses_default_for_relative_xdg_path(self):
+        self.use_fake_desktop_tools(include_desktop=False)
+        self.env.update(HOME=str(self.home), XDG_DATA_HOME='not-an-absolute-path')
+        process = self.run_launch('--install-desktop', '-P')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn('file-manager integration needs', process.stderr)
+        entry, = (self.home / '.local/share/applications').glob('*.desktop')
+        content = entry.read_text(encoding='utf-8')
+        self.assertIn('"--no-preset"', content)
+        self.assertNotIn('MimeType=', content)
+        self.assertFalse((self.home / '.local/share/mime').exists())
+        self.assertFalse((self.home / 'not-an-absolute-path').exists())
+
+    def test_invalid_desktop_options_do_not_write_an_entry(self):
+        for args, message in [
+            (('--install-desktop', '--uninstall-desktop'), 'not allowed with argument'),
+            (('--install-desktop', '--', self.trace.name), 'does not take a trace file'),
+            (('--uninstall-desktop', '-p', 'latest'), 'does not take config or preset options'),
+            (('--install-desktop', '--config', 'missing.ini'), 'Cannot read config'),
+            (('--install-desktop', '-p', 'two\nlines'), 'cannot contain control characters'),
+        ]:
+            with self.subTest(args=args):
+                process = self.run_launch(*args)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertIn(message, process.stderr)
+        self.assertFalse(self.data_home.exists())
 
 
 if __name__ == '__main__':

@@ -48,6 +48,8 @@ Subcommands:
 | `-P` / `--no-preset` | Start without selecting a preset; base configuration can still apply. |
 | `--config FILE` | Override `FG_CONFIG` or the default configuration file. |
 | `--checkout DIR` | Use the built KernelShark in this FuncGraph checkout; omit when running the checkout's `./fgreport`. |
+| `--install-desktop` | Add or refresh the application menu entry for the current user; do not pass a trace. Requires a built KernelShark. With `update-mime-database` and `update-desktop-database`, also registers **Open With** for trace-cmd recordings by file signature. Explicit `--config`, `--preset` or `--no-preset` become shortcut options; shell environment overrides are not saved. |
+| `--uninstall-desktop` | Remove the current user's menu entry and trace file-manager integration. Does not require a build and does not accept trace, config or preset options. |
 | `-h` / `--help` | Show launcher options. |
 
 ## fgcapture

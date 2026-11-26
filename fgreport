@@ -24,10 +24,14 @@ Use --report-mode single --text for eager Full Text even on large inputs.
 """
 import argparse
 import configparser
+from contextlib import suppress
 import os
+from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import webbrowser
 
 from fglib.constants import PROJECT_DIR
@@ -116,6 +120,93 @@ def cmd_presets(_argv):
             print(f'      {k} = {v}')
 
 
+KERNELSHARK_DESKTOP_ID = 'io.github.pengdonglin137.FuncGraph.KernelShark'
+KERNELSHARK_TRACE_MIME = 'application/x-funcgraph-trace-cmd'
+
+
+def write_desktop_file(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as output:
+            temp = Path(output.name)
+            output.write(text)
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            with suppress(OSError):
+                temp.unlink(missing_ok=True)
+
+
+def refresh_desktop_database(tool, directory):
+    try:
+        subprocess.run([tool, str(directory)], check=True)
+        return True
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f'fgreport: could not refresh desktop file associations: {error}', file=sys.stderr)
+        return False
+
+
+def kernelshark_desktop_entry(parser, command=None):
+    data_home = os.environ.get('XDG_DATA_HOME', '')
+    data = Path(data_home) if os.path.isabs(data_home) else Path.home() / '.local/share'
+    applications = data / 'applications'
+    mime = data / 'mime'
+    entry = applications / f'{KERNELSHARK_DESKTOP_ID}.desktop'
+    package = mime / 'packages' / f'{KERNELSHARK_DESKTOP_ID}.xml'
+    mime_tool = shutil.which('update-mime-database')
+    desktop_tool = shutil.which('update-desktop-database')
+    try:
+        if command is None:
+            had_file_support = package.is_file()
+            entry.unlink(missing_ok=True)
+            package.unlink(missing_ok=True)
+            if mime_tool and mime.is_dir():
+                refresh_desktop_database(mime_tool, mime)
+            if desktop_tool and applications.is_dir():
+                refresh_desktop_database(desktop_tool, applications)
+            if had_file_support and not (mime_tool and desktop_tool):
+                print('fgreport: a desktop database tool is missing; cached associations may remain until refreshed.',
+                      file=sys.stderr)
+            print(f'Removed the KernelShark (FuncGraph) desktop integration: {entry}')
+            return
+        if any(ord(char) < 32 for arg in command for char in arg):
+            parser.error('Desktop launcher paths and options cannot contain control characters.')
+        escapes = str.maketrans({'\\': '\\\\', '"': '\\"', '`': '\\`', '$': '\\$', '%': '%%'})
+        exec_line = ' '.join('"' + arg.translate(escapes) + '"' for arg in command).replace('\\', '\\\\')
+        file_support = False
+        if mime_tool and desktop_tool:
+            magic = ''.join(f'\\x{byte:02x}' for byte in MAGIC)
+            write_desktop_file(package,
+                               '<?xml version="1.0" encoding="UTF-8"?>\n'
+                               '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+                               f'  <mime-type type="{KERNELSHARK_TRACE_MIME}">\n'
+                               '    <comment>trace-cmd recording</comment>\n'
+                               '    <magic priority="80">\n'
+                               f'      <match type="string" value="{magic}" offset="0"/>\n'
+                               '    </magic>\n'
+                               '  </mime-type>\n'
+                               '</mime-info>\n')
+            file_support = refresh_desktop_database(mime_tool, mime)
+        else:
+            print('fgreport: file-manager integration needs update-mime-database and update-desktop-database; '
+                  'install those tools and re-run --install-desktop to enable it.', file=sys.stderr)
+        desktop = ('[Desktop Entry]\nType=Application\nName=KernelShark (FuncGraph)\n'
+                   'Comment=Inspect trace-cmd recordings with FuncGraph\n'
+                   'Comment[zh_CN]=在 KernelShark 中分析内核追踪记录\n'
+                   'Icon=utilities-system-monitor\nTerminal=false\nCategories=Development;Profiling;\n')
+        if file_support:
+            desktop += f'Exec={exec_line} -- %f\nMimeType={KERNELSHARK_TRACE_MIME};\n'
+        else:
+            desktop += f'Exec={exec_line}\n'
+        write_desktop_file(entry, desktop)
+        print(f'Added KernelShark (FuncGraph) to your application menu: {entry}')
+        if desktop_tool and refresh_desktop_database(desktop_tool, applications) and file_support:
+            print('In the file manager, open a trace-cmd recording with KernelShark (FuncGraph).')
+    except (OSError, UnicodeError) as error:
+        parser.error(f'Cannot update the KernelShark desktop integration: {error}')
+
+
 def cmd_kernelshark(argv):
     parser = argparse.ArgumentParser(prog='fgreport kernelshark',
                                      description='Open a trace-cmd recording in the bundled KernelShark desktop UI.',
@@ -126,7 +217,16 @@ def cmd_kernelshark(argv):
     preset.add_argument('-P', '--no-preset', action='store_true', help='start without selecting a preset')
     parser.add_argument('--config', metavar='FILE', help='override $FG_CONFIG or the default configuration file')
     parser.add_argument('--checkout', metavar='DIR', help='use the bundled build in this FuncGraph checkout')
+    desktop = parser.add_mutually_exclusive_group()
+    desktop.add_argument('--install-desktop', action='store_true', help='add application menu and trace file-manager integration')
+    desktop.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration for the current user')
     options = parser.parse_args(argv)
+    if (options.install_desktop or options.uninstall_desktop) and options.trace is not None:
+        parser.error('Desktop launcher registration does not take a trace file.')
+    if options.uninstall_desktop:
+        if options.config is not None or options.preset is not None or options.no_preset:
+            parser.error('--uninstall-desktop does not take config or preset options.')
+        return kernelshark_desktop_entry(parser)
 
     root = os.path.abspath(options.checkout or PROJECT_DIR)
     source = os.path.join(root, 'build', 'kernelshark-upstream', 'current', 'source')
@@ -141,11 +241,24 @@ def cmd_kernelshark(argv):
         parser.error(f'Bundled KernelShark is unavailable. {hint}')
 
     env = os.environ.copy()
-    config = options.config or env.get('FG_CONFIG')
+    config = options.config if options.install_desktop else options.config or env.get('FG_CONFIG')
     if config:
         if not os.path.isfile(config) or not os.access(config, os.R_OK):
             parser.error(f'Cannot read config: {config}')
-        env['FG_CONFIG'] = os.path.realpath(config)
+        config = os.path.realpath(config)
+        env['FG_CONFIG'] = config
+    if options.install_desktop:
+        launcher = os.path.join(root, 'fgreport')
+        if not os.path.isfile(launcher):
+            parser.error(f'Cannot find the FuncGraph launcher: {launcher}')
+        shortcut = [sys.executable, launcher, 'kernelshark', f'--checkout={root}']
+        if config:
+            shortcut.append(f'--config={config}')
+        if options.no_preset:
+            shortcut.append('--no-preset')
+        elif options.preset:
+            shortcut.append(f'--preset={options.preset}')
+        return kernelshark_desktop_entry(parser, shortcut)
     if options.no_preset:
         env.pop('FG_PRESET', None)
         env['FUNCGRAPH_KERNELSHARK_NO_PRESET'] = '1'

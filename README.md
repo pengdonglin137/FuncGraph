@@ -75,6 +75,8 @@ Skip capture and use the command for your input below. Without capture access, y
 | uftrace recording directory | `fgreport --open --uftrace capture.data`; don't pass the directory as a trace file. | FuncGraph's patched uftrace, selected automatically when bundled. |
 | FuncGraph uftrace JSONL export | `fgreport --open capture.jsonl` | No local uftrace needed; not an arbitrary upstream JSON format. |
 
+**Prefer the desktop UI?** With the [optional KernelShark build](integrations/kernelshark/README.md#build-the-bundled-ui--构建仓库自带的界面), use `./fgreport kernelshark trace.dat`, or [set up the application menu and open recordings from your file manager](integrations/kernelshark/README.md#application-menu--应用菜单).
+
 ### Optional: save a kernel preset
 
 If you often analyze traces from the same kernel, use `fgreport init` to save the `vmlinux` and source paths **matching the kernel that ran during capture**. `target` is a name you choose; replace the example paths with your own:

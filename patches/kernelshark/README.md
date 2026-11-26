@@ -37,6 +37,16 @@
 | `0031-filter-events-by-recorded-cpu.patch` | Events 提供独立 CPU 下拉筛选，使用原始行映射保留精确选择和隐藏行预览。 |
 | `0032-filter-events-by-recorded-type.patch` | Events 下拉框只列记录中实际出现的事件类型，并可与 CPU 和原生筛选叠加。 |
 | `0033-reveal-events-hidden-by-local-filters.patch` | 隐藏事件预览说明筛选原因，并可只清除挡住该行的 Events 本地筛选。 |
+| `0034-use-flat-events-row-mapping.patch` | Events 只为可见事件建立顺序行映射；没有筛选时直接使用原始行号，切换筛选保留阅读位置。 |
+| `0035-avoid-rebuilding-unchanged-filter-indexes.patch` | 原生筛选只检查已启用的过滤条件；若轨道可见性不变，则复用 CPU 索引。仅可见性变化时也复用任务索引。 |
+| `0036-index-native-cpu-collections-in-one-pass.patch` | 多 CPU 记录共用一次扫描来分组候选行，再按原算法生成每个 CPU 的索引区间；不改变轨道事件和行号。 |
+| `0037-refresh-only-cpus-with-visibility-changes.patch` | 原生筛选和清除筛选只重建轨道可见性实际变化的 CPU 索引；其他 CPU 和记录复用现有索引。 |
+| `0038-open-recent-traces-from-start-page.patch` | 空窗口提供打开文件和最近记录；已有记录时可从 File 菜单切换，不自动载入历史记录。 |
+| `0039-collapse-cpu-tracks-without-filtering.patch` | 折叠独立的 CPU 轨道，不改变筛选或已选 CPU；同步任务轨道、标记和滚动坐标。 |
+| `0040-finish-trace-loading-on-reader-notification.patch` | 打开、追加和恢复会话由后台读取完成通知驱动；仅慢读取显示进度，追加失败保留已有数据。 |
+| `0041-bound-events-initial-column-fit.patch` | Events 初始列宽每列只测量最多 96 行，保留表头双击的手动适配精度。 |
+| `0042-recognize-trace-cmd-files-by-signature.patch` | 按文件头识别 trace-cmd；允许打开 `.data` 或无后缀的真实记录，不再假定所有 `.dat` 都是内核追踪。 |
+| `0043-extend-events-toolbar.patch` | 允许插件在 Events 工具区添加操作，并按窗口宽度调整布局。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

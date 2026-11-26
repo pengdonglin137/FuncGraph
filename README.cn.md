@@ -73,6 +73,8 @@ fgreport --open kernel.txt
 | uftrace 采集目录 | `fgreport --open --uftrace capture.data`；目录不能当普通文件传入。 | FuncGraph 补丁版 uftrace；安装包内置时自动选用。 |
 | FuncGraph uftrace JSONL 导出 | `fgreport --open capture.jsonl` | 无需本机 uftrace；并非任意上游 JSON 格式。 |
 
+**想用桌面界面？** [构建可选的 KernelShark](integrations/kernelshark/README.md#build-the-bundled-ui--构建仓库自带的界面)后，运行 `./fgreport kernelshark trace.dat`，也可[添加应用菜单入口，并从文件管理器右键打开记录](integrations/kernelshark/README.md#application-menu--应用菜单)。
+
 ### 可选：保存内核预设
 
 经常分析同一内核的 trace 时，用 `fgreport init` 保存**与采集时运行的内核匹配**的 `vmlinux` 和源码路径。`target` 是自选名称，把示例路径换成实际路径：

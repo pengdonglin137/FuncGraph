@@ -1,0 +1,342 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -23,7 +23,10 @@
+ #include <QKeyEvent>
+ #include <QMenuBar>
+ #include <QLabel>
++#include <QListWidget>
+ #include <QLocalSocket>
++#include <QPushButton>
++#include <QScopedValueRollback>
+ 
+ // KernelShark
+ #include "libkshark.h"
+@@ -34,6 +37,9 @@
+ 
+ using namespace KsWidgetsLib;
+ 
++static constexpr int RecentTraceLimit = 8;
++static const auto RecentTraceKey = QStringLiteral("funcgraph/recentTraces");
++
+ /** Create KernelShark Main window. */
+ KsMainWindow::KsMainWindow(QWidget *parent)
+ : QMainWindow(parent),
+@@ -87,7 +93,10 @@
+ 
+ 	_splitter.addWidget(&_graph);
+ 	_initTraceDetails();
+-	setCentralWidget(&_splitter);
++	_initStartPage();
++	_workspace.addWidget(&_startPage);
++	_workspace.addWidget(&_splitter);
++	setCentralWidget(&_workspace);
+ 
+ 	/*
+ 	 * Add Status bar. First of all remove the bottom margins of the table
+@@ -161,9 +170,125 @@
+ 	_lastConfFilePath = _settings.value("confPath").toString();
+ 	_lastPluginFilePath = _settings.value("pluginPath").toString();
+ 
++	_refreshRecentTraces();
+ 	_resizeEmpty();
+ }
+ 
++void KsMainWindow::_initStartPage()
++{
++	_startPage.setObjectName(QStringLiteral("trace-start-page"));
++	auto *layout = new QVBoxLayout(&_startPage);
++	const int margin = FONT_HEIGHT;
++	layout->setContentsMargins(margin, margin, margin, margin);
++	layout->setSpacing(qMax(6, margin / 2));
++	auto *title = new QLabel(tr("Open a trace"), &_startPage);
++	auto font = title->font();
++	font.setPixelSize(qMax(22, margin * 3 / 2));
++	font.setBold(true);
++	title->setFont(font);
++	layout->addWidget(title);
++	auto *description = new QLabel(tr("Inspect CPU activity, events and function calls in a trace-cmd recording."), &_startPage);
++	description->setWordWrap(true);
++	layout->addWidget(description);
++	auto *open = new QPushButton(tr("Open Trace File…"), &_startPage);
++	open->setObjectName(QStringLiteral("trace-start-open"));
++	open->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
++	connect(open, &QPushButton::clicked, &_openAction, &QAction::trigger);
++	layout->addWidget(open, 0, Qt::AlignLeft);
++	auto *recentTitle = new QLabel(tr("Recent traces"), &_startPage);
++	font = recentTitle->font();
++	font.setBold(true);
++	recentTitle->setFont(font);
++	layout->addWidget(recentTitle);
++	_recentHint = new QLabel(&_startPage);
++	_recentHint->setWordWrap(true);
++	layout->addWidget(_recentHint);
++	_recentTraces = new QListWidget(&_startPage);
++	_recentTraces->setObjectName(QStringLiteral("trace-start-recent"));
++	_recentTraces->setAccessibleName(tr("Recent traces"));
++	_recentTraces->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
++	_recentTraces->setTextElideMode(Qt::ElideMiddle);
++	layout->addWidget(_recentTraces, 1);
++	connect(_recentTraces, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
++		_openRecentTrace(item->data(Qt::UserRole).toString());
++	});
++}
++
++QStringList KsMainWindow::_recentTracePaths()
++{
++	_settings.sync();
++	return QStringList(_settings.value(RecentTraceKey).toStringList().mid(0, RecentTraceLimit));
++}
++
++void KsMainWindow::_refreshRecentTraces()
++{
++	const auto paths = _recentTracePaths();
++	_recentTraces->clear();
++	_recentTraces->setEnabled(!paths.isEmpty());
++	_recentHint->setText(paths.isEmpty() ? tr("Recordings you open will appear here.") :
++			     tr("Double-click a trace or select it and press Enter."));
++	if (_recentMenu) {
++		_recentMenu->clear();
++		if (paths.isEmpty())
++			_recentMenu->addAction(tr("No recent traces"))->setEnabled(false);
++	}
++	for (const auto &path : paths) {
++		const QFileInfo file(path);
++		const auto label = tr("%1  —  %2").arg(file.fileName(), file.absolutePath());
++		auto *item = new QListWidgetItem(label, _recentTraces);
++		item->setData(Qt::UserRole, path);
++		item->setToolTip(path);
++		if (_recentMenu) {
++			auto actionText = label;
++			actionText.replace(QLatin1Char('&'), QStringLiteral("&&"));
++			auto *action = _recentMenu->addAction(actionText);
++			connect(action, &QAction::triggered, this, [this, path] { _openRecentTrace(path); }, Qt::QueuedConnection);
++			action->setToolTip(path);
++		}
++	}
++	if (_recentMenu && !paths.isEmpty()) {
++		_recentMenu->addSeparator();
++		auto *clear = _recentMenu->addAction(tr("Clear Recent Traces"));
++		connect(clear, &QAction::triggered, this, [this] {
++			_settings.sync();
++			_settings.remove(RecentTraceKey);
++			_refreshRecentTraces();
++		}, Qt::QueuedConnection);
++	}
++}
++
++void KsMainWindow::_openRecentTrace(const QString &path)
++{
++	if (_loadingTrace)
++		return;
++
++	if (QFileInfo(path).isFile()) {
++		loadDataFile(path);
++		return;
++	}
++	auto paths = _recentTracePaths();
++	if (paths.removeAll(path))
++		_settings.setValue(RecentTraceKey, paths);
++	_refreshRecentTraces();
++	statusBar()->showMessage(tr("Trace file not found: %1").arg(path), 10000);
++}
++
++void KsMainWindow::_rememberTrace(const QString &path)
++{
++	auto paths = _recentTracePaths();
++	paths.removeAll(path);
++	paths.prepend(path);
++	_settings.setValue(RecentTraceKey, QStringList(paths.mid(0, RecentTraceLimit)));
++	_lastDataFilePath = QFileInfo(path).absolutePath();
++	_refreshRecentTraces();
++}
++
++void KsMainWindow::_showTraceWorkspace(bool hasTrace)
++{
++	_workspace.setCurrentWidget(hasTrace ? static_cast<QWidget *>(&_splitter) : &_startPage);
++	_initWorkspaceSplit();
++}
++
+ void KsMainWindow::_initTraceDetails()
+ {
+ 	_traceDetailsTabs.setObjectName(QStringLiteral("trace-details-tabs"));
+@@ -317,7 +442,12 @@
+ void KsMainWindow::showEvent(QShowEvent *event)
+ {
+ 	QMainWindow::showEvent(event);
+-	if (!_traceDetailsInitialized) {
++	_initWorkspaceSplit();
++}
++
++void KsMainWindow::_initWorkspaceSplit()
++{
++	if (!_traceDetailsInitialized && isVisible() && _workspace.currentWidget() == &_splitter) {
+ 		_traceDetailsInitialized = true;
+ 		const int available = qMax(0, _splitter.height() - _splitter.handleWidth());
+ 		const int detailsHeight = available / 3;
+@@ -572,6 +702,9 @@
+ 	/* File menu */
+ 	file = menuBar()->addMenu("File");
+ 	file->addAction(&_openAction);
++	_recentMenu = file->addMenu(tr("Open Recent"));
++	_recentMenu->setObjectName(QStringLiteral("trace-open-recent"));
++	_recentMenu->setToolTipsVisible(true);
+ 	file->addAction(&_appendAction);
+ 
+ 	sessions = file->addMenu("Sessions");
+@@ -782,6 +915,9 @@
+ 
+ void KsMainWindow::_open()
+ {
++	if (_loadingTrace)
++		return;
++
+ 	QString fileName;
+ 
+ 	fileName = KsUtils::getFile(this, "Open File",
+@@ -794,6 +930,9 @@
+ 
+ void KsMainWindow::_append()
+ {
++	if (_loadingTrace)
++		return;
++
+ 	QString fileName = KsUtils::getFile(this,
+ 					    "Append File",
+ 					    "trace-cmd files (*.dat);;Text files (*.txt);;All files (*)",
+@@ -1444,7 +1583,7 @@
+ 	QDesktopServices::openUrl(bugs);
+ }
+ 
+-void KsMainWindow::_load(const QString& fileName, bool append)
++bool KsMainWindow::_load(const QString& fileName, bool append)
+ {
+ 	QString pbLabel("Loading    ");
+ 	bool loadDone = false;
+@@ -1460,7 +1599,7 @@
+ 		text.append(".");
+ 		_error(text, "loadDataErr1", true);
+ 
+-		return;
++		return false;
+ 	}
+ 
+ 	qInfo() << "Loading " << fileName;
+@@ -1518,7 +1657,9 @@
+ 
+ 	job.join();
+ 
+-	if (sd < 0 || !_data.size()) {
++	const bool loaded = sd >= 0 && _data.size() > 0;
++	_showTraceWorkspace(_data.size() > 0);
++	if (!loaded) {
+ 		QString text("File ");
+ 
+ 		text.append(fileName);
+@@ -1530,24 +1671,34 @@
+ 	pb.setValue(175);
+ 
+ 	_graph.loadData(&_data, !append);
+-	if (append)
++	if (append && loaded)
+ 		_graph.cpuReDraw(sd, KsUtils::getCPUList(sd));
+ 
+ 	pb.setValue(195);
+ 	emit traceRowsLoaded();
++	return loaded;
+ }
+ 
+ /** Load trace data for file. */
+ void KsMainWindow::loadDataFile(const QString& fileName)
+ {
++	if (_loadingTrace)
++		return;
++	QScopedValueRollback<bool> loading(_loadingTrace, true);
+ 	_mState.reset();
+-	_load(fileName, false);
+-	setWindowTitle("Kernel Shark (" + fileName + ")");
++	const auto path = QDir::cleanPath(QFileInfo(fileName).absoluteFilePath());
++	if (_load(path, false)) {
++		setWindowTitle("Kernel Shark (" + path + ")");
++		_rememberTrace(path);
++	}
+ }
+ 
+ /** Append trace data for file. */
+ void KsMainWindow::appendDataFile(const QString& fileName)
+ {
++	if (_loadingTrace)
++		return;
++	QScopedValueRollback<bool> loading(_loadingTrace, true);
+ 	kshark_entry *eMarkA(nullptr), *eMarkB(nullptr);
+ 	int rowA = _mState.markerAPos();
+ 	int rowB = _mState.markerBPos();
+@@ -1590,6 +1741,9 @@
+  */
+ void KsMainWindow::loadSession(const QString &fileName)
+ {
++	if (_loadingTrace)
++		return;
++	QScopedValueRollback<bool> loading(_loadingTrace, true);
+ 	kshark_context *kshark_ctx(nullptr);
+ 	bool loadDone = false;
+ 	struct stat st;
+@@ -1652,6 +1806,7 @@
+ 
+ 	job.join();
+ 
++	_showTraceWorkspace(_data.size() > 0);
+ 	_view.loadData(&_data);
+ 	pb.setValue(155);
+ 
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -28,6 +28,9 @@
+ #include "KsSession.hpp"
+ #include "KsUtils.hpp"
+ 
++class QListWidget;
++class QLabel;
++
+ /**
+  * The KsMainWindow class provides Main window for the KernelShark GUI.
+  */
+@@ -146,6 +149,12 @@
+ 	bool eventFilter(QObject *object, QEvent *event) override;
+ 
+ private:
++	QStackedWidget	_workspace;
++	QWidget		_startPage;
++	QListWidget	*_recentTraces = nullptr;
++	QLabel		*_recentHint = nullptr;
++	QMenu		*_recentMenu = nullptr;
++	bool		_loadingTrace = false;
+ 	QSplitter	_splitter;
+ 	QWidget		_traceDetails;
+ 	QTabBar		_traceDetailsTabs;
+@@ -253,7 +262,14 @@
+ 
+ 	bool	_updateSessionSize;
+ 
+-	void _load(const QString& fileName, bool append);
++	bool _load(const QString& fileName, bool append);
++	void _initStartPage();
++	void _showTraceWorkspace(bool hasTrace);
++	void _initWorkspaceSplit();
++	QStringList _recentTracePaths();
++	void _refreshRecentTraces();
++	void _openRecentTrace(const QString &path);
++	void _rememberTrace(const QString &path);
+ 
+ 	void _open();
+ 
+@@ -332,7 +348,7 @@
+ 
+ 	void _updateSession();
+ 
+-	inline void _resizeEmpty() {resize(SCREEN_WIDTH * .5, FONT_HEIGHT * 3);}
++	inline void _resizeEmpty() {resize(SCREEN_WIDTH * .5, FONT_HEIGHT * 27);}
+ 
+ 	void _error(const QString &text,
+ 		    const QString &errCode,

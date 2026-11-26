@@ -3530,6 +3530,19 @@ public:
         connect(window->viewPtr(), &KsTraceViewer::select, this, select);
 #if defined(KS_HAS_EVENT_MENU_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
         connect(window->viewPtr(), &KsTraceViewer::prepareEventContextMenu, this, &Timeline::prepareEventInspection);
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+        auto *viewer = window->viewPtr();
+        inspectButton = new QToolButton(viewer);
+        inspectButton->setObjectName(QStringLiteral("funcgraph-inspect-selected-event"));
+        inspectButton->setText(QStringLiteral("Inspect"));
+        inspectButton->setAccessibleName(QStringLiteral("Inspect selected event in FuncGraph"));
+        inspectButton->setFocusPolicy(Qt::StrongFocus);
+        viewer->addEventToolbarWidget(inspectButton);
+        connect(inspectButton, &QToolButton::clicked, this, &Timeline::inspectSelectedEvent);
+        connect(viewer->eventTable()->selectionModel(), &QItemSelectionModel::selectionChanged,
+                this, &Timeline::updateEventInspector);
+        updateEventInspector();
+#endif
 #endif
         auto followMarker = [this] {
             picked.reset();
@@ -3577,6 +3590,9 @@ public:
             ++eventRevision;
 #endif
 #ifdef KS_HAS_TRACE_DETAILS
+            resetEventInspector();
+#endif
+#ifdef KS_HAS_TRACE_DETAILS
             pendingEvent.reset();
 #endif
             hideHover();
@@ -3587,6 +3603,9 @@ public:
         });
         connect(window, &KsMainWindow::traceRowsLoaded, this, [this] {
             loading = false;
+#if defined(KS_HAS_EVENT_TOOLBAR_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
+            updateEventInspector();
+#endif
             if (enabled)
                 populate();
         });
@@ -3605,6 +3624,7 @@ public:
             ++eventRevision;
 #endif
 #ifdef KS_HAS_TRACE_DETAILS
+            resetEventInspector();
             pendingEvent.reset();
 #endif
             clearCatalog();
@@ -3631,6 +3651,9 @@ public:
 
     ~Timeline() override
     {
+#if defined(KS_HAS_EVENT_TOOLBAR_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
+        delete inspectButton.data();
+#endif
         if (rankWorker) {
             rankWorker->disconnect(this);
             rankWorker->wait();
@@ -6200,66 +6223,162 @@ private:
 #endif
 
 #ifdef KS_HAS_TRACE_DETAILS
+    void resetEventInspector()
+    {
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
-    void prepareEventInspection(QMenu *menu, size_t row)
+        inspectionTypes.clear();
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+        updateEventInspector();
+#endif
+#endif
+    }
+
+#ifdef KS_HAS_EVENT_MENU_EXTENSION
+    enum class InspectionKind { None, Call, Wait, Switch };
+    struct InspectionTypes { int entry, retaddr, exit; SchedulingEvents sched; };
+    struct InspectionChoices { InspectionKind kind; int previous = 0, next = 0; };
+
+    const kshark_entry *inspectableEntry(ssize_t row) const
     {
         const auto *data = window->traceDataStore();
-        if (loading || row >= size_t(data->size()))
-            return;
+        if (loading || row < 0 || row >= data->size())
+            return nullptr;
         const auto *entry = data->rows()[row];
+        return entry->event_id >= 0 ? entry : nullptr;
+    }
+
+    InspectionKind inspectionKind(const kshark_entry *entry)
+    {
+        if (!entry)
+            return InspectionKind::None;
         kshark_context *context = nullptr;
-        if (entry->event_id < 0 || !kshark_instance(&context))
-            return;
-        const auto events = streamEvents(context, entry->stream_id);
-        const auto addAction = [this, row](QMenu *parent, const QString &label, const char *name, int targetPid, bool wait) {
-            auto *action = parent->addAction(label, this, [this, inspection = EventInspection{ssize_t(row), targetPid, wait, true},
-                                                         revision = eventRevision] {
-                if (revision == eventRevision)
-                    requestEventInspection(inspection);
-            });
-            action->setObjectName(QString::fromLatin1(name));
-        };
+        auto types = inspectionTypes.constFind(entry->stream_id);
+        if (types == inspectionTypes.cend()) {
+            if (!kshark_instance(&context))
+                return InspectionKind::None;
+            const auto events = streamEvents(context, entry->stream_id);
+            types = inspectionTypes.insert(entry->stream_id, {events.entry, events.retaddrEntry, events.exit,
+                                                               schedulingEvents(events.tep)});
+        }
         const int id = entry->event_id;
-        if (entry->pid > 0 && (id == events.entry || id == events.retaddrEntry || id == events.exit)) {
-            menu->addSeparator();
-            addAction(menu, QStringLiteral("Inspect call in FuncGraph"), "funcgraph-inspect-event", entry->pid, false);
-            return;
-        }
-        const auto sched = schedulingEvents(events.tep);
-        if (sched.sw < 0 || (id != sched.sw && id != sched.reason && !sched.isWake(id)))
-            return;
-        int previous = 0, next = 0;
-        {
-            InputLock lock(events.stream->input_mutex);
-            const auto record = readExactRecordLocked(events.stream, entry);
-            auto *event = tep_find_event(events.tep, id);
-            if (!record || !event || tep_data_type(events.tep, record.get()) != id)
-                return;
-            const auto taskFromField = [&](const char *name) {
-                unsigned long long value;
-                return field(event, record.get(), name, value) && value <= std::numeric_limits<int>::max() ? int(value) : 0;
-            };
-            if (id == sched.sw) {
-                previous = taskFromField("prev_pid");
-                next = taskFromField("next_pid");
-            } else {
-                next = taskFromField("pid");
-            }
-        }
-        if ((!previous && !next) || (id == sched.sw && previous == next))
+        if (entry->pid > 0 && (id == types->entry || id == types->retaddr || id == types->exit))
+            return InspectionKind::Call;
+        if (types->sched.canAffectWait(id))
+            return id == types->sched.sw ? InspectionKind::Switch : InspectionKind::Wait;
+        return InspectionKind::None;
+    }
+
+    InspectionChoices eventInspectionChoices(ssize_t row)
+    {
+        const auto *entry = inspectableEntry(row);
+        const auto kind = inspectionKind(entry);
+        if (kind == InspectionKind::None)
+            return {kind};
+        if (kind == InspectionKind::Call)
+            return {kind, 0, entry->pid};
+        kshark_context *context = nullptr;
+        if (!kshark_instance(&context))
+            return {kind};
+        auto *stream = kshark_get_data_stream(context, entry->stream_id);
+        auto *tep = stream && kshark_is_tep(stream) ? kshark_get_tep(stream) : nullptr;
+        if (!tep)
+            return {kind};
+        const auto id = entry->event_id;
+        InputLock lock(stream->input_mutex);
+        const auto record = readExactRecordLocked(stream, entry);
+        auto *event = tep_find_event(tep, id);
+        if (!record || !event || tep_data_type(tep, record.get()) != id)
+            return {kind};
+        const auto taskFromField = [&](const char *name) {
+            unsigned long long value;
+            return field(event, record.get(), name, value) && value <= std::numeric_limits<int>::max() ? int(value) : 0;
+        };
+        if (kind == InspectionKind::Wait)
+            return {kind, 0, taskFromField("pid")};
+        const auto previous = taskFromField("prev_pid"), next = taskFromField("next_pid");
+        return previous != next ? InspectionChoices{kind, previous, next} : InspectionChoices{kind};
+    }
+
+    void addEventInspectionAction(QMenu *parent, const QString &label, const char *name, EventInspection inspection)
+    {
+        auto *action = parent->addAction(label, this, [this, inspection, revision = eventRevision] {
+            if (revision == eventRevision)
+                requestEventInspection(inspection);
+        });
+        action->setObjectName(QString::fromLatin1(name));
+    }
+
+    void addSwitchInspectionActions(QMenu *menu, ssize_t row, const InspectionChoices &choices)
+    {
+        if (choices.previous)
+            addEventInspectionAction(menu, QStringLiteral("Switch-out · PID %1").arg(choices.previous),
+                                     "funcgraph-inspect-switch-out", {row, choices.previous, true, true});
+        if (choices.next)
+            addEventInspectionAction(menu, QStringLiteral("Switch-in · PID %1").arg(choices.next),
+                                     "funcgraph-inspect-switch-in", {row, choices.next, true, true});
+    }
+
+    void prepareEventInspection(QMenu *menu, size_t row)
+    {
+        const auto choices = eventInspectionChoices(ssize_t(row));
+        if (!choices.previous && !choices.next)
             return;
         menu->addSeparator();
-        const auto title = QStringLiteral("Inspect wait in FuncGraph");
-        if (id != sched.sw) {
-            addAction(menu, title, "funcgraph-inspect-wait", next, true);
+        if (choices.kind == InspectionKind::Call) {
+            addEventInspectionAction(menu, QStringLiteral("Inspect call in FuncGraph"), "funcgraph-inspect-event",
+                                     {ssize_t(row), choices.next, false, true});
+        } else if (choices.kind == InspectionKind::Wait) {
+            addEventInspectionAction(menu, QStringLiteral("Inspect wait in FuncGraph"), "funcgraph-inspect-wait",
+                                     {ssize_t(row), choices.next, true, true});
         } else {
-            auto *tasksMenu = menu->addMenu(title);
-            if (previous)
-                addAction(tasksMenu, QStringLiteral("Switch-out · PID %1").arg(previous), "funcgraph-inspect-switch-out", previous, true);
-            if (next)
-                addAction(tasksMenu, QStringLiteral("Switch-in · PID %1").arg(next), "funcgraph-inspect-switch-in", next, true);
+            auto *tasks = menu->addMenu(QStringLiteral("Inspect wait in FuncGraph"));
+            addSwitchInspectionActions(tasks, ssize_t(row), choices);
         }
     }
+
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+    void updateEventInspector()
+    {
+        if (!inspectButton)
+            return;
+        if (inspectMenu)
+            inspectMenu->close();
+        const auto kind = inspectionKind(inspectableEntry(window->viewPtr()->selectedRow()));
+        inspectButton->setEnabled(kind != InspectionKind::None);
+        QString hint;
+        switch (kind) {
+        case InspectionKind::Call: hint = QStringLiteral("Inspect the recorded call in FuncGraph"); break;
+        case InspectionKind::Wait: hint = QStringLiteral("Inspect the recorded wait in FuncGraph"); break;
+        case InspectionKind::Switch: hint = QStringLiteral("Choose the switch-out or switch-in task to inspect"); break;
+        case InspectionKind::None: hint = QStringLiteral("Select a function or scheduling event to inspect in FuncGraph"); break;
+        }
+        inspectButton->setToolTip(hint);
+    }
+
+    void inspectSelectedEvent()
+    {
+        if (window->graphPtr()->isBusy())
+            return;
+        const auto row = window->viewPtr()->selectedRow();
+        const auto choices = eventInspectionChoices(row);
+        if (!choices.previous && !choices.next) {
+            window->statusBar()->showMessage(QStringLiteral("No task to inspect in the selected event"), 4000);
+            return;
+        }
+        if (choices.kind != InspectionKind::Switch) {
+            requestEventInspection({row, choices.next, choices.kind == InspectionKind::Wait, true});
+            return;
+        }
+        if (inspectMenu)
+            inspectMenu->close();
+        auto *menu = new QMenu(inspectButton);
+        menu->setObjectName(QStringLiteral("funcgraph-inspect-switch-tasks"));
+        inspectMenu = menu;
+        connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+        addSwitchInspectionActions(menu, row, choices);
+        menu->popup(inspectButton->mapToGlobal(QPoint(0, inspectButton->height())));
+    }
+#endif
 #endif
 
     void requestEventInspection(const EventInspection &event)
@@ -6593,6 +6712,13 @@ private:
 #endif
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
     quint64 eventRevision = 0;
+#ifdef KS_HAS_TRACE_DETAILS
+    QHash<int, InspectionTypes> inspectionTypes;
+#ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
+    QPointer<QToolButton> inspectButton;
+    QPointer<QMenu> inspectMenu;
+#endif
+#endif
 #endif
     Phase phase = Phase::Idle;
     QTimer indexTimer;

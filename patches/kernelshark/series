@@ -31,3 +31,13 @@
 0031-filter-events-by-recorded-cpu.patch
 0032-filter-events-by-recorded-type.patch
 0033-reveal-events-hidden-by-local-filters.patch
+0034-use-flat-events-row-mapping.patch
+0035-avoid-rebuilding-unchanged-filter-indexes.patch
+0036-index-native-cpu-collections-in-one-pass.patch
+0037-refresh-only-cpus-with-visibility-changes.patch
+0038-open-recent-traces-from-start-page.patch
+0039-collapse-cpu-tracks-without-filtering.patch
+0040-finish-trace-loading-on-reader-notification.patch
+0041-bound-events-initial-column-fit.patch
+0042-recognize-trace-cmd-files-by-signature.patch
+0043-extend-events-toolbar.patch

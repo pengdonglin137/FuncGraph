@@ -48,6 +48,8 @@
 | `-P` / `--no-preset` | 启动时不选预设；基础配置仍可生效。 |
 | `--config FILE` | 覆盖 `FG_CONFIG` 或默认配置文件。 |
 | `--checkout DIR` | 使用指定 FuncGraph 仓库中已构建的 KernelShark；运行仓库的 `./fgreport` 时可省略。 |
+| `--install-desktop` | 为当前用户添加或更新应用菜单入口，不传 trace 路径。需要已构建的 KernelShark。有 `update-mime-database` 和 `update-desktop-database` 时，还会按文件头为 trace-cmd 记录注册右键「打开方式」。显式传入的 `--config`、`--preset` 或 `--no-preset` 会写入快捷方式，不保存 shell 环境变量。 |
+| `--uninstall-desktop` | 移除当前用户的应用菜单入口和文件管理器集成，不要求已构建，也不接受 trace、配置或预设选项。 |
 | `-h` / `--help` | 显示启动选项。 |
 
 ## fgcapture

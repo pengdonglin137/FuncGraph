@@ -1,0 +1,267 @@
+diff --git a/src/KsGLWidget.cpp b/src/KsGLWidget.cpp
+--- a/src/KsGLWidget.cpp
++++ b/src/KsGLWidget.cpp
+@@ -205,6 +205,7 @@
+ /** Reset (empty) the widget. */
+ void KsGLWidget::reset()
+ {
++	_cpuTracksExpanded = true;
+ 	_taskExtensionRect = {};
+ 	_streamPlots.clear();
+ 	_comboPlots.clear();
+@@ -212,6 +213,46 @@
+ 	_model.reset();
+ }
+ 
++int KsGLWidget::configuredCpuTrackCount() const
++{
++	int count = 0;
++	for (const auto &plots : _streamPlots)
++		count += plots._cpuList.count();
++	return count;
++}
++
++int KsGLWidget::setCpuTracksExpanded(bool expanded, int scrollTop)
++{
++	if (_cpuTracksExpanded == expanded)
++		return scrollTop;
++
++	const bool wasExpanded = _cpuTracksExpanded;
++	_cpuTracksExpanded = expanded;
++	int previousTop = _plotTopMargin(), nextTop = previousTop;
++	if (scrollTop <= previousTop)
++		return scrollTop;
++
++	const int stride = KS_GRAPH_HEIGHT + _vSpacing;
++	for (auto it = _streamPlots.cbegin(); it != _streamPlots.cend(); ++it) {
++		const int cpuHeight = it->_cpuList.count() * stride;
++		if (wasExpanded && scrollTop < previousTop + cpuHeight)
++			return nextTop;
++
++		if (wasExpanded)
++			previousTop += cpuHeight;
++		else
++			nextTop += cpuHeight;
++
++		const int tasksHeight = it->_taskList.count() * stride +
++			(it.key() == _extensionStream ? taskExtensionHeight() : 0);
++		if (scrollTop < previousTop + tasksHeight)
++			break;
++		previousTop += tasksHeight;
++		nextTop += tasksHeight;
++	}
++	return nextTop + scrollTop - previousTop;
++}
++
+ void KsGLWidget::setTaskExtension(int stream, int pid, int height)
+ {
+ 	_extensionStream = stream;
+@@ -247,7 +288,7 @@
+ 		if (!kshark_get_data_stream(context, plots.key()))
+ 			continue;
+ 
+-		base += plots->_cpuList.size() * stride;
++		base += _visibleCpuCount(plots.value()) * stride;
+ 		if (plots.key() == _extensionStream) {
+ 			const int position = plots->_taskList.indexOf(_extensionPid);
+ 			return position < 0 ? -1 : base + position * stride + 4;
+@@ -662,9 +703,11 @@
+ 	mark->_mark.setTaskVisible(false);
+ 	mark->_mark.setComboVisible(false);
+ 
+-	for (int i = 0; i < _streamPlots[sd]._cpuList.count(); ++i) {
+-		if (_streamPlots[sd]._cpuList[i] == e->cpu) {
+-			mark->_mark.setCPUY(_streamPlots[sd]._cpuGraphs[i]->base());
++	const auto &plots = _streamPlots[sd];
++	const int cpuCount = qMin(_visibleCpuCount(plots), plots._cpuGraphs.count());
++	for (int i = 0; i < cpuCount; ++i) {
++		if (plots._cpuList[i] == e->cpu && plots._cpuGraphs[i]) {
++			mark->_mark.setCPUY(plots._cpuGraphs[i]->base());
+ 			mark->_mark.setCPUVisible(true);
+ 		}
+ 	}
+@@ -843,8 +886,8 @@
+ 		sd = it.key();
+ 		/* Create CPU graphs according to the cpuList. */
+ 		it.value()._cpuGraphs = {};
+-		for (auto const &cpu: it.value()._cpuList) {
+-			g = lamAddGraph(sd, _newCPUGraph(sd, cpu), _vSpacing);
++		for (int cpuIndex = 0; cpuIndex < _visibleCpuCount(it.value()); ++cpuIndex) {
++			g = lamAddGraph(sd, _newCPUGraph(sd, it->_cpuList[cpuIndex]), _vSpacing);
+ 			it.value()._cpuGraphs.append(g);
+ 		}
+ 
+@@ -904,7 +947,7 @@
+ 		if (!stream)
+ 			continue;
+ 
+-		for (int g = 0; g < it.value()._cpuList.count(); ++g) {
++		for (int g = 0; g < _visibleCpuCount(it.value()); ++g) {
+ 			cppArgv._graph = it.value()._cpuGraphs[g];
+ 			draw_handlers = stream->draw_handlers;
+ 			while (draw_handlers) {
+@@ -1354,8 +1397,10 @@
+ 	*sd = *cpu = *pid = -1;
+ 
+ 	for (auto it = _streamPlots.constBegin(); it != _streamPlots.constEnd(); ++it) {
+-		n = it.value()._cpuList.count();
++		n = qMin(_visibleCpuCount(it.value()), it->_cpuGraphs.count());
+ 		for (int i = 0; i < n; ++i) {
++			if (!it->_cpuGraphs[i])
++				continue;
+ 			base = it.value()._cpuGraphs[i]->base();
+ 			if (base - KS_GRAPH_HEIGHT < contentY && contentY < base) {
+ 				*sd = it.key();
+diff --git a/src/KsGLWidget.hpp b/src/KsGLWidget.hpp
+--- a/src/KsGLWidget.hpp
++++ b/src/KsGLWidget.hpp
+@@ -143,7 +143,7 @@
+ 		auto it = _streamPlots.find(sd);
+ 		if (it != _streamPlots.end())
+ 			return it.value()._taskList.count() +
+-			       it.value()._cpuList.count();
++			       _visibleCpuCount(it.value());
+ 		return 0;
+ 	}
+ 
+@@ -156,10 +156,15 @@
+ 		int count(0);
+ 		for (auto const &s: _streamPlots)
+ 			count += s._taskList.count() +
+-				 s._cpuList.count();
++				 _visibleCpuCount(s);
+ 		return count;
+ 	}
+ 
++#define KS_HAS_CPU_TRACK_COLLAPSE 1
++	bool cpuTracksExpanded() const { return _cpuTracksExpanded; }
++	int configuredCpuTrackCount() const;
++	int setCpuTracksExpanded(bool expanded, int scrollTop);
++
+ 	/** Get the number of plots in Combos. */
+ 	int comboGraphCount() const {
+ 		int count(0);
+@@ -258,6 +263,11 @@
+ 	void updateView(size_t pos, bool mark);
+ 
+ private:
++	bool _cpuTracksExpanded = true;
++	int _visibleCpuCount(const KsPerStreamPlots &plots) const
++	{
++		return _cpuTracksExpanded ? plots._cpuList.count() : 0;
++	}
+ 	int _extensionStream = -1, _extensionPid = -1, _extensionHeight = 0;
+ 	int _renderTop = 0;
+ 	QRect _taskExtensionRect;
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -186,6 +186,8 @@
+ : KsWidgetsLib::KsDataWidget(parent),
+   _pointerBar(this),
+   _navigationBar(this),
++  _cpuTracksAction(this),
++  _collapsedCpuHint(this),
+   _zoomInButton("+", this),
+   _quickZoomInButton("++", this),
+   _zoomOutButton("-", this),
+@@ -220,6 +222,15 @@
+ 	_navigationBar.setMaximumHeight(FONT_HEIGHT * 1.75);
+ 	_navigationBar.setMinimumWidth(FONT_WIDTH * 90);
+ 	_navigationBar.setOrientation(Qt::Horizontal);
++	_cpuTracksAction.setObjectName(QStringLiteral("trace-cpu-tracks"));
++	_cpuTracksAction.setCheckable(true);
++	_navigationBar.addAction(&_cpuTracksAction);
++	_navigationBar.addSeparator();
++	connect(&_cpuTracksAction, &QAction::triggered, this, &KsTraceGraph::_setCpuTracksExpanded);
++	_collapsedCpuHint.setObjectName(QStringLiteral("trace-cpu-tracks-hint"));
++	_collapsedCpuHint.setText(tr("CPU tracks are collapsed. Expand CPUs or add a task plot from Events."));
++	_collapsedCpuHint.setAlignment(Qt::AlignCenter);
++	_collapsedCpuHint.setWordWrap(true);
+ 
+ 	_pointerBar.addWidget(&_labelP1);
+ 	_labelP2.setFrameStyle(QFrame::Panel | QFrame::Sunken);
+@@ -300,7 +311,8 @@
+ 	auto *plotLayout = new QVBoxLayout;
+ 	plotLayout->setSpacing(0);
+ 	plotLayout->addWidget(_timeRuler);
+-	plotLayout->addWidget(&_scrollArea);
++	plotLayout->addWidget(&_scrollArea, 1);
++	plotLayout->addWidget(&_collapsedCpuHint, 1);
+ 	_layout.addLayout(plotLayout);
+ 	this->setLayout(&_layout);
+ 	updateGeom();
+@@ -698,6 +710,16 @@
+ 					  0, 14);
+ }
+ 
++void KsTraceGraph::_setCpuTracksExpanded(bool expanded)
++{
++	auto *scroll = _scrollArea.verticalScrollBar();
++	const int top = _glWindow.setCpuTracksExpanded(expanded, scroll->value());
++	_clearPointer();
++	updateGeom();
++	scroll->setValue(top);
++	_glWindow.QWidget::update();
++}
++
+ void KsTraceGraph::_resizePlotSurface()
+ {
+ 	const int logicalHeight = _glWindow.height();
+@@ -723,6 +745,16 @@
+ {
+ 	int saWidth, saHeight, hMin;
+ 	const bool showRuler = !_glWindow.isEmpty();
++	const int cpuTracks = _glWindow.configuredCpuTrackCount();
++	const bool expanded = _glWindow.cpuTracksExpanded();
++	_cpuTracksAction.setEnabled(cpuTracks > 0);
++	_cpuTracksAction.setChecked(expanded);
++	_cpuTracksAction.setText(expanded ? tr("Collapse CPUs") : tr("Expand CPUs"));
++	_cpuTracksAction.setToolTip(expanded ? tr("Collapse %n CPU track(s) without filtering events", nullptr, cpuTracks) :
++				  tr("Expand %n CPU track(s)", nullptr, cpuTracks));
++	const bool showHint = !expanded && cpuTracks > 0 && !showRuler;
++	_collapsedCpuHint.setVisible(showHint);
++	_scrollArea.setVisible(!showHint);
+ 	_timeRuler->setVisible(showRuler);
+ 	const int rulerHeight = showRuler ? _timeRuler->height() : 0;
+ 
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -76,6 +76,7 @@
+ 	void updateGeom();
+ 	void scrollToTaskExtension();
+ 	void scrollToTaskExtensionLane(int offset);
++	QAction *cpuTracksAction() { return &_cpuTracksAction; }
+ 
+ 	void resizeEvent(QResizeEvent* event) override;
+ 
+@@ -91,6 +92,7 @@
+ 	void deselect();
+ 
+ private:
++	void _setCpuTracksExpanded(bool expanded);
+ 	void _resizePlotSurface();
+ 	void _movePlotSurface();
+ 
+@@ -125,6 +127,8 @@
+ 	QString _t2str(uint64_t sec, uint64_t usec);
+ 
+ 	QToolBar	_pointerBar, _navigationBar;
++	QAction		_cpuTracksAction;
++	QLabel		_collapsedCpuHint;
+ 
+ 	QPushButton	_zoomInButton, _quickZoomInButton;
+ 
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -792,6 +792,8 @@
+ 
+ 	/* Plot menu */
+ 	plots = menuBar()->addMenu("Plots");
++	plots->addAction(_graph.cpuTracksAction());
++	plots->addSeparator();
+ 	plots->addAction(&_cpuSelectAction);
+ 	plots->addAction(&_taskSelectAction);
+ 

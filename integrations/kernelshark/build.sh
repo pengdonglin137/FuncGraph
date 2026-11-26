@@ -62,3 +62,4 @@ install -m 755 "$build/plugin/plugin-funcgraph.so" "$source/lib/plugin-funcgraph
 ln -sfnT "${digest%% *}" "$workspace/current"
 
 printf '\nStart KernelShark: %q kernelshark [/path/to/trace.dat]\n' "$root/fgreport"
+printf 'Optional application menu entry: %q kernelshark --install-desktop\n' "$root/fgreport"
