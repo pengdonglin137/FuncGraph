@@ -89,6 +89,29 @@ void require(bool condition, const char *message)
         qFatal("%s", message);
 }
 
+QList<QComboBox *> eventSearchCombos(QWidget *bar)
+{
+    auto combos = bar->findChildren<QComboBox *>();
+    combos.removeAll(bar->findChild<QComboBox *>(QStringLiteral("trace-events-cpu")));
+    combos.removeAll(bar->findChild<QComboBox *>(QStringLiteral("trace-events-type")));
+    return combos;
+}
+
+void clickComboItem(QComboBox *combo, int item)
+{
+    combo->showPopup();
+    auto *list = combo->view();
+    const auto index = list->model()->index(item, 0);
+    require(list->isVisible() && index.isValid(), "filter popup did not open");
+    list->scrollTo(index);
+    const auto point = list->visualRect(index).center();
+    QMouseEvent press(QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(list->viewport(), &press);
+    QApplication::sendEvent(list->viewport(), &release);
+    require(combo->currentIndex() == item && !list->isVisible(), "mouse selection did not apply the filter");
+}
+
 void waitFor(const std::function<bool()> &condition, const char *message, int timeoutMs = 5000)
 {
     if (condition())
@@ -3412,7 +3435,7 @@ void verifyEventFollow(KsMainWindow &window)
     auto *follow = bar->findChild<QCheckBox *>();
     auto *search = bar->findChild<QLineEdit *>();
     auto *count = bar->findChild<QLabel *>(QStringLiteral("trace-event-search-count"));
-    const auto columns = bar->findChildren<QComboBox *>();
+    const auto columns = eventSearchCombos(bar);
     require(follow && search && count && columns.size() == 2, "missing Events search controls");
     const auto range = [&] { return std::make_pair(histo->min, histo->max); };
     const auto markerRows = [&] { return std::make_pair(markers->markerAPos(), markers->markerBPos()); };
@@ -3861,7 +3884,7 @@ void verifyHostFilters(KsMainWindow &window)
     require(toolbar, "Events has no search toolbar");
     auto *search = toolbar->findChild<QLineEdit *>();
     auto *follows = toolbar->findChild<QCheckBox *>();
-    const auto combos = toolbar->findChildren<QComboBox *>();
+    const auto combos = eventSearchCombos(toolbar);
     require(search && follows && combos.size() == 2 && combos.front()->itemText(indexColumn) == QStringLiteral("#"),
             "Events has no row-number search");
     follows->setChecked(false);
@@ -3924,7 +3947,7 @@ void verifyDenseEventSearch(KsMainWindow &window, bool compact)
     window.showTraceDetailsTab(view);
     auto *toolbar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
     require(toolbar && data->size() >= 1000000, "dense Events search needs a million trace rows");
-    const auto combos = toolbar->findChildren<QComboBox *>();
+    const auto combos = eventSearchCombos(toolbar);
     auto *search = toolbar->findChild<QLineEdit *>();
     auto *follows = toolbar->findChild<QCheckBox *>();
     auto *count = toolbar->findChild<QLabel *>(QStringLiteral("trace-event-search-count"));
@@ -4085,6 +4108,205 @@ void verifyDenseEventFilters(KsMainWindow &window)
     std::sort(clearTimes.begin(), clearTimes.end());
     qInfo("PASS dense Events filters: %zd rows, %d visible; filter p50 %.1f ms, clear p50 %.1f ms",
           data->size(), visibleRows, filterTimes[2], clearTimes[2]);
+}
+
+void verifyEventCpuFilter(KsMainWindow &window, const QString &file)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    auto *view = window.viewPtr();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(view->eventTable()->model());
+    auto *cpu = view->findChild<QComboBox *>(QStringLiteral("trace-events-cpu"));
+    auto *bar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    auto *preview = view->findChild<QLabel *>(QStringLiteral("trace-filtered-event-title"));
+    require(proxy && bar && cpu && preview && cpu->findData(0) > 0 && cpu->findData(1) > 0,
+            "fixture must expose recorded CPUs 0 and 1 in the Events dropdown");
+    const auto *histogram = window.graphPtr()->glPtr()->model()->histo();
+    const auto range = [&] { return std::make_pair(histogram->min, histogram->max); };
+    const auto checkRows = [&](int filter) {
+        int visible = 0;
+        for (int row = 0; row < data->size(); ++row) {
+            const auto *entry = data->rows()[row];
+            if ((entry->visible & KS_TEXT_VIEW_FILTER_MASK) && (filter < 0 || entry->cpu == filter))
+                require(proxy->mapToSource(proxy->index(visible++, 0)).row() == row, "CPU filter changed original row mapping");
+        }
+        require(proxy->rowCount() == visible, "CPU filter exposed extra rows");
+    };
+    window.showTraceDetailsTab(view);
+    window.resize(640, window.height());
+    QApplication::processEvents();
+    require(cpu->isVisible() && bar->rect().contains(QRect(cpu->mapTo(bar, QPoint()), cpu->size())),
+            "narrow Events search clipped the CPU filter");
+    const auto last = data->size() - 1;
+    const auto cpuOne = std::find_if(data->rows(), data->rows() + data->size(),
+        [](const auto *entry) { return entry->cpu == 1 && entry->event_id >= 0; }) - data->rows();
+    require(data->rows()[0]->cpu == 0 && cpuOne < data->size(), "expected an initial CPU 0 event and a recorded CPU 1 event");
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(last, DualMarkerState::B);
+    view->revealRow(0);
+    const auto before = range();
+    auto *search = bar->findChild<QLineEdit *>();
+    auto *count = bar->findChild<QLabel *>(QStringLiteral("trace-event-search-count"));
+    require(search && count, "missing search controls");
+    eventSearchCombos(bar).front()->setCurrentText(QStringLiteral("#"));
+    eventSearchCombos(bar).back()->setCurrentText(QStringLiteral("full match"));
+    search->setText(QStringLiteral("0"));
+    require(QMetaObject::invokeMethod(search, "returnPressed"), "could not start an Events search");
+    const auto clickCpu = [&](int id) { clickComboItem(cpu, cpu->findData(id)); };
+    clickCpu(1);
+    checkRows(1);
+    require(view->selectedRow() < 0 && preview->isVisible() && preview->text().contains(QStringLiteral("#0")) &&
+            count->text().isEmpty() && search->text() == QStringLiteral("0"),
+            "filtering did not preview the exact original row or clear old matches");
+    require(QMetaObject::invokeMethod(search, "returnPressed"), "could not search the filtered CPU");
+    waitFor([&] { return count->text() == QStringLiteral("No matches"); }, "search returned an event from another CPU");
+    clickCpu(-1);
+    require(view->selectedRow() == 0 && !preview->isVisible(), "reset did not restore the original row");
+    clickCpu(1);
+    view->revealRow(cpuOne);
+    require(view->selectedRow() == cpuOne, "visible CPU row could not be selected");
+    const auto *entry = data->rows()[cpuOne];
+    data->applyNegEventFilter(entry->stream_id, {entry->event_id});
+    checkRows(1);
+    require(view->selectedRow() < 0 && preview->isVisible(), "combined filters did not preview the hidden event");
+    clickCpu(-1);
+    checkRows(-1);
+    require(view->selectedRow() < 0 && preview->isVisible(), "clearing CPU also cleared the native event filter");
+    data->clearAllFilters();
+    require(view->selectedRow() == cpuOne && range() == before && window.traceMarkers()->markerAPos() == 0 &&
+            window.traceMarkers()->markerBPos() == last, "CPU filtering moved the timeline or markers");
+    clickCpu(1);
+    window.loadDataFile(file);
+    require(cpu->currentData().toInt() == -1 && proxy->rowCount() == data->size(), "a CPU filter survived trace reload");
+    qInfo("PASS Events CPU filter: narrow layout, mouse selection, exact mapping, search, preview, native filters and reload");
+}
+
+void verifyEventTypeFilter(KsMainWindow &window, const QString &file)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    auto *view = window.viewPtr();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(view->eventTable()->model());
+    auto *cpu = view->findChild<QComboBox *>(QStringLiteral("trace-events-cpu"));
+    auto *types = view->findChild<QComboBox *>(QStringLiteral("trace-events-type"));
+    auto *bar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    auto *preview = view->findChild<QLabel *>(QStringLiteral("trace-filtered-event-title"));
+    require(proxy && cpu && types && bar && preview, "missing Events filter UI");
+    const auto initialSize = data->size();
+    window.appendDataFile(file + QStringLiteral(".other.dat"));
+    require(data->size() > initialSize, "expected a second trace stream");
+    window.showTraceDetailsTab(view);
+    window.resize(640, window.height());
+    QApplication::processEvents();
+    for (auto *filter : {cpu, types})
+        require(filter->isVisible() && bar->rect().contains(QRect(filter->mapTo(bar, QPoint()), filter->size())),
+                "narrow Events clipped a filter");
+
+    const QString entryType = QStringLiteral("ftrace/funcgraph_entry");
+    const QString exitType = QStringLiteral("ftrace/funcgraph_exit");
+    const QString otherEntry = QStringLiteral("ftrace/fgraph_retaddr_entry");
+    require(types->count() == 4 && types->findData(entryType) > 0 && types->findData(exitType) > 0 &&
+            types->findData(otherEntry) > 0, "event catalog did not group the common type across streams");
+    const auto cols = eventSearchCombos(bar);
+    const int eventCol = cols.front()->findText(QStringLiteral("Event"));
+    const auto *source = proxy->sourceModel();
+    const auto nameAt = [&](int row) { return source->index(row, eventCol).data().toString(); };
+    const auto checkRows = [&](const QString &type, int cpuId) {
+        int visible = 0;
+        QSet<int> streams;
+        for (int row = 0; row < data->size(); ++row) {
+            const auto *entry = data->rows()[row];
+            if ((entry->visible & KS_TEXT_VIEW_FILTER_MASK) && (type.isEmpty() || nameAt(row) == type) &&
+                (cpuId < 0 || entry->cpu == cpuId)) {
+                require(proxy->mapToSource(proxy->index(visible++, 0)).row() == row, "type filter output the wrong original row");
+                streams.insert(entry->stream_id);
+            }
+        }
+        require(visible > 0 && proxy->rowCount() == visible, "type filter did not retain exactly the matching rows");
+        return streams.size();
+    };
+    int selected = 0;
+    while (selected < data->size() && nameAt(selected) != otherEntry)
+        ++selected;
+    require(selected < data->size(), "expected an entry from the appended trace");
+    view->revealRow(selected);
+    clickComboItem(types, types->findData(entryType));
+    require(checkRows(entryType, -1) == 1 && preview->isVisible() && view->selectedRow() < 0,
+            "filter included another stream with a historically reused event ID or lost the hidden-event preview");
+    clickComboItem(cpu, cpu->findData(1));
+    checkRows(entryType, 1);
+    clickComboItem(types, types->findData(exitType));
+    checkRows(exitType, 1);
+    clickComboItem(cpu, cpu->findData(-1));
+    require(checkRows(exitType, -1) == 2, "common event name did not match across both streams");
+    clickComboItem(types, 0);
+    require(view->selectedRow() == selected && !preview->isVisible(), "clearing the type did not restore the precise selection");
+    clickComboItem(types, types->findData(otherEntry));
+    checkRows(otherEntry, -1);
+
+    auto *show = view->findChild<QPushButton *>(QStringLiteral("trace-filtered-event-reveal"));
+    auto *search = bar->findChild<QLineEdit *>();
+    require(show && search, "missing filtered event recovery controls");
+    const auto findCallOnCpu = [&](int cpuId) {
+        for (int row = 0; row < data->size(); ++row)
+            if (data->rows()[row]->cpu == cpuId && nameAt(row) == entryType)
+                return row;
+        return -1;
+    };
+    const auto cpuZeroCall = findCallOnCpu(0), cpuOneCall = findCallOnCpu(1);
+    require(cpuZeroCall >= 0 && cpuOneCall >= 0, "fixture needs entries on both CPUs");
+    auto *markers = window.traceMarkers();
+    const auto lastRow = data->size() - 1;
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(lastRow, DualMarkerState::B);
+    const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    search->setText(QStringLiteral("preserved search"));
+    const auto checkPreview = [&] (bool cpuHidden, bool typeHidden, bool nativeHidden) {
+        require(preview->isVisible() && view->selectedRow() < 0 &&
+                preview->text().contains(QStringLiteral("CPU filter")) == cpuHidden &&
+                preview->text().contains(QStringLiteral("event type filter")) == typeHidden &&
+                preview->text().contains(QStringLiteral("native event filters")) == nativeHidden &&
+                show->isVisible() == (!nativeHidden && (cpuHidden || typeHidden)),
+                "hidden event preview reported the wrong blockers or recovery action");
+        if (show->isVisible()) {
+            const auto *banner = preview->parentWidget();
+            require(banner->rect().contains(QRect(show->mapTo(banner, QPoint()), show->size())),
+                    "narrow preview clipped the recovery action");
+        }
+    };
+    clickComboItem(types, types->findData(entryType));
+    clickComboItem(cpu, cpu->findData(1));
+    view->revealRow(cpuZeroCall);
+    checkPreview(true, false, false);
+    show->click();
+    require(view->selectedRow() == cpuZeroCall && cpu->currentData().toInt() == -1 && types->currentData() == entryType,
+            "revealing a CPU-hidden row cleared its unrelated type filter");
+    clickComboItem(cpu, cpu->findData(1));
+    clickComboItem(types, types->findData(exitType));
+    view->revealRow(cpuOneCall);
+    checkPreview(false, true, false);
+    show->click();
+    require(view->selectedRow() == cpuOneCall && cpu->currentData().toInt() == 1 && types->currentIndex() == 0,
+            "revealing a type-hidden row cleared its unrelated CPU filter");
+    clickComboItem(types, types->findData(exitType));
+    view->revealRow(cpuZeroCall);
+    checkPreview(true, true, false);
+    auto *store = const_cast<KsDataStore *>(data);
+    const auto *target = data->rows()[cpuZeroCall];
+    store->applyNegEventFilter(target->stream_id, {target->event_id});
+    checkPreview(true, true, true);
+    store->clearAllFilters();
+    checkPreview(true, true, false);
+    show->click();
+    require(view->selectedRow() == cpuZeroCall && !preview->isVisible() && cpu->currentData().toInt() == -1 &&
+            types->currentIndex() == 0 && search->text() == QStringLiteral("preserved search") &&
+            std::make_pair(histo->min, histo->max) == range && markers->markerAPos() == 0 && markers->markerBPos() == lastRow,
+            "revealing a row hidden by both local filters lost the row, search settings, view, or markers");
+    qInfo("PASS Events preview: exact filter reasons and recovery, native filter protection, and preserved A/B");
+    clickComboItem(types, types->findData(otherEntry));
+    window.loadDataFile(file);
+    require(types->currentIndex() == 0 && types->findData(otherEntry) < 0 && proxy->rowCount() == initialSize,
+            "stale event types or selection survived loading a new trace");
+    qInfo("PASS Events type filter: narrow layout, mouse selection, per-stream IDs, CPU intersection, preview and reload");
 }
 
 void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool childActive)
@@ -5402,6 +5624,16 @@ done
         }
         if (option == QStringLiteral("--dense-event-filters")) {
             verifyDenseEventFilters(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--event-cpu-filter")) {
+            verifyEventCpuFilter(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--event-type-filter")) {
+            verifyEventTypeFilter(window, QString::fromLocal8Bit(argv[2]));
             window.close();
             return;
         }

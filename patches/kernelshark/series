@@ -28,3 +28,6 @@
 0028-copy-exact-events-after-filtering.patch
 0029-return-to-raw-event-after-inspection.patch
 0030-bound-tall-timeline-framebuffer.patch
+0031-filter-events-by-recorded-cpu.patch
+0032-filter-events-by-recorded-type.patch
+0033-reveal-events-hidden-by-local-filters.patch

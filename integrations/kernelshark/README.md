@@ -59,6 +59,10 @@ Click a function slice or a wait to select the recorded event and matching call 
 
 Native filters that only change event visibility keep the FuncGraph lanes, inspection, and task filters in place. **Events** keeps manual column widths and any selection that is still visible. The search settings stay in place; press Enter to search the new visible rows. To filter the FuncGraph lanes themselves, use their **CPU** and **Call depth** controls. 原生筛选仅改变事件可见性时，FuncGraph 保留轨道、详情和任务筛选；**Events** 保留手调列宽和仍可见的选中行。搜索条件不变，按 Enter 在新的可见行中重新查找。要筛选 FuncGraph 轨道本身，请使用工具栏的 **CPU** 和 **Call depth**。
 
+**Events → All CPUs** lists the CPUs recorded in the trace. Select one to show its events without changing the timeline or A/B. It combines with existing event filters; selecting **All CPUs** again clears only the CPU filter. If the selected event is hidden, its exact original row remains available in the preview. **Events → All CPUs** 下拉框按记录中的 CPU 筛选，不改变时间轴或 A/B。它可以与现有事件筛选叠加，选回 **All CPUs** 只清除 CPU 筛选；被隐藏的选中事件仍可在预览中查看。
+
+Use **All events** beside **All CPUs** to pick a recorded event type, for example `sched/sched_switch`. The two dropdowns combine: **CPU 3** and `sched/sched_switch` show only switches on CPU 3 in the table. Select **All events** to clear the type while retaining the CPU. 在 **All CPUs** 旁边的 **All events** 中可选择记录里的事件类型，例如 `sched/sched_switch`。两个筛选可以同时使用：选择 **CPU 3** 和 `sched/sched_switch` 只显示 CPU 3 上的调度切换；选回 **All events** 保留 CPU 筛选。
+
 **Events** searches only visible rows. You can still navigate the timeline while it searches. Use **Pause** and **Resume** to continue from the same row, or edit the query to stop the current search. Changing filters or reloading the trace also cancels the search. On narrow windows the result controls wrap onto a second row. **Events** 只搜索可见行，期间仍可操作时间轴。可用暂停和继续从原处接着查；修改搜索条件、切换筛选或重载记录会停止本次搜索。窄窗口会把结果控件移到第二行。
 
 Turn off **Follow in timeline** to browse by mouse, keyboard, or search without moving the timeline or A/B markers. To locate one event without re-enabling automatic following, right-click it and choose **Show in timeline**. This brings the event into view at the current zoom and keeps both markers. 关闭 **Follow in timeline** 后，用鼠标、键盘或搜索浏览事件都不会移动时间轴或 A/B。需要单次定位时，右击目标事件并选择 **Show in timeline**；仅在需要时平移，不改缩放、A/B 或跟随开关。
@@ -75,7 +79,9 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 
 Right-click an individual slice to explicitly open **Selection Details**, fit the interval, or jump to a recorded event via **Original events**. Function slices also let you copy the full name. Opening the menu does not select the slice or move A/B markers.
 
-If the Events filter hides the requested original row, **Events** shows a dismissible preview above the table with its exact row number and selectable fields. The filter and A/B markers stay unchanged. If the row becomes visible again, Events selects it unless you dismissed the preview or chose another row. 如果原始事件被筛选隐藏，**Events** 会在表格上方预览该行的准确行号和可复制字段，不改变筛选或 A/B。该行恢复可见时自动选回；关闭预览或选择其他行会取消这次跳转。
+If a filter hides the requested original row, **Events** previews the exact row and shows which filters hide it. Click **Show in Events** to clear only the blocking CPU or event-type dropdowns; the button is not shown if a native filter also hides the row. The preview itself never changes filters or A/B. If the row becomes visible again, Events selects it unless you dismissed the preview or chose another row.
+
+原始事件被筛选隐藏时，**Events** 会预览准确的原始行并说明原因。点击 **Show in Events** 只清除挡住该行的 CPU 或事件类型下拉筛选；若还有原生筛选挡住该行，则不显示该按钮。打开预览不会改动筛选或 A/B；行恢复可见后会自动选回，关闭预览或选择其他行则取消这次跳转。
 
 When you open an original event from **Selection Details**, click **Back to Selection Details** beside the Events tab to return to the same call or wait and the same detail pane. Returning does not move the timeline or A/B. 从 **Selection Details** 打开原始事件后，点击 **Events** 页签旁的 **Back to Selection Details** 可回到同一个调用或等待及原来的详情子页，不移动时间轴或 A/B。
 
@@ -279,6 +285,10 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮，并报告 Off-CPU 栅格绘制的 p50 和 p90（不含打开记录、建立索引、更新时间模型或 OpenGL 合成）。
 
 同一密集样本用 `--dense-event-filters` 验证 Events 在筛选前后仍映射到准确的原始行，并报告应用、清除筛选的端到端 p50 耗时（含 Qt 视图刷新）。
+
+用 `container(repeated_child=True)` 和 `--event-cpu-filter` 验证窄窗下通过鼠标切换 CPU、与原生事件筛选叠加、搜索只覆盖可见行，以及重载后恢复 **All CPUs**。
+
+用 `--event-type-filter` 打开上述样本，同时将 `container(retaddr=True)` 的结果保存到样本文件名加 `.other.dat`。测试会追加第二份记录，验证同名事件跨记录合并、同编号的不同类型不串筛，以及预览明确提示筛选原因、只清除挡住目标行的本地筛选。
 
 用 `--dense-event-search` 在同一样本的 **Info** 列搜索，验证搜索期间 UI 仍能处理事件、暂停后继续不会漏匹配、结果首尾可以循环跳转，以及修改筛选后不会出现旧结果。
 

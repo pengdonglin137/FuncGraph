@@ -1,0 +1,175 @@
+diff --git a/src/KsModels.cpp b/src/KsModels.cpp
+index 3508911033f0..a74a8a17c9f6 100644
+--- a/src/KsModels.cpp
++++ b/src/KsModels.cpp
+@@ -30,8 +30,7 @@ KsFilterProxyModel::filterAcceptsRow(int sourceRow,
+ {
+ 	const auto *entry = _data[sourceRow];
+ 	return (entry->visible & KS_TEXT_VIEW_FILTER_MASK) &&
+-	       (_cpuFilter < 0 || entry->cpu == _cpuFilter) &&
+-	       (_eventTypes.isEmpty() || _eventTypes.contains(eventKey(*entry)));
++	       acceptsCpu(*entry) && acceptsEventType(*entry);
+ }
+ 
+ /** Provide the Proxy model with data. */
+diff --git a/src/KsModels.hpp b/src/KsModels.hpp
+index 058a335f110c..e3cdb7268341 100644
+--- a/src/KsModels.hpp
++++ b/src/KsModels.hpp
+@@ -178,6 +178,16 @@ public:
+ 
+ 	void setCpuFilter(int cpu) { _cpuFilter = cpu; }
+ 	void setEventTypes(const QSet<quint32> &types) { _eventTypes = types; }
++
++	bool acceptsCpu(const kshark_entry &entry) const
++	{
++		return _cpuFilter < 0 || entry.cpu == _cpuFilter;
++	}
++
++	bool acceptsEventType(const kshark_entry &entry) const
++	{
++		return _eventTypes.isEmpty() || _eventTypes.contains(eventKey(entry));
++	}
+ 	static quint32 eventKey(const kshark_entry &entry)
+ 	{
+ 		return (quint32(quint16(entry.stream_id)) << 16) | quint16(entry.event_id);
+diff --git a/src/KsTraceViewer.cpp b/src/KsTraceViewer.cpp
+index e54a12d8b401..b0719350a2ad 100644
+--- a/src/KsTraceViewer.cpp
++++ b/src/KsTraceViewer.cpp
+@@ -152,15 +152,12 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
+ 	_populateLocalFilters(nullptr, -1, {});
+ 	query->insertWidget(0, &_cpuFilter);
+ 	query->insertWidget(1, &_eventTypeFilter);
+-	connect(&_cpuFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+-		_proxyModel.setCpuFilter(_cpuFilter.itemData(index).toInt());
++	auto applyLocalFilters = [this] {
++		_syncLocalFilters();
+ 		_refreshVisibility();
+-	});
+-	connect(&_eventTypeFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+-		_proxyModel.setEventTypes(_eventTypeKeys.value(index));
+-		_eventTypeFilter.setToolTip(_eventTypeFilter.currentText());
+-		_refreshVisibility();
+-	});
++	};
++	connect(&_cpuFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, applyLocalFilters);
++	connect(&_eventTypeFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, applyLocalFilters);
+ 	actions->insertWidget(2, &_graphFollowsCheckBox);
+ 	actions->addStretch();
+ 	_searchFSM._columnComboBox.addItems(_model.header());
+@@ -259,9 +256,13 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
+ 	_layout.addWidget(&_searchBar);
+ 	_filteredEvent.setObjectName(QStringLiteral("trace-filtered-event"));
+ 	_filteredEventTitle.setObjectName(QStringLiteral("trace-filtered-event-title"));
++	_filteredEventTitle.setWordWrap(true);
+ 	_filteredEventFields.setObjectName(QStringLiteral("trace-filtered-event-fields"));
+ 	_filteredEventFields.setReadOnly(true);
+ 	_filteredEventFields.setAccessibleName(tr("Filtered event fields"));
++	_filteredEventReveal.setObjectName(QStringLiteral("trace-filtered-event-reveal"));
++	_filteredEventReveal.setText(tr("Show in Events"));
++	_filteredEventReveal.setToolTip(tr("Clear only the Events toolbar filters hiding this row"));
+ 	_filteredEventCopy.setObjectName(QStringLiteral("trace-filtered-event-copy"));
+ 	_filteredEventCopy.setText(tr("Copy event"));
+ 	_filteredEventDismiss.setObjectName(QStringLiteral("trace-filtered-event-dismiss"));
+@@ -272,11 +273,13 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
+ 	preview->setSpacing(3);
+ 	auto *previewHeading = new QHBoxLayout;
+ 	previewHeading->addWidget(&_filteredEventTitle, 1);
++	previewHeading->addWidget(&_filteredEventReveal);
+ 	previewHeading->addWidget(&_filteredEventCopy);
+ 	previewHeading->addWidget(&_filteredEventDismiss);
+ 	preview->addLayout(previewHeading);
+ 	preview->addWidget(&_filteredEventFields);
+ 	_filteredEvent.hide();
++	connect(&_filteredEventReveal, &QPushButton::clicked, this, &KsTraceViewer::_revealWithLocalFiltersCleared);
+ 	connect(&_filteredEventCopy, &QPushButton::clicked, this, [this] { _copyEvent(_filteredRow); });
+ 	connect(&_filteredEventDismiss, &QPushButton::clicked, this, &KsTraceViewer::_dismissFilteredEvent);
+ 	connect(&_selectionModel, &QItemSelectionModel::selectionChanged, this,
+@@ -454,12 +457,17 @@ void KsTraceViewer::_populateLocalFilters(const KsDataStore *data, int cpu, cons
+ 	}
+ 	_cpuFilter.setCurrentIndex(std::max(0, _cpuFilter.findData(cpu)));
+ 	_cpuFilter.setEnabled(_cpuFilter.count() > 2);
+-	_proxyModel.setCpuFilter(_cpuFilter.currentData().toInt());
+ 	const int typeIndex = std::max(0, _eventTypeFilter.findData(eventType));
+ 	_eventTypeFilter.setCurrentIndex(typeIndex);
+ 	_eventTypeFilter.setEnabled(_eventTypeKeys.size() > 1);
++	_syncLocalFilters();
++}
++
++void KsTraceViewer::_syncLocalFilters()
++{
++	_proxyModel.setCpuFilter(_cpuFilter.currentData().toInt());
+ 	_eventTypeFilter.setToolTip(_eventTypeFilter.currentText());
+-	_proxyModel.setEventTypes(_eventTypeKeys[typeIndex]);
++	_proxyModel.setEventTypes(_eventTypeKeys.value(_eventTypeFilter.currentIndex()));
+ }
+ 
+ void KsTraceViewer::_onCustomContextMenu(const QPoint &point)
+@@ -666,11 +674,40 @@ void KsTraceViewer::revealRow(size_t row)
+ 	_view.clearSelection();
+ 	if (_filteredRow != static_cast<ssize_t>(row)) {
+ 		_filteredRow = row;
+-		_filteredEventTitle.setText(tr("Event #%1 is hidden by Events filters").arg(row));
+ 		_filteredEventFields.setText(_eventFields(row).join(QStringLiteral("  ·  ")));
+ 		_filteredEventFields.setCursorPosition(0);
+-		_filteredEvent.show();
+ 	}
++	const auto &entry = *_data->rows()[row];
++	const bool native = !(entry.visible & KS_TEXT_VIEW_FILTER_MASK);
++	const bool cpu = !_proxyModel.acceptsCpu(entry);
++	const bool type = !_proxyModel.acceptsEventType(entry);
++	QStringList reasons;
++	if (cpu)
++		reasons << tr("CPU filter");
++	if (type)
++		reasons << tr("event type filter");
++	if (native)
++		reasons << tr("native event filters");
++	_filteredEventTitle.setText(reasons.isEmpty() ? tr("Event #%1 is hidden").arg(row)
++		: tr("Event #%1 is hidden by %2").arg(row).arg(reasons.join(tr(", "))));
++	_filteredEventReveal.setVisible(!native && (cpu || type));
++	_filteredEvent.show();
++}
++
++void KsTraceViewer::_revealWithLocalFiltersCleared()
++{
++	if (!_data || _filteredRow < 0 || _filteredRow >= _data->size())
++		return;
++	const auto &entry = *_data->rows()[_filteredRow];
++	if (!(entry.visible & KS_TEXT_VIEW_FILTER_MASK))
++		return;
++	const QSignalBlocker blockCpu(&_cpuFilter), blockType(&_eventTypeFilter);
++	if (!_proxyModel.acceptsCpu(entry))
++		_cpuFilter.setCurrentIndex(0);
++	if (!_proxyModel.acceptsEventType(entry))
++		_eventTypeFilter.setCurrentIndex(0);
++	_syncLocalFilters();
++	_refreshVisibility();
+ }
+ 
+ QStringList KsTraceViewer::_eventFields(ssize_t row) const
+diff --git a/src/KsTraceViewer.hpp b/src/KsTraceViewer.hpp
+index b57f247a6ca8..5eb583129b73 100644
+--- a/src/KsTraceViewer.hpp
++++ b/src/KsTraceViewer.hpp
+@@ -167,16 +167,19 @@ private:
+ 	QWidget			_filteredEvent;
+ 	QLabel			_filteredEventTitle;
+ 	QLineEdit		_filteredEventFields;
++	QPushButton		_filteredEventReveal;
+ 	QPushButton		_filteredEventCopy;
+ 	QPushButton		_filteredEventDismiss;
+ 
+ 	void _searchReset();
+ 	void _refreshVisibility();
+ 	void _populateLocalFilters(const KsDataStore *data, int cpu, const QString &eventType);
++	void _syncLocalFilters();
+ 
+ 	void _resizeToContents();
+ 	void _fitInfoColumn();
+ 	void _dismissFilteredEvent();
++	void _revealWithLocalFiltersCleared();
+ 	QStringList _eventFields(ssize_t row) const;
+ 	void _copyEvent(ssize_t row) const;
+ 
