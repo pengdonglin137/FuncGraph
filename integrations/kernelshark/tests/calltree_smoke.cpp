@@ -2192,7 +2192,84 @@ void verifyDenseTree(KsMainWindow &window)
     root = findEntry(tree, 0);
     require(root && root->isExpanded() && root->data(0, markerRole).toString() == QStringLiteral("preserved"),
             "panning without crossing any event rebuilt the call tree");
-    qInfo("PASS dense call tree: narrow late ranges, cross-range ancestry, exact return selection");
+
+    const auto selectedEntry = entryRow + 160, topEntry = entryRow + 120;
+    const auto topItem = [&] { return tree->itemAt(QPoint(4, 4)); };
+    setRange(low, rows[entryRow + 500]->ts);
+    waitFor([&] { return findEntry(tree, selectedEntry) != nullptr; }, "reading test needs a scrollable tree");
+    findEntry(tree, 0)->setExpanded(true);
+    tree->setCurrentItem(findEntry(tree, selectedEntry));
+    tree->scrollToItem(findEntry(tree, topEntry), QAbstractItemView::PositionAtTop);
+    require(topItem() && topItem()->data(0, entryRole).toLongLong() == topEntry,
+            "could not establish a reading position in the call tree");
+
+    setRange(rows[entryRow - 40]->ts - 1, rows[entryRow + 500]->ts);
+    waitFor([&] { return findEntry(tree, entryRow - 40) != nullptr; }, "panning did not rebuild the overlapping range");
+    require(findEntry(tree, 0)->isExpanded() && tree->currentItem() == findEntry(tree, selectedEntry) &&
+            topItem() == findEntry(tree, topEntry), "panning lost the manually selected call, expansion or reading position");
+
+#ifdef KS_HAS_DATA_UPDATE_KIND
+    findEntry(tree, selectedEntry)->setData(0, markerRole, QStringLiteral("kept across filter"));
+    auto *store = const_cast<KsDataStore *>(data);
+    store->applyNegEventFilter(rows[selectedEntry]->stream_id, {rows[selectedEntry]->event_id});
+    QTimer::singleShot(125, &settle, &QEventLoop::quit);
+    settle.exec();
+    require(tree->currentItem() == findEntry(tree, selectedEntry) && topItem() == findEntry(tree, topEntry) &&
+            tree->currentItem()->data(0, markerRole).toString() == QStringLiteral("kept across filter"),
+            "a visibility-only Events filter unnecessarily rebuilt the call tree");
+    store->clearAllFilters();
+#endif
+
+    const auto explicitEntry = entryRow + 380;
+    window.revealTraceRow(explicitEntry + 1);
+    waitFor([&] { return tree->currentItem() && tree->currentItem() == findEntry(tree, explicitEntry); },
+            "an explicit return did not refocus the call tree");
+    findEntry(tree, 0)->setExpanded(false);
+    setRange(rows[entryRow - 60]->ts - 1, rows[entryRow + 500]->ts);
+    waitFor([&] { return findEntry(tree, entryRow - 60) != nullptr; }, "second overlapping range did not rebuild");
+    require(!findEntry(tree, 0)->isExpanded(), "an unchanged external selection reopened a manually collapsed branch");
+    qInfo("PASS call tree reading state: exact selection, expansion, scroll anchor and explicit event follow");
+
+    auto *scope = panel->findChild<QComboBox *>();
+    const auto buttons = panel->findChildren<QPushButton *>();
+    require(scope && !buttons.isEmpty(), "expected call tree scope and navigation controls");
+    const auto building = [&] { return summary->text().startsWith(QStringLiteral("Building call tree")); };
+    const auto wideReady = [&] { return summary->text().contains(QStringLiteral(" · 5000 calls · Partial results")); };
+    setRange(rows[0]->ts, rows[data->size() - 1]->ts);
+    QTimer heartbeat;
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    heartbeat.setInterval(1);
+    QElapsedTimer elapsed;
+    qint64 lastTick = 0, longestGap = 0;
+    int ticksWhileBuilding = 0;
+    QObject::connect(&heartbeat, &QTimer::timeout, &window, [&] {
+        const auto now = elapsed.nsecsElapsed();
+        longestGap = std::max(longestGap, now - lastTick);
+        lastTick = now;
+        if (building())
+            ++ticksWhileBuilding;
+    });
+    elapsed.start();
+    heartbeat.start();
+    scope->setCurrentIndex(2);
+    waitFor(wideReady, "all-tasks wide range did not publish its limited result");
+    heartbeat.stop();
+    longestGap = std::max(longestGap, elapsed.nsecsElapsed() - lastTick);
+    qInfo("Wide call tree: ready in %.1f ms, longest UI heartbeat gap %.1f ms, %d yields while building",
+          elapsed.nsecsElapsed() / 1e6, longestGap / 1e6, ticksWhileBuilding);
+    require(ticksWhileBuilding > 0, "wide call tree did not yield to the UI while building");
+
+    scope->setCurrentIndex(1);
+    waitFor(building, "wide CPU view did not begin preparing a new tree");
+    require(tree->topLevelItemCount() == 0 && std::none_of(buttons.cbegin(), buttons.cend(),
+        [](const auto *button) { return button->isEnabled(); }), "pending tree exposed stale rows or navigation");
+    scope->setCurrentIndex(0);
+    setRange(low, high);
+    waitFor([&] { return findEntry(tree, entryRow) != nullptr && summary->text().contains(QStringLiteral(" · PID 42")); },
+            "changing the scope and time range did not replace the pending tree");
+    require(findEntry(tree, 0) && tree->topLevelItemCount() == 1 && !wideReady(),
+            "the cancelled wide result overwrote the requested range");
+    qInfo("PASS dense call tree: enclosing calls, exact returns, responsive wide rebuild and cancellation");
 }
 
 void clickSearchResult(QTableView *table, int row, int column = 0)
@@ -3090,11 +3167,65 @@ void verifyTreeInspection(KsMainWindow &window)
             unpaired = *item;
     }
     require(child && unpaired && !task->isVisible(), "expected a complete child, unpaired entry and closed timeline");
+    const auto entry = child->data(0, entryRole).toLongLong(), returned = child->data(0, exitRole).toLongLong();
+    const auto unpairedEntry = unpaired->data(0, entryRole).toLongLong();
     tree->setCurrentItem(unpaired);
     require(!inspect->isEnabled(), "unpaired entries should not offer slice inspection");
     tree->setCurrentItem(child);
     require(inspect->isEnabled(), "complete child should offer slice inspection");
-    const auto entry = child->data(0, entryRole).toLongLong(), returned = child->data(0, exitRole).toLongLong();
+
+    const auto wide = window.size();
+    require(!tree->isColumnHidden(4), "wide call tree did not show the entry time");
+    window.resize(640, wide.height());
+    QApplication::processEvents();
+    auto *navigate = panel->findChild<QToolButton *>(QStringLiteral("funcgraph-call-tree-navigate"));
+    qInfo("Narrow Call Tree: window %d px, Function %d px", window.width(), tree->columnWidth(0));
+    require(window.width() <= 700 && navigate && navigate->isVisible() && inspect->isVisible() && scope->isVisible(),
+            "narrow Call Tree did not keep its primary controls and consolidate event jumps");
+    require(tree->isColumnHidden(4) && tree->columnWidth(0) > tree->viewport()->width() / 2 &&
+            tree->currentItem() == findEntry(tree, entry) && scope->currentIndex() == 2,
+            "narrow layout crowded the function name or changed the selection or scope");
+    require(tree->currentItem()->parent(), "expected a nested child in the compact layout");
+    tree->currentItem()->parent()->setExpanded(true);
+    tree->scrollToItem(tree->currentItem());
+    if (const auto snapshot = qEnvironmentVariable("FG_CALL_TREE_SCREENSHOT"); !snapshot.isEmpty()) {
+        QApplication::processEvents();
+        require(window.screen()->grabWindow(window.winId()).save(snapshot), "failed to save the compact call tree screenshot");
+    }
+    const auto cell = tree->visualItemRect(tree->currentItem()).center();
+    QHelpEvent hover(QEvent::ToolTip, cell, tree->viewport()->mapToGlobal(cell));
+    QApplication::sendEvent(tree->viewport(), &hover);
+    require(QToolTip::text().contains(QStringLiteral("child")) && QToolTip::text().contains(QStringLiteral("PID 42")) &&
+            QToolTip::text().contains(QStringLiteral("Entry CPU")) && QToolTip::text().contains(QStringLiteral(" s")),
+            "compact hover omitted the function name or original entry metadata");
+    QToolTip::hideText();
+    const auto actions = navigate->menu()->actions();
+    require(actions.size() == 2 && actions[0]->text() == QStringLiteral("Go to entry") &&
+            actions[1]->text() == QStringLiteral("Go to return"), "compact navigation menu is missing an endpoint");
+    tree->setCurrentItem(findEntry(tree, unpairedEntry));
+    require(actions[0]->isEnabled() && !actions[1]->isEnabled(), "an incomplete call offered a return in the compact menu");
+    tree->setCurrentItem(findEntry(tree, entry));
+    require(actions[1]->isEnabled(), "complete call did not offer its return in the compact menu");
+    auto *menu = navigate->menu();
+    menu->popup(navigate->mapToGlobal(navigate->rect().bottomLeft()));
+    menu->setActiveAction(actions[1]);
+    QKeyEvent selectReturn(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(menu, &selectReturn);
+    require(window.viewPtr()->selectedRow() == returned && markers->markerAPos() == 0 && markers->markerBPos() == lastRow,
+            "compact menu did not jump to the exact return or moved A/B");
+    window.resize(wide);
+    QApplication::processEvents();
+    const auto directButtons = panel->findChildren<QPushButton *>();
+    const auto directJumpVisible = [&](const QString &text) {
+        return std::any_of(directButtons.cbegin(), directButtons.cend(), [&](const auto *button) {
+            return button->text() == text && button->isVisible() && button->isEnabled();
+        });
+    };
+    require(!navigate->isVisible() && !tree->isColumnHidden(4) && tree->currentItem() == findEntry(tree, entry) &&
+            directJumpVisible(QStringLiteral("Go to entry")) && directJumpVisible(QStringLiteral("Go to return")),
+            "wide layout did not restore timestamp and direct actions or lost the selected call");
+    qInfo("PASS call tree layout: function width, endpoint menu, tooltip metadata, return navigation, and wide restore");
+
     const auto start = rows[entry]->ts, end = rows[returned]->ts;
     require(end - start < 4 * histo->bin_size, "fixture must start with a call too small to inspect visually");
     const auto oldSpan = histo->max - histo->min;
@@ -5365,8 +5496,7 @@ done
         auto *scope = panel->findChild<QComboBox *>();
         auto *summary = panel->findChild<QLabel *>(QStringLiteral("funcgraph-call-tree-summary"));
         require(tree && scope && summary, "expected panel widgets are missing");
-        waitFor([&] { return !summary->text().isEmpty() &&
-                             summary->text() != QStringLiteral("Loading KernelShark trace…"); },
+        waitFor([&] { return summary->text().startsWith(QStringLiteral("Visible time range")); },
                 "call-tree summary did not finish loading");
         if (!tree->topLevelItemCount())
             qWarning() << summary->text() << window.graphPtr()->glPtr()->model()->histo()->min

@@ -51,6 +51,7 @@
 #include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSettings>
 #include <QSplitter>
@@ -91,6 +92,9 @@ constexpr auto dockName = "funcgraph-call-tree";
 constexpr ssize_t rowLimit = 50000;
 constexpr ssize_t contextRows = 4096;
 constexpr int itemLimit = 5000;
+constexpr int treeBudgetMs = 4;
+constexpr int treeBatchRows = 64;
+constexpr ssize_t treeScanRowsPerTick = 16384;
 constexpr size_t callRangeBlock = 256;
 constexpr int entryRole = Qt::UserRole;
 constexpr int exitRole = Qt::UserRole + 1;
@@ -402,15 +406,6 @@ void CallScanner::decode(const StreamEvents &stream, QVector<int> &stack, const 
     }
 }
 
-Scan scanCalls(kshark_entry **rows, ssize_t begin, ssize_t end, ssize_t first, ssize_t last,
-               Scope scope, const kshark_entry *active)
-{
-    CallScanner scanner;
-    for (ssize_t row = begin; row < end; ++row)
-        scanner.read(rows[row], row, row >= first && row < last, scope, active);
-    return std::move(scanner.result);
-}
-
 #ifdef KS_HAS_TRACE_DETAILS
 using CallTreePanel = QWidget;
 #else
@@ -446,6 +441,19 @@ public:
         exitButton = new QPushButton(QStringLiteral("Go to return"), body);
         bar->addWidget(entryButton);
         bar->addWidget(exitButton);
+        navigate = new QToolButton(body);
+        navigate->setObjectName(QStringLiteral("funcgraph-call-tree-navigate"));
+        navigate->setText(QStringLiteral("Go to"));
+        navigate->setAccessibleName(QStringLiteral("Go to original event"));
+        navigate->setToolTip(QStringLiteral("Jump to the selected call's original entry or return"));
+        navigate->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        navigate->setPopupMode(QToolButton::InstantPopup);
+        auto *menu = new QMenu(navigate);
+        entryAction = menu->addAction(entryButton->text());
+        exitAction = menu->addAction(exitButton->text());
+        navigate->setMenu(menu);
+        navigate->hide();
+        bar->addWidget(navigate);
         layout->addLayout(bar);
         summary = new QLabel(body);
         summary->setObjectName(QStringLiteral("funcgraph-call-tree-summary"));
@@ -453,34 +461,70 @@ public:
         layout->addWidget(summary);
         tree = new QTreeWidget(body);
         tree->setUniformRowHeights(true);
+        tree->setTextElideMode(Qt::ElideMiddle);
         tree->setHeaderLabels({QStringLiteral("Function"), QStringLiteral("Recorded duration"),
                               QStringLiteral("PID"), QStringLiteral("Entry CPU"), QStringLiteral("Entry time (s)")});
+        tree->header()->setStretchLastSection(false);
         tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        int column = 1;
+        for (const auto &sample : {QStringLiteral("00000.000 µs"), QStringLiteral("0000000"),
+                                  QStringLiteral("0000"), QStringLiteral("−0000000000.000000000")}) {
+            const auto heading = tree->headerItem()->text(column);
+            const int section = std::max(tree->fontMetrics().horizontalAdvance(sample),
+                                         tree->header()->fontMetrics().horizontalAdvance(heading)) + 14;
+            tree->header()->resizeSection(column++, section);
+            metadataWidth += section;
+        }
+        tree->viewport()->installEventFilter(this);
         layout->addWidget(tree);
 
         timer.setSingleShot(true);
+        timer.setTimerType(Qt::PreciseTimer);
         auto schedule = [this] { scheduleRefresh(quickRange ? 24 : 75); };
-        auto invalidate = [this, schedule] { cached = quickRange = false; schedule(); };
+        auto invalidate = [this, schedule] {
+            pending.reset();
+            cached = quickRange = false;
+            updateButtons();
+            schedule();
+        };
         connect(&timer, &QTimer::timeout, this, [this] { refresh(); });
         connect(scope, qOverload<int>(&QComboBox::currentIndexChanged), this, invalidate);
-        connect(window->traceMarkers(), &KsDualMarkerSM::markersChanged, this, schedule);
-        connect(window->traceMarkers(), &KsDualMarkerSM::markSwitchForView, this, schedule);
+        auto followMarker = [this, schedule] {
+            selectedRow = -1;
+            followPending = true;
+            schedule();
+        };
+        connect(window->traceMarkers(), &KsDualMarkerSM::markersChanged, this, followMarker);
+        connect(window->traceMarkers(), &KsDualMarkerSM::markSwitchForView, this, followMarker);
 #ifdef KS_HAS_TASK_TRACK_EXTENSION
         auto select = [this](size_t row) { focusRow(row); };
         connect(window->viewPtr(), &KsTraceViewer::select, this, select);
         connect(window, &KsMainWindow::traceRowRevealed, this, select);
-        connect(window->traceMarkers(), &KsDualMarkerSM::markersChanged, this, [this] {
-            selectedRow = -1;
-        });
 #endif
         connect(window->graphPtr()->glPtr()->model(), &QAbstractItemModel::modelReset, this, schedule);
-        connect(window->traceDataStore(), &KsDataStore::updateWidgets, this, invalidate);
-        connect(window, &KsMainWindow::traceRowsLoading, this, [this] {
-            loading = true;
+        const auto resetReading = [this] {
+            readingState.reset();
             selectedRow = -1;
-            cached = quickRange = false;
-            timer.stop();
+            followPending = true;
             tree->clear();
+        };
+        connect(window->traceDataStore(), &KsDataStore::updateWidgets, this, [resetReading, invalidate](KsDataStore *
+#ifdef KS_HAS_DATA_UPDATE_KIND
+                , KsDataStore::UpdateKind kind
+#endif
+                ) {
+#ifdef KS_HAS_DATA_UPDATE_KIND
+            if (kind == KsDataStore::UpdateKind::Visibility)
+                return;
+#endif
+            resetReading();
+            invalidate();
+        });
+        connect(window, &KsMainWindow::traceRowsLoading, this, [this, resetReading, invalidate] {
+            loading = true;
+            timer.stop();
+            resetReading();
+            invalidate();
             summary->setText(QStringLiteral("Loading KernelShark trace…"));
         });
         connect(window, &KsMainWindow::traceRowsLoaded, this, [this, invalidate] { loading = false; invalidate(); });
@@ -495,12 +539,15 @@ public:
 #endif
         connect(entryButton, &QPushButton::clicked, this, [this] { jump(entryRole); });
         connect(exitButton, &QPushButton::clicked, this, [this] { jump(exitRole); });
+        connect(entryAction, &QAction::triggered, this, [this] { jump(entryRole); });
+        connect(exitAction, &QAction::triggered, this, [this] { jump(exitRole); });
         updateButtons();
     }
 
     void focusRow(ssize_t row)
     {
         selectedRow = row;
+        followPending = true;
         scheduleRefresh(0);
     }
 
@@ -524,10 +571,61 @@ protected:
     void showEvent(QShowEvent *event) override
     {
         CallTreePanel::showEvent(event);
+        adaptLayout();
         scheduleRefresh(0);
     }
 
+    void hideEvent(QHideEvent *event) override
+    {
+        timer.stop();
+        pending.reset();
+        CallTreePanel::hideEvent(event);
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        CallTreePanel::resizeEvent(event);
+        adaptLayout();
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() != QEvent::ToolTip || watched != tree->viewport())
+            return CallTreePanel::eventFilter(watched, event);
+        const auto *help = static_cast<QHelpEvent *>(event);
+        const auto *item = tree->itemAt(help->pos());
+        const auto *data = window->traceDataStore();
+        const auto row = item ? item->data(0, entryRole).toLongLong() : -1;
+        if (!cached || loading || row < 0 || row >= data->size()) {
+            QToolTip::hideText();
+            return true;
+        }
+        const auto *entry = data->rows()[row];
+        const auto text = QStringLiteral("<b>%1</b><br>PID %2 · Entry CPU %3 · Stream %4<br>Entry %5 · Original row %6")
+            .arg(item->text(0).toHtmlEscaped()).arg(entry->pid).arg(entry->cpu).arg(entry->stream_id)
+            .arg(traceTimestamp(entry->ts)).arg(row);
+        QToolTip::showText(help->globalPos(), text, tree->viewport(), tree->visualItemRect(item));
+        return true;
+    }
+
 private:
+    static constexpr int entryTimeColumn = 4;
+
+    struct ReadingState {
+        QSet<ssize_t> expanded;
+        ssize_t selected = -1, top = -1;
+    };
+
+    struct PendingTree {
+        std::unique_ptr<CallScanner> scanner;
+        ssize_t scanRow = 0, scanEnd = 0;
+        size_t cursor = 0;
+        int open = 0;
+        bool limited = false;
+        QHash<int, QTreeWidgetItem *> items;
+        std::vector<std::unique_ptr<QTreeWidgetItem>> roots;
+    };
+
 #if defined(KS_HAS_TASK_TRACK_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
     static bool canInspect(const QTreeWidgetItem *item)
     {
@@ -541,14 +639,38 @@ private:
             timer.start(delay);
     }
 
+    void adaptLayout()
+    {
+        const auto margins = tree->parentWidget()->layout()->contentsMargins();
+        const int available = width() - margins.left() - margins.right();
+        const int functionWidth = tree->fontMetrics().horizontalAdvance(QString(32, QLatin1Char('m')));
+        const bool compact = available < functionWidth + metadataWidth;
+        if (tree->isColumnHidden(entryTimeColumn) == compact)
+            return;
+        const bool focusJump = compact ? entryButton->hasFocus() || exitButton->hasFocus() : navigate->hasFocus();
+        if (!compact)
+            navigate->menu()->hide();
+        tree->setColumnHidden(entryTimeColumn, compact);
+        entryButton->setVisible(!compact);
+        exitButton->setVisible(!compact);
+        navigate->setVisible(compact);
+        if (focusJump)
+            (compact ? static_cast<QWidget *>(navigate) : entryButton)->setFocus(Qt::OtherFocusReason);
+    }
+
     void updateButtons()
     {
-        const auto *item = tree->currentItem();
+        const auto *item = cached && !loading ? tree->currentItem() : nullptr;
 #if defined(KS_HAS_TASK_TRACK_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
         inspectButton->setEnabled(canInspect(item));
 #endif
-        entryButton->setEnabled(item && item->data(0, entryRole).isValid());
-        exitButton->setEnabled(item && item->data(0, exitRole).isValid());
+        const bool entry = item && item->data(0, entryRole).isValid();
+        const bool exit = item && item->data(0, exitRole).isValid();
+        entryButton->setEnabled(entry);
+        exitButton->setEnabled(exit);
+        entryAction->setEnabled(entry);
+        exitAction->setEnabled(exit);
+        navigate->setEnabled(entry || exit);
     }
 
     void jump(int role)
@@ -565,13 +687,53 @@ private:
             window->statusBar()->showMessage(QString::fromLatin1("The event list filter hides this row."), 5000);
     }
 
+    void rememberReadingState()
+    {
+        if (readingState)
+            return;
+        auto &state = readingState.emplace();
+        if (const auto *item = tree->currentItem())
+            state.selected = item->data(0, entryRole).toLongLong();
+        if (const auto *item = tree->itemAt(QPoint(4, 1)))
+            state.top = item->data(0, entryRole).toLongLong();
+        for (QTreeWidgetItemIterator it(tree); *it; ++it)
+            if ((*it)->isExpanded())
+                state.expanded.insert((*it)->data(0, entryRole).toLongLong());
+    }
+
+    void restoreReadingState(bool follow)
+    {
+        if (!readingState)
+            return;
+        QTreeWidgetItem *selected = nullptr, *top = nullptr;
+        for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+            auto *item = *it;
+            const auto row = item->data(0, entryRole).toLongLong();
+            if (readingState->expanded.contains(row))
+                item->setExpanded(true);
+            if (row == readingState->selected)
+                selected = item;
+            if (row == readingState->top)
+                top = item;
+        }
+        if (!follow) {
+            tree->setCurrentItem(visibleTreeAncestor(selected));
+            if (auto *anchor = visibleTreeAncestor(top))
+                tree->scrollToItem(anchor, QAbstractItemView::PositionAtTop);
+        }
+        readingState.reset();
+    }
+
+    static QTreeWidgetItem *visibleTreeAncestor(QTreeWidgetItem *item)
+    {
+        for (auto *parent = item ? item->parent() : nullptr; parent; parent = parent->parent())
+            if (!parent->isExpanded())
+                item = parent;
+        return item;
+    }
+
     void highlight(ssize_t row, kshark_entry **rows)
     {
-        if (row == highlighted)
-            return;
-        highlighted = row;
-        if (row < 0)
-            return;
         const auto *active = rows[row];
         QTreeWidgetItem *match = nullptr;
         for (QTreeWidgetItemIterator it(tree); *it; ++it) {
@@ -607,7 +769,10 @@ private:
         auto **rows = data->rows();
         if (size <= 0 || !rows) {
             cached = false;
+            pending.reset();
+            readingState.reset();
             tree->clear();
+            updateButtons();
             summary->setText(QStringLiteral("Open a trace-cmd file with function_graph events."));
             return;
         }
@@ -641,61 +806,50 @@ private:
 #endif
         const auto key = std::make_tuple(between, selection, stream, task, cpu, viewBegin, viewEnd, rangeLimited, index != nullptr);
         if (cached && key == lastKey) {
-            highlight(focusRow, rows);
+            if (std::exchange(followPending, false) && focusRow >= 0)
+                highlight(focusRow, rows);
             return;
         }
-        cached = true;
-        lastKey = key;
-        highlighted = -2;
-        tree->clear();
-        Scan local;
-        if (!index)
-            local = scanCalls(rows, std::max<ssize_t>(0, viewBegin - contextRows),
-                std::min(size, viewEnd + contextRows), viewBegin, viewEnd, selection, target);
-        quickRange = index && viewEnd - viewBegin <= 1000;
-        const auto &result = index ? *index : local;
-        QHash<int, QTreeWidgetItem *> items;
-        int count = 0, open = 0;
-        bool limited = rangeLimited;
-        for (size_t cursor = 0; cursor < result.calls.size();) {
-            if (result.calls[cursor].entry >= viewEnd)
-                break;
-            if (!result.blockLastReturns.empty() && cursor % callRangeBlock == 0 &&
-                result.blockLastReturns[cursor / callRangeBlock] < viewBegin) {
-                const auto nextBlock = std::min(cursor + callRangeBlock, result.calls.size());
-                if (result.calls[nextBlock - 1].entry < viewBegin) {
-                    cursor = nextBlock;
-                    continue;
-                }
+        if (!pending || key != lastKey) {
+            cached = false;
+            lastKey = key;
+            rememberReadingState();
+            tree->clear();
+            updateButtons();
+            pending.emplace();
+            pending->limited = rangeLimited;
+            if (!index) {
+                pending->scanner = std::make_unique<CallScanner>();
+                pending->scanRow = std::max<ssize_t>(0, viewBegin - contextRows);
+                pending->scanEnd = std::min(size, viewEnd + contextRows);
             }
-            const auto callIndex = cursor++;
-            const auto &call = result.calls[callIndex];
-            const auto *entry = rows[call.entry];
-            if ((call.exit >= 0 && call.exit < viewBegin) ||
-                (selection == Cpu && target && entry->cpu != cpu) ||
-                (index && call.exit < 0 && call.entry < viewBegin))
-                continue;
-            if (count == itemLimit) {
-                limited = true;
-                break;
-            }
-            ++count;
-            open += call.exit < 0;
-            auto *parent = call.parent >= 0 ? items.value(call.parent) : nullptr;
-            auto *item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree);
-            items.insert(int(callIndex), item);
-            const auto tep = result.streams.value(entry->stream_id).tep;
-            item->setText(0, functionName(tep, call.address));
-            item->setText(1, call.hasDuration ? QStringLiteral("%1 µs").arg(double(call.duration) / 1000, 0, 'f', 3)
-                                             : (call.exit < 0 ? QStringLiteral("Incomplete") : QStringLiteral("—")));
-            item->setText(2, QString::number(entry->pid));
-            item->setText(3, QString::number(entry->cpu));
-            item->setText(4, QString::number(double(entry->ts) / 1e9, 'f', 9));
-            item->setData(0, entryRole, qlonglong(call.entry));
-            if (call.exit >= 0)
-                item->setData(0, exitRole, qlonglong(call.exit));
-            item->setToolTip(0, QStringLiteral("Stream %1; event row %2").arg(entry->stream_id).arg(call.entry));
+            quickRange = index && viewEnd - viewBegin <= 1000;
         }
+
+        QElapsedTimer budget;
+        budget.start();
+        auto &job = *pending;
+        const auto tickEnd = std::min(job.scanEnd, job.scanRow + treeScanRowsPerTick);
+        while (job.scanRow < tickEnd && !budget.hasExpired(treeBudgetMs)) {
+            const auto end = std::min(tickEnd, job.scanRow + treeBatchRows);
+            for (; job.scanRow < end; ++job.scanRow)
+                job.scanner->read(rows[job.scanRow], job.scanRow, job.scanRow >= viewBegin && job.scanRow < viewEnd, selection, target);
+        }
+        const auto &result = index ? *index : job.scanner->result;
+        if (job.scanRow < job.scanEnd || !appendTreeItems(job, result, rows, viewBegin, viewEnd, selection == Cpu ? cpu : -1,
+                                                        index != nullptr, budget)) {
+            if (summary->text() != QStringLiteral("Building call tree…"))
+                summary->setText(QStringLiteral("Building call tree…"));
+            timer.start(1);
+            return;
+        }
+
+        QList<QTreeWidgetItem *> roots;
+        roots.reserve(int(job.roots.size()));
+        for (auto &root : job.roots)
+            roots.append(root.release());
+        tree->addTopLevelItems(roots);
+        const auto count = job.items.size();
         QString text = between ? QStringLiteral("A–B range") : QStringLiteral("Visible time range");
         if (task >= 0)
             text += QStringLiteral(" · PID %1").arg(task);
@@ -704,14 +858,65 @@ private:
         if (stream >= 0)
             text += QStringLiteral(" · Stream %1").arg(stream);
         text += count ? QStringLiteral(" · %1 calls").arg(count) : QStringLiteral(" · No function calls found");
-        if (limited)
+        if (job.limited)
             text += QStringLiteral(" · Partial results; narrow the range");
-        if (result.lost || open || result.incomplete)
+        if (result.lost || job.open || result.incomplete)
             text += QStringLiteral(" · Incomplete calls or missing events");
         if (!target && selection != All)
             text += QStringLiteral(" · Set a marker to follow a task or CPU");
+        pending.reset();
+        cached = true;
+        const bool follow = std::exchange(followPending, false) && focusRow >= 0;
+        restoreReadingState(follow);
+        if (follow)
+            highlight(focusRow, rows);
+        updateButtons();
         summary->setText(text);
-        highlight(focusRow, rows);
+    }
+
+    static bool appendTreeItems(PendingTree &job, const Scan &result, kshark_entry **rows, ssize_t viewBegin,
+                                ssize_t viewEnd, int cpu, bool indexed, const QElapsedTimer &budget)
+    {
+        while (job.cursor < result.calls.size() && !budget.hasExpired(treeBudgetMs)) {
+            const auto end = std::min(job.cursor + treeBatchRows, result.calls.size());
+            while (job.cursor < end) {
+                if (result.calls[job.cursor].entry >= viewEnd)
+                    return true;
+                if (indexed && !result.blockLastReturns.empty() && job.cursor % callRangeBlock == 0 &&
+                    result.blockLastReturns[job.cursor / callRangeBlock] < viewBegin) {
+                    const auto nextBlock = std::min(job.cursor + callRangeBlock, result.calls.size());
+                    if (result.calls[nextBlock - 1].entry < viewBegin) {
+                        job.cursor = nextBlock;
+                        continue;
+                    }
+                }
+                const auto callIndex = job.cursor++;
+                const auto &call = result.calls[callIndex];
+                const auto *entry = rows[call.entry];
+                if ((call.exit >= 0 && call.exit < viewBegin) || (cpu >= 0 && entry->cpu != cpu) ||
+                    (indexed && call.exit < 0 && call.entry < viewBegin))
+                    continue;
+                if (job.items.size() == itemLimit) {
+                    job.limited = true;
+                    return true;
+                }
+                job.open += call.exit < 0;
+                auto *parent = call.parent >= 0 ? job.items.value(call.parent) : nullptr;
+                auto *item = parent ? new QTreeWidgetItem(parent) : job.roots.emplace_back(std::make_unique<QTreeWidgetItem>()).get();
+                job.items.insert(int(callIndex), item);
+                const auto tep = result.streams.value(entry->stream_id).tep;
+                item->setText(0, functionName(tep, call.address));
+                item->setText(1, call.hasDuration ? QStringLiteral("%1 µs").arg(double(call.duration) / 1000, 0, 'f', 3)
+                                                 : (call.exit < 0 ? QStringLiteral("Incomplete") : QStringLiteral("—")));
+                item->setText(2, QString::number(entry->pid));
+                item->setText(3, QString::number(entry->cpu));
+                item->setText(4, QString::number(double(entry->ts) / 1e9, 'f', 9));
+                item->setData(0, entryRole, qlonglong(call.entry));
+                if (call.exit >= 0)
+                    item->setData(0, exitRole, qlonglong(call.exit));
+            }
+        }
+        return job.cursor == result.calls.size();
     }
 
     KsMainWindow *window;
@@ -722,9 +927,14 @@ private:
     QPushButton *inspectButton;
 #endif
     QPushButton *entryButton, *exitButton;
+    QToolButton *navigate;
+    QAction *entryAction, *exitAction;
     QTimer timer;
+    std::optional<PendingTree> pending;
+    std::optional<ReadingState> readingState;
     bool loading = false, cached = false, quickRange = false;
-    ssize_t highlighted = -2;
+    bool followPending = true;
+    int metadataWidth = 0;
     ssize_t selectedRow = -1;
     std::tuple<bool, Scope, int, int, int, ssize_t, ssize_t, bool, bool> lastKey;
 };

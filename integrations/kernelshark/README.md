@@ -226,9 +226,15 @@ The Call Tree tab follows the viewport, or the A/B interval when both markers ar
 
 Select a complete call and choose **Inspect call** to show that invocation on the task timeline and in **Selection Details**. It zooms only if the slice is too small or not fully in view, and leaves A/B and the CPU/depth filters unchanged.
 
+窄窗口优先给函数名留空间：**Go to** 合并入口和返回跳转，**Inspect call** 仍可直接点击。悬停任意调用行可看完整函数名、入口时间、CPU 和原始行号。 On narrow windows, **Go to** combines the two event jumps and **Inspect call** remains one click away. Hover a call row for its full function name, entry time, CPU, and original row number.
+
 CPU scope matches the CPU at call entry; a return on another CPU can still match. The view scans at most 50,000 rows in the selected interval, plus bounded context on each side, and shows at most 5,000 calls. It flags partial results or incomplete calls instead of inventing a return. Narrow the range for more detail. A scheduling-only trace has no call tree.
 
-已展开对应任务的 FuncGraph 时间轴后，**Selected task** 会复用完整任务索引，可显示早于可见范围进入、但在范围内仍未结束的父调用。平移后若范围内的事件不变，保留调用树的展开状态。 In **Selected task** scope, a ready FuncGraph timeline index can recover enclosing calls that started before the visible range. Panning without changing the included events keeps the tree expanded as before.
+已展开对应任务的 FuncGraph 时间轴后，**Selected task** 会复用完整任务索引，可显示早于可见范围进入、但在范围内仍未结束的父调用。 In **Selected task** scope, a ready FuncGraph timeline index can recover enclosing calls that started before the visible range.
+
+平移或缩放后，只要原调用还在新范围内，就保留展开状态、选中调用和顶部可见行；主动选择原始事件或切换活动标记时，调用树仍会定位对应调用。仅在 **Events** 隐藏原始行的筛选不会重建调用树。 After panning or zooming, the tree keeps surviving branches, selection, and top visible row. Selecting a raw event or changing the active marker still brings its call into view. Filters that only hide rows in **Events** do not rebuild the tree.
+
+显示 **Building call tree…** 时仍可操作时间轴和切换范围。范围变更后只显示新结果，不会把上一次未完成的调用树填回来。 While **Building call tree…** is shown, you can still navigate the timeline or change scope. The tree shows only the completed result for the current range.
 
 CPU 筛选按函数入口所在 CPU 判断，退出可能发生在另一个 CPU。面板最多扫描选区内 50,000 行，并在两边读取有限上下文，最多显示 5,000 个调用；遇到截断或缺失会提示。只采集调度事件的记录不会产生调用树。
 
@@ -293,7 +299,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 同一份样本也可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
 
 验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。同时检查返回时选中准确的原始行、保留查找条件和视口，以及重载后清除返回入口。
-同一个样本也可用 `--inspect-tree` 验证从调用树打开切片、自动缩放和保留筛选。 Use `--inspect-tree` with the same fixture to test navigation, selective zoom and filter preservation from the call tree.
+同一个样本也可用 `--inspect-tree` 验证窄窗布局和精确跳转，以及从调用树打开切片、自动缩放和保留筛选。设置 `FG_CALL_TREE_SCREENSHOT` 可保存窄窗截图。 Use `--inspect-tree` with the same fixture to test compact layout, exact event jumps, selective zoom and filter preservation. Set `FG_CALL_TREE_SCREENSHOT` to save the narrow layout.
 
 用 `container(retaddr=True, child_name='child_with_a_long_kernel_symbol_and_suffix')` 和 `--selection-header` 验证窄窗口长标题下的按钮换行、焦点保留与短标题恢复单行。设置 `FG_SELECTION_HEADER_SCREENSHOT` 可保存窄窗截图。
 
@@ -329,7 +335,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
   "$PWD/build/ks-dense-search.dat" --dense-search
 ```
 
-用 `--dense-tree` 验证缩小到大记录末段时，调用树仍能找到跨范围父调用，并测量刷新和返回事件选中的时间。 Use `--dense-tree` to verify enclosing calls and measure range refresh and return selection near the end of a dense trace.
+用 `--dense-tree` 验证大记录末段的父调用、返回事件定位、跨范围的阅读位置和原生筛选，并测量宽范围的重建及切换范围后的取消行为。 Use `--dense-tree` to verify enclosing calls, exact return selection, reading position across overlapping ranges and native filters, and responsive, cancellable wide rebuilds.
 
 ```bash
 PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-dense-tree.dat").write_bytes(container(args=False, dense_pages=14000, dense_tree=True))'
