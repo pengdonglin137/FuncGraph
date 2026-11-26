@@ -4427,6 +4427,155 @@ void verifyDenseEventFilters(KsMainWindow &window)
 }
 
 #ifdef KS_HAS_CPU_TRACK_COLLAPSE
+void verifyTimelineInteraction(KsMainWindow &window)
+{
+    auto *traceGraph = window.graphPtr();
+    auto *graph = traceGraph->glPtr();
+    auto *scrollArea = traceGraph->findChild<QScrollArea *>();
+    const auto *data = window.traceDataStore();
+    auto *view = window.viewPtr();
+    require(scrollArea && data->size() >= 1000000 && graph->configuredCpuTrackCount() >= 16,
+            "timeline interaction needs a dense, many-CPU recording");
+    const auto *histo = graph->model()->histo();
+    auto *scroll = scrollArea->verticalScrollBar();
+    const auto wide = window.size();
+    window.showTraceDetailsTab(view);
+    auto *table = view->eventTable();
+    if (qEnvironmentVariableIsSet("FG_TIMELINE_INTERACTION_ALL_CPUS")) {
+        kshark_context *context = nullptr;
+        require(kshark_instance(&context), "missing trace context");
+        const int stream = data->rows()[0]->stream_id;
+        const auto *input = kshark_get_data_stream(context, stream);
+        require(input, "missing trace stream");
+        QVector<int> cpus;
+        for (int cpu = 0; cpu < input->n_cpus; ++cpu)
+            cpus.push_back(cpu);
+        traceGraph->cpuReDraw(stream, cpus);
+    }
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    window.revealTraceRow(data->size() / 2);
+    window.activateWindow();
+    table->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return table->hasFocus() && scroll->maximum() > 0; }, "timeline or Events table did not settle");
+    scroll->setValue(0);
+    QApplication::processEvents();
+    require(!graph->grabFramebuffer().isNull(), "could not repaint the top CPU tracks");
+    const int selected = view->selectedRow();
+    auto *markers = window.traceMarkers();
+    const auto markerRows = std::make_pair(markers->markerAPos(), markers->markerBPos());
+    const auto capture = [&](const char *position) {
+        const auto path = qEnvironmentVariable("FG_TIMELINE_INTERACTION_FRAME");
+        if (path.isEmpty())
+            return;
+        auto *viewport = scrollArea->viewport();
+        const auto visible = graph->rect().intersected(QRect(graph->mapFrom(viewport, QPoint()), viewport->size()));
+        const auto ratio = graph->devicePixelRatioF();
+        const QRect pixels(qRound(visible.x() * ratio), qRound(visible.y() * ratio),
+                           qRound(visible.width() * ratio), qRound(visible.height() * ratio));
+        require(!pixels.isEmpty() && graph->grabFramebuffer().copy(pixels).save(
+                    path + QStringLiteral(".%1.png").arg(QString::fromLatin1(position))),
+                "could not capture timeline interaction frame");
+    };
+    QElapsedTimer timer;
+    qint64 firstFrame = -1;
+    bool pending = false;
+    QSize previousSurface;
+    int surfaceResizes = 0;
+    int modelResets = 0;
+    const auto countResize = QObject::connect(graph, &QOpenGLWidget::aboutToResize, graph, [&] {
+        if (pending)
+            ++surfaceResizes;
+    });
+    const auto countReset = QObject::connect(graph->model(), &QAbstractItemModel::modelReset, graph, [&] {
+        if (pending)
+            ++modelResets;
+    });
+    const auto present = QObject::connect(graph, &QOpenGLWidget::frameSwapped, graph, [&] {
+        if (pending && firstFrame < 0 && (previousSurface.isEmpty() || graph->size() != previousSurface))
+            firstFrame = timer.nsecsElapsed();
+    });
+    enum class Update { Zoom, Width, Height };
+    const auto measure = [&](const char *name, const std::function<void(int)> &action, Update kind) {
+        constexpr int samples = 12;
+        std::array<qint64, samples> dispatchTimes, frameTimes;
+        surfaceResizes = 0;
+        modelResets = 0;
+        for (int sample = 0; sample < samples; ++sample) {
+            const auto range = std::make_pair(histo->min, histo->max);
+            const auto surface = graph->size();
+            previousSurface = kind == Update::Zoom ? QSize() : surface;
+            firstFrame = -1;
+            pending = true;
+            timer.start();
+            action(sample);
+            dispatchTimes[sample] = timer.nsecsElapsed();
+            waitFor([&] { return firstFrame >= 0; }, "timeline did not present an updated frame");
+            pending = false;
+            frameTimes[sample] = firstFrame;
+            if (kind == Update::Zoom)
+                require(range != std::make_pair(histo->min, histo->max), "timeline zoom did not change the time window");
+            else
+                require((kind == Update::Width ? graph->width() != surface.width() :
+                         graph->width() == surface.width() && graph->size().height() != surface.height()) &&
+                        graph->size() == scrollArea->viewport()->size(),
+                        "the resized timeline surface did not match the settled viewport");
+            require(view->selectedRow() == selected &&
+                    std::make_pair(markers->markerAPos(), markers->markerBPos()) == markerRows && table->hasFocus(),
+                    "zoom or resize changed the selected event, A/B or keyboard focus");
+        }
+        std::sort(dispatchTimes.begin(), dispatchTimes.end());
+        std::sort(frameTimes.begin(), frameTimes.end());
+        qInfo("Timeline %s: dispatch p50 %.2f ms; first frame p50 %.2f ms, p90 %.2f ms", name,
+              dispatchTimes[samples / 2] / 1.e6, frameTimes[samples / 2] / 1.e6, frameTimes[samples * 9 / 10] / 1.e6);
+        qInfo("Timeline %s work: %d surface resizes and %d model resets across %d updates",
+              name, surfaceResizes, modelResets, samples);
+        require(surfaceResizes == (kind == Update::Zoom ? 0 : samples) &&
+                modelResets == (kind == Update::Height ? 0 : samples),
+                "timeline resized the surface or rebuilt its time bins unnecessarily");
+    };
+    const auto hit = [&] {
+        auto *viewport = scrollArea->viewport();
+        for (int y = 1; y < viewport->height(); ++y) {
+            int stream, cpu, task;
+            const auto point = graph->mapFrom(viewport, QPoint(graph->timePlotLeft() + 5, y));
+            if (graph->rect().contains(point) && graph->getPlotInfo(point, &stream, &cpu, &task) && cpu >= 0)
+                return cpu;
+        }
+        return -1;
+    };
+    capture("top");
+    const int topCpu = hit();
+    require(topCpu >= 0, "top CPU track cannot be hit");
+    measure("zoom", [&](int sample) {
+        keyPress(sample % 2 ? Qt::Key_S : Qt::Key_W, sample % 2 ? QStringLiteral("s") : QStringLiteral("w"));
+    }, Update::Zoom);
+    measure("resize", [&](int sample) {
+        window.resize(sample % 2 ? wide : QSize(630, wide.height()));
+    }, Update::Width);
+    measure("height", [&](int sample) {
+        window.resize(sample % 2 ? wide : QSize(wide.width(), wide.height() - 100));
+    }, Update::Height);
+    graph->zoomToTimeRange(data->rows()[0]->ts, data->rows()[data->size() - 1]->ts);
+    scroll->setValue(scroll->maximum());
+    QApplication::processEvents();
+    require(!graph->grabFramebuffer().isNull(), "could not repaint the bottom CPU tracks");
+    const int bottomCpu = hit();
+    require(bottomCpu > topCpu, "scrolling to the bottom could not hit the newly exposed CPU tracks");
+    require(std::make_pair(markers->markerAPos(), markers->markerBPos()) == markerRows,
+            "scrolling moved the original A/B marker rows");
+    capture("bottom");
+    scroll->setValue(0);
+    QApplication::processEvents();
+    require(hit() == topCpu, "top CPU hit target did not return after scrolling back");
+    QObject::disconnect(present);
+    QObject::disconnect(countResize);
+    QObject::disconnect(countReset);
+    qInfo("PASS timeline interaction: %d CPU tracks; %d px canvas, %d px surface, %d px viewport; hits CPU %d and CPU %d",
+          graph->configuredCpuTrackCount(), graph->height(), graph->QWidget::height(), scrollArea->viewport()->height(),
+          topCpu, bottomCpu);
+}
+
 void verifyCpuTrackCollapse(KsMainWindow &window)
 {
     auto *traceGraph = window.graphPtr();
@@ -6699,6 +6848,11 @@ done
             return;
         }
 #ifdef KS_HAS_CPU_TRACK_COLLAPSE
+        if (option == QStringLiteral("--timeline-interaction")) {
+            verifyTimelineInteraction(window);
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--cpu-track-collapse")) {
             verifyCpuTrackCollapse(window);
             window.close();

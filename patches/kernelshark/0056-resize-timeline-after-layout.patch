@@ -1,0 +1,96 @@
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -286,6 +286,8 @@
+ 	_scrollArea.setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+ 	_scrollArea.setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+ 	_scrollArea.setWidget(&_scrollCanvas);
++	_surfaceResizeTimer.setSingleShot(true);
++	connect(&_surfaceResizeTimer, &QTimer::timeout, this, &KsTraceGraph::_resizePlotSurface);
+ 	_scrollArea.viewport()->installEventFilter(this);
+ 	connect(_scrollArea.verticalScrollBar(), &QScrollBar::valueChanged,
+ 		this, &KsTraceGraph::_movePlotSurface);
+@@ -735,6 +737,7 @@
+ 
+ void KsTraceGraph::_resizePlotSurface()
+ {
++	_surfaceResizeTimer.stop();
+ 	const int logicalHeight = _glWindow.height();
+ 	const int viewportHeight = qMax(1, _scrollArea.viewport()->height());
+ 	const int width = _scrollArea.maximumViewportSize().width();
+@@ -779,7 +782,6 @@
+ {
+ 	if (!updatesEnabled())
+ 		return;
+-	int saWidth, saHeight, hMin;
+ 	const bool showRuler = !_glWindow.isEmpty();
+ 	const int cpuTracks = _glWindow.configuredCpuTrackCount();
+ 	const bool expanded = _glWindow.cpuTracksExpanded();
+@@ -795,31 +797,14 @@
+ 	_timeRuler->setVisible(showRuler);
+ 	const int rulerHeight = showRuler ? _timeRuler->height() : 0;
+ 
+-	/* Set the size of the Scroll Area. */
+-	saWidth = width() - _layout.contentsMargins().left() -
+-			    _layout.contentsMargins().right();
+-
+-	saHeight = height() - _pointerBar.height() -
+-			      navigationHeight -
+-			      rulerHeight -
+-			      _layout.spacing() * 2 -
+-			      _layout.contentsMargins().top() -
+-			      _layout.contentsMargins().bottom();
+-
+-	_scrollArea.resize(saWidth, saHeight);
+-
+-	_resizePlotSurface();
+-
+ 	/* Set the minimum height of the Graph widget. */
+-	hMin = qMin(_glWindow.height(), KS_GRAPH_HEIGHT + _glWindow.vSpacing()) +
+-	       _pointerBar.height() +
+-	       navigationHeight +
+-	       rulerHeight +
+-	       _layout.spacing() * 2 +
+-	       _layout.contentsMargins().top() +
+-	       _layout.contentsMargins().bottom();
+-
+-	setMinimumHeight(hMin);
++	const int minimumHeight = qMin(_glWindow.height(), KS_GRAPH_HEIGHT + _glWindow.vSpacing()) +
++				  _pointerBar.height() + navigationHeight + rulerHeight +
++				  _layout.spacing() * 2 + _layout.contentsMargins().top() +
++				  _layout.contentsMargins().bottom();
++	setMinimumHeight(minimumHeight);
++	_layout.activate();
++	_resizePlotSurface();
+ 
+ 	_glWindow.update();
+ 	_timeRuler->update();
+@@ -841,7 +826,7 @@
+ bool KsTraceGraph::eventFilter(QObject* obj, QEvent* evt)
+ {
+ 	if (obj == _scrollArea.viewport() && evt->type() == QEvent::Resize)
+-		_resizePlotSurface();
++		_surfaceResizeTimer.start(0);
+ 
+ 	/* Desable all mouse events for the OpenGL wiget when busy. */
+ 	if (obj == &_glWindow && this->isBusy() &&
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -11,6 +11,8 @@
+ #ifndef _KS_TRACEGRAPH_H
+ #define _KS_TRACEGRAPH_H
+ 
++#include <QTimer>
++
+ // KernelShark
+ #include "KsWidgetsLib.hpp"
+ #include "KsGLWidget.hpp"
+@@ -145,6 +147,7 @@
+ 	QLabel	*_labelI5;
+ 	ssize_t _pointerRow = -1;
+ 
++	QTimer			_surfaceResizeTimer;
+ 	KsGraphScrollArea	_scrollArea;
+ 	QWidget			_scrollCanvas;
+ 

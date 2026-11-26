@@ -54,6 +54,8 @@
 | `0052-specialize-first-events-type-filter.patch` | 单独筛选一种记录事件且原生未隐藏任何行时，直接比较事件键，不在打开记录时额外建索引。 |
 | `0053-wrap-timeline-marker-controls-in-narrow-windows.patch` | 用实际控件宽度决定时间轴工具栏是否换行，窄窗保留 A/B、时间戳和差值。 |
 | `0054-keep-events-search-field-readable-in-narrow-windows.patch` | Events 搜索栏按宽度将筛选、查找和结果分组排布，保留输入框宽度、焦点和搜索进度。 |
+| `0055-render-only-nearby-cpu-tracks.patch` | 多 CPU 时间轴只生成视口附近的 CPU 轨道，完整保留轨道位置、滚动范围和 A/B 锚点。 |
+| `0056-resize-timeline-after-layout.patch` | 由 Qt 布局确定时间轴视口尺寸，合并中间的视口调整，避免 OpenGL 缓冲区重复分配。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

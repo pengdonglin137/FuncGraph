@@ -385,6 +385,10 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 同一份 32 CPU 样本可用 `--cpu-track-collapse` 验证布局开关不会触发筛选，以及窄窗口中的滚动锚点、A/B 和轨道命中。
 
+用 `--timeline-interaction` 分开测量从 Events 按下 `W` / `S`、切换窗口宽度和改变窗口高度的首帧耗时，不混入搜索或截图。测试确认每次窗口调整只重建一次绘制缓冲区，单改高度不重建时间分桶；也验证滚动后的轨道命中以及选中事件、键盘焦点和 A/B。默认使用启动时显示的 CPU 轨道；设 `FG_TIMELINE_INTERACTION_ALL_CPUS=1` 可显示样本的全部 CPU，设 `FG_TIMELINE_INTERACTION_FRAME=/path/to/frame` 可导出顶部和底部的可见区域。
+
+Use `--timeline-interaction` to measure keyboard zoom, width changes and height changes separately from search. It checks that each window resize changes the plot surface once, and height changes do not rebuild the time bins.
+
 ```bash
 PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-native-32cpu.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=750, dense_wait_cpus=32))'
 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
