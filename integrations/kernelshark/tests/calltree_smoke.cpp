@@ -550,6 +550,8 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
     window.graphPtr()->scrollToTaskExtensionLane(2 * laneHeight + laneHeight / 2);
     QApplication::processEvents();
     const auto narrow = showRange(graph, rows[0]->ts, rows[0]->ts + bins);
+    if (const auto screenshot = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !screenshot.isEmpty())
+        require(narrow.save(screenshot), "could not save the short-call timeline framebuffer");
     const auto plot = graph->taskExtensionRect();
     const int childTop = plot.top() + 2 * laneHeight + 2;
     const auto colorAt = [&](const QImage &frame, int xpos, int ypos) {
@@ -557,9 +559,10 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
         return frame.pixelColor(qRound((xpos + .5) * scale - .5), qRound((ypos + .5) * scale - .5));
     };
     const auto hasNameInk = [&](const QImage &frame, int firstX, int stopX) {
-        for (int xpos = firstX; xpos < stopX; ++xpos)
-            for (int ypos = childTop + 2; ypos < childTop + laneHeight - 6; ++ypos)
-                if (colorAt(frame, xpos, ypos).lightness() < 160)
+        const auto ratio = graph->devicePixelRatioF();
+        for (int xpos = qRound(firstX * ratio); xpos < qRound(stopX * ratio); ++xpos)
+            for (int ypos = qRound((childTop + 2) * ratio); ypos < qRound((childTop + laneHeight - 6) * ratio); ++ypos)
+                if (frame.pixelColor(xpos, ypos).lightness() < 160)
                     return true;
         return false;
     };
@@ -576,6 +579,15 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
             hasNameInk(nearRightEdge, childStart - 4, childStart - 1) &&
             hasNameInk(nearRightEdge, childStart - 5 - nameWidth, childStart - 5 - nameWidth + 12),
             "short call near the right edge did not put its name in the gap to its left");
+    const auto expectLabelTip = [&](const QPoint &point) {
+        QHelpEvent event(QEvent::ToolTip, point, graph->mapToGlobal(point));
+        QApplication::sendEvent(graph, &event);
+        require(QToolTip::text().startsWith(rawName + QLatin1Char('\n')) &&
+                QToolTip::text().contains(QString::number(duration / 1000., 'f', 3)),
+                "an outside label did not show its call's name and duration");
+        QToolTip::hideText();
+    };
+    expectLabelTip(QPoint(childStart - 5 - nameWidth / 2, childTop + 8));
 
     constexpr int coarseScale = 12;
     const auto coarse = showRange(graph, rows[0]->ts, rows[0]->ts + bins * coarseScale);
@@ -595,15 +607,17 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
     QApplication::sendEvent(graph, &initialTip);
     require(QToolTip::text().startsWith(rawName + QLatin1Char('\n')), "the short call lost its raw symbol in the tooltip");
     QToolTip::hideText();
-    mouse(graph, QEvent::MouseButtonPress, hitPoint);
-    mouse(graph, QEvent::MouseButtonRelease, hitPoint);
-    QApplication::processEvents();
+    const QPoint labelPoint(closeUpEnd + 5 + nameWidth / 2, hitPoint.y());
+    expectLabelTip(labelPoint);
+    mouse(graph, QEvent::MouseButtonPress, labelPoint);
+    mouse(graph, QEvent::MouseButtonRelease, labelPoint);
+    waitFor([&] { return window.viewPtr()->selectedRow() == 1; }, "clicking an outside label did not select its call");
     graph->grabFramebuffer();
     auto *returnView = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
     require(returnView && !returnView->isVisible(), "clicking an individual call saved a return view");
     const auto beforeDoubleClick = std::make_pair(histo->min, histo->max);
-    mouse(graph, QEvent::MouseButtonDblClick, hitPoint);
-    mouse(graph, QEvent::MouseButtonRelease, hitPoint);
+    mouse(graph, QEvent::MouseButtonDblClick, labelPoint);
+    mouse(graph, QEvent::MouseButtonRelease, labelPoint);
     require(histo->bin_size == 1 && histo->min <= start && histo->max >= end,
             "double-click fit did not use the full precision for a short call");
     const auto image = graph->grabFramebuffer();
@@ -633,7 +647,7 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
     const auto reveal = QObject::connect(&window, &KsMainWindow::traceRowRevealed, graph, [&](size_t row) { revealed = row; });
     showRange(graph, rows[0]->ts, rows[0]->ts + bins * 4);
     const auto beforeMenuFit = std::make_pair(histo->min, histo->max);
-    auto *menu = openSliceMenu(graph, callPoint());
+    auto *menu = openSliceMenu(graph, labelPoint);
     require(revealed < 0 && histo->bin_size == 4, "right-click changed the selected event or zoom");
     chooseSliceAction(menu, sliceMenuAction(menu, QStringLiteral("Fit this interval")));
     require(histo->bin_size == 1 && histo->min <= start && histo->max >= end && revealed < 0,
@@ -688,7 +702,7 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
     QObject::disconnect(reveal);
     qInfo("PASS call slice menu: exact fit, full name, collapsed details, original return, clipped interval markers, and stale-action guard");
 #endif
-    qInfo("PASS timeline zoom precision: strict progress to 1 ns/bin, stable cursor and markers, gap-based short-call labels");
+    qInfo("PASS timeline zoom precision: strict progress to 1 ns/bin, stable cursor and markers, interactive short-call labels");
 }
 
 void verifyCrampedLabels(KsMainWindow &window)
@@ -730,7 +744,20 @@ void verifyCrampedLabels(KsMainWindow &window)
                 "eliding the label lost the full name in the tooltip");
         QToolTip::hideText();
     }
-    qInfo("PASS cramped slice labels: recognizable names in both gaps, untouched neighboring slices, full tooltips");
+    const auto first = rows[1]->ts - 12;
+    showRange(graph, first, first + bins);
+    const auto select = [&](const QPoint &point, ssize_t row, const char *failure) {
+        mouse(graph, QEvent::MouseButtonPress, point);
+        mouse(graph, QEvent::MouseButtonRelease, point);
+        waitFor([&] { return window.viewPtr()->selectedRow() == row; }, failure);
+    };
+    select(QPoint(xAt(graph, rows[2]->ts) + 12, top + 8), 1, "an elided label did not select its call");
+    const auto selected = graph->grabFramebuffer();
+    const int neighbor = xAt(graph, rows[3]->ts) + 2;
+    require(selected.pixelColor(qRound((neighbor + .5) * ratio - .5), qRound((top + 2.5) * ratio - .5)) == QColor("#243246"),
+            "fixture did not place the selected badge across the neighboring call");
+    select(QPoint(neighbor, top + 8), 3, "an overlapping selected label intercepted a real slice");
+    qInfo("PASS cramped slice labels: elision, untouched gaps, full tooltips, and slice priority over an overlapping label");
 }
 
 void verifyTiedCalls(KsMainWindow &window)
@@ -3087,39 +3114,61 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         heartbeat.start();
         timer.restart();
         order->setCurrentIndex(1);
-        require(ordering->isVisible() && !table->isEnabled(), "large ranking did not yield before sorting");
-        waitFor([&] { return table->isEnabled(); }, "could not finish ranking a dense set of waits");
+        require(ordering->isVisible() && table->isEnabled() && table->hasFocus(),
+                "background ranking disabled the table or moved keyboard focus");
+        QKeyEvent home(QEvent::KeyPress, Qt::Key_Home, Qt::ControlModifier);
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QApplication::sendEvent(table, &home);
+        QApplication::sendEvent(table, &down);
+        const auto model = table->model();
+        require(ordering->isVisible() && table->currentIndex().row() == 1 && revealed == lastOut,
+                "trace-order results could not be browsed while sorting");
+        const auto previewTime = model->index(1, 1).data();
+        const auto pressPoint = table->visualRect(model->index(1, 0)).center();
+        require(table->viewport()->rect().contains(pressPoint), "could not press the pending result before it moved");
+        QMouseEvent press(QEvent::MouseButtonPress, pressPoint, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(table->viewport(), &press);
+        waitFor([&] { return ordering->isHidden(); }, "could not finish ranking a dense set of waits");
         const auto rankMs = timer.nsecsElapsed() / 1e6;
         heartbeat.stop();
-        require(ticks > 0 && !ordering->isVisible() && table->model()->rowCount() == totals[1],
-                "duration sorting blocked the event loop or truncated the results");
-        const auto model = table->model();
+        QMouseEvent release(QEvent::MouseButtonRelease, pressPoint, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(table->viewport(), &release);
+        require(table->isVisible() && revealed == lastOut, "reordering under a pending mouse click activated a result");
+        require(ticks > 0 && model->rowCount() == totals[1] && table->hasFocus() && revealed == lastOut &&
+                model->index(table->currentIndex().row(), 1).data() == previewTime,
+                "duration sorting blocked input, truncated results, or lost the active preview");
         require(model->index(0, 5).data().toString() == QStringLiteral("%1 ns").arg(longest) &&
                 model->index(totals[1] - 1, 5).data().toString() == QStringLiteral("%1 ns").arg(shortest),
                 "dense ranked list did not expose the longest and shortest durations");
         clickSearchResult(table, totals[1] - 1);
         require(revealed == shortestOut, "the last ranked row did not resolve to the latest shortest wait");
         results->trigger();
-        require(table->isEnabled(), "reopening the same results did not reuse their ordering");
+        require(ordering->isHidden(), "reopening the same results did not reuse their ordering");
         clickSearchResult(table, 0);
         require(revealed == longestOut, "the first ranked row did not resolve to the earliest longest wait");
         cpu->setCurrentIndex(cpu->findData(-1));
         expect(QStringLiteral("%1 matching waits").arg(total));
         results->trigger();
-        require(!table->isEnabled(), "changing CPU reused an old duration ranking");
+        require(ordering->isVisible(), "changing CPU reused an old duration ranking");
+        QApplication::sendEvent(table, &home);
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(table, &enter);
+        require(!table->isVisible() && revealed == 0,
+                "activating an unsorted visible row did not select the chronological event");
+        results->trigger();
         auto *popup = order->window();
         require(popup->isVisible(), "results popup could not reopen after invalidation");
-        waitFor([&] { return window.findChild<QThread *>(QStringLiteral("funcgraph-timeline-duration-worker")) || table->isEnabled(); },
+        waitFor([&] { return window.findChild<QThread *>(QStringLiteral("funcgraph-timeline-duration-worker")) || ordering->isHidden(); },
                 "large ranking did not start a worker or complete");
         cpu->setCurrentIndex(cpu->findData(1));
         require(!popup->isVisible(), "changing CPU did not dismiss ranked results");
         expect(QStringLiteral("%1 matching waits").arg(totals[1]));
         results->trigger();
-        waitFor([&] { return table->isEnabled(); }, "ranking did not recover after a filter change");
+        waitFor([&] { return ordering->isHidden(); }, "ranking did not recover after a filter change");
         clickSearchResult(table, 0);
         require(revealed == longestOut && markers->markerAPos() == 0 && markers->markerBPos() == last,
                 "rank invalidation changed markers or navigated to the wrong CPU");
-        qInfo("PASS dense duration order: %d rows ranked in %.1f ms, %d event-loop ticks, stable tie order and cancellation", totals[1], rankMs, ticks);
+        qInfo("PASS dense duration order: %d rows ranked in %.1f ms, %d event-loop ticks, live navigation, stable ties and cancellation", totals[1], rankMs, ticks);
         auto *scope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-scope"));
         require(scope, "missing dense wait search scope");
         window.markEntry(lastOut, DualMarkerState::A);
@@ -3164,7 +3213,9 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
             "returning from a wait lost its event, search position or original time range");
 #ifdef KS_HAS_TRACE_DETAILS
     auto *badge = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-badge"));
+    auto *afterWake = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-after-wake"));
     require(badge && badge->isVisible() && badge->text() == QStringLiteral("Runnable"), "wait search did not update Selection Details");
+    require(afterWake && !afterWake->isVisible(), "a wait without wake-up offered a fabricated phase");
 #endif
     choose(QStringLiteral("Off-CPU: blocked"));
     query->setText(QStringLiteral("CHILD"));
@@ -3190,7 +3241,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     require(table->currentIndex().row() == 0, "could not preview the first chronological wait");
     const auto preview = resultSummary->text();
     order->setCurrentIndex(1);
-    waitFor([&] { return table->isEnabled(); }, "duration sorting did not finish");
+    waitFor([&] { return ordering->isHidden(); }, "duration sorting did not finish");
     const auto lengthAt = [table](int row) { return table->model()->index(row, 5).data().toString(); };
     require(lengthAt(0) == QStringLiteral("200.000 µs") && lengthAt(1) == QStringLiteral("100.000 µs") &&
             lengthAt(2) == QStringLiteral("50.000 µs"), "wait results were not ordered by full elapsed duration");
@@ -3223,7 +3274,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     require(!table->isVisible() && !results->isEnabled(), "changing wait scope kept the old ranked list active");
     expect(QStringLiteral("1 matching wait"));
     results->trigger();
-    waitFor([&] { return table->isEnabled(); }, "could not rank scoped waits");
+    waitFor([&] { return ordering->isHidden(); }, "could not rank scoped waits");
     require(table->model()->rowCount() == 1 && lengthAt(0) == QStringLiteral("50.000 µs"),
             "a wait crossing both boundaries was excluded or clipped");
     clickSearchResult(table, 0);
@@ -3293,7 +3344,8 @@ void verifyDenseSearch(KsMainWindow &window, bool reschedule = false)
         auto *results = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-results"));
         auto *table = window.findChild<QTableView *>(QStringLiteral("funcgraph-timeline-results-table"));
         auto *order = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-results-order"));
-        require(kind && results && table && order && query->text().isEmpty(), "dense reschedule search requires results and an empty search field");
+        auto *ordering = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-results-order-status"));
+        require(kind && results && table && order && ordering && query->text().isEmpty(), "dense reschedule search requires results and an empty search field");
         const auto timedFilter = [&](const QString &filter, qulonglong total, int firstParity) {
             const auto target = kind->findText(filter);
             require(target >= 0, "dense reschedule filter is unavailable");
@@ -3323,7 +3375,7 @@ void verifyDenseSearch(KsMainWindow &window, bool reschedule = false)
                         "the last dense result was not a return");
                 const auto lastTime = table->model()->index(lastResult, 1).data();
                 order->setCurrentIndex(1);
-                waitFor([&] { return table->isEnabled(); }, "dense reschedule results did not sort by duration");
+                waitFor([&] { return ordering->isHidden(); }, "dense reschedule results did not sort by duration");
                 const auto rankedRow = table->currentIndex().row();
                 require(table->model()->index(rankedRow, 1).data() == lastTime &&
                         table->model()->index(rankedRow, 4).data().toString() == QStringLiteral("Return"),
@@ -3608,7 +3660,8 @@ void verifyRescheduleSearch(KsMainWindow &window, bool recorded)
     auto *order = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-results-order"));
     auto *cpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
     auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
-    require(find && kind && query && status && next && previous && results && table && order && cpu && depth, "missing reschedule search controls");
+    auto *ordering = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-results-order-status"));
+    require(find && kind && query && status && next && previous && results && table && order && ordering && cpu && depth, "missing reschedule search controls");
     const ssize_t last = data->size() - 1;
     showRange(graph, rows[0]->ts, rows[last]->ts);
     window.markEntry(ssize_t(0), DualMarkerState::A);
@@ -3645,7 +3698,7 @@ void verifyRescheduleSearch(KsMainWindow &window, bool recorded)
     require(revealed == last - 1, "nested returns were not visited in chronological order");
     results->trigger();
     order->setCurrentIndex(1);
-    waitFor([&] { return table->isEnabled(); }, "could not rank reschedule results");
+    waitFor([&] { return ordering->isHidden(); }, "could not rank reschedule results");
     require(table->model()->index(0, 4).data().toString() == QStringLiteral("Entry") &&
             table->model()->index(1, 4).data().toString() == QStringLiteral("Return"),
             "same-duration reschedule samples did not keep their chronological order");
@@ -6629,8 +6682,14 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
     const auto contextFill = childFill(showRange(graph, begin - 1000, end + 1000));
     require(contextFill.blue() > contextFill.red() && contextFill == childFill(showRange(graph, begin - 1200, end + 1200)),
             "task context should be blue and stable across zoom");
+    colors->setCurrentText(QStringLiteral("Function"));
+    const auto functionFill = childFill(graph->grabFramebuffer());
+    require(functionFill != contextFill && functionFill == childFill(showRange(graph, begin - 1000, end + 1000)),
+            "function color did not update or changed across zoom");
     colors->setCurrentText(QStringLiteral("CPU"));
-    require(childFill(graph->grabFramebuffer()) != contextFill, "CPU color did not update the existing OpenGL viewport");
+    const auto cpuFill = childFill(graph->grabFramebuffer());
+    require(cpuFill != contextFill && cpuFill != functionFill && cpuFill == childFill(showRange(graph, begin - 1200, end + 1200)),
+            "CPU color did not update or changed across zoom");
     colors->setCurrentText(QStringLiteral("Context"));
     require(childFill(graph->grabFramebuffer()) == contextFill, "switching back did not restore the OpenGL context color");
     auto *line = graph->findChild<QWidget *>(QStringLiteral("funcgraph-timeline-hover-line"));
@@ -7084,12 +7143,14 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     auto *waitTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-wait-summary-tabs"));
     auto *eventTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-wait-event-tabs"));
     auto *phaseBar = window.findChild<QWidget *>(QStringLiteral("funcgraph-wait-phase-bar"));
+    auto *beforeWake = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-before-wake"));
+    auto *afterWake = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-after-wake"));
     auto *badge = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-badge"));
     auto *elapsed = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-elapsed"));
     auto *preset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
     auto *table = window.viewPtr()->findChild<KsTableView *>();
     const auto *proxy = table ? qobject_cast<QAbstractProxyModel *>(table->model()) : nullptr;
-    require(tabs && toggle && details && waitText && events && waitTabs && eventTabs && phaseBar &&
+    require(tabs && toggle && details && waitText && events && waitTabs && eventTabs && phaseBar && beforeWake && afterWake &&
             badge && elapsed && preset && proxy, "missing wait details controls");
     window.markEntry(out, DualMarkerState::A);
     window.markEntry(in, DualMarkerState::B);
@@ -7116,8 +7177,8 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     require(tabs->currentIndex() == 2 && waitText->isVisible() && preset->isHidden() &&
             badge->text() == QStringLiteral("Blocked") &&
             elapsed->text() == QStringLiteral("50.000 µs") &&
-            text.contains(QStringLiteral("Switch-out → wake-up\n25.000 µs")) &&
-            text.contains(QStringLiteral("Wake-up → switch-in\n25.000 µs")),
+            beforeWake->isChecked() && beforeWake->text() == QStringLiteral("Blocked · 25.000 µs") &&
+            !afterWake->isChecked() && afterWake->text() == QStringLiteral("Woken · 25.000 µs"),
             "wait summary did not show both observed phases");
     require(hasReason ? text.contains(QStringLiteral("Blocked at\nchild")) && text.contains(QStringLiteral("I/O wait\nYes"))
                       : text.contains(QStringLiteral("Blocked at\nNot recorded")) && text.contains(QStringLiteral("I/O wait\nUnknown")),
@@ -7159,6 +7220,31 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     waitFor([&] { return waitText->isVisible() && waitText->width() > window.width() * 3 / 4; },
             "narrow wait summary did not use the full pane");
     require(selected() == in, "narrow wait layout lost the selected event");
+    showRange(graph, rows[out]->ts - 2000, rows[wake]->ts - 1000);
+    const auto *phaseHisto = graph->model()->histo();
+    const auto phaseViewport = std::make_pair(phaseHisto->min, phaseHisto->max);
+    auto *markerState = window.traceMarkers();
+    const auto markersBeforePhase = std::make_pair(markerState->markerAPos(), markerState->markerBPos());
+    afterWake->setFocus(Qt::TabFocusReason);
+    waitFor([&] { return afterWake->hasFocus(); }, "the phase buttons are not keyboard focusable");
+    QTest::keyClick(afterWake, Qt::Key_Space);
+    require(afterWake->isChecked() && !beforeWake->isChecked() && badge->text() == QStringLiteral("Woken · runnable") &&
+            selected() == in && afterWake->hasFocus() && phaseViewport == std::make_pair(phaseHisto->min, phaseHisto->max),
+            "switching to an off-screen phase jumped the view or lost the event or focus");
+#ifdef KS_HAS_TIMELINE_SELECTION_FIT
+    if (!gapped) {
+        keyPress(Qt::Key_F, QStringLiteral("f"));
+        require(phaseHisto->min > rows[out]->ts && phaseHisto->min <= rows[wake]->ts && phaseHisto->max >= rows[in]->ts &&
+                afterWake->hasFocus() && selected() == in, "F did not fit the chosen wake-to-switch-in phase from its button");
+    }
+#endif
+    const auto beforeReturn = std::make_pair(phaseHisto->min, phaseHisto->max);
+    QTest::mouseClick(beforeWake, Qt::LeftButton);
+    require(beforeWake->isChecked() && !afterWake->isChecked() && badge->text() == QStringLiteral("Blocked") &&
+            selected() == in && beforeReturn == std::make_pair(phaseHisto->min, phaseHisto->max) &&
+            markersBeforePhase == std::make_pair(markerState->markerAPos(), markerState->markerBPos()),
+            "returning to the blocked phase changed the timeline range, raw event, or markers");
+    qInfo("PASS wait phase controls: compact layout, duration labels, mouse and keyboard, and no implicit jump");
     waitTabs->setCurrentWidget(events);
     waitFor([&] { return events->isVisible() && events->width() > window.width() * 3 / 4; },
             "related wait events are not browsable at full width");

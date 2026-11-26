@@ -202,6 +202,10 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 
 Right-click an individual slice to explicitly open **Selection Details**, fit the interval, or jump to a recorded event via **Original events**. Function slices also let you copy the full name. Opening the menu does not select the slice or move A/B markers.
 
+If a short call's name is drawn beside its slice, you can hover over, click, double-click, or right-click the name just as you would the slice. A real slice takes precedence if a selected label overlaps it.
+
+短调用的名称如果显示在切片旁，可直接悬停、单击、双击或右击名称，操作与切片相同。选中标签与其他切片重叠时，优先响应实际切片。
+
 要测量一段区间，右击切片并选择 **Set A/B to this interval**。函数使用入口和返回事件；等待使用所点阶段的端点（切出到唤醒，或唤醒到切入）。没有唤醒事件时，使用切出和切入。即使端点不全在屏幕内，也会设置到原始事件，不改变视口或当前选中事件。之后可用 **Find → Between A/B** 在这段时间内查找。
 
 To measure an interval, right-click its slice and choose **Set A/B to this interval**. Calls use their recorded entry and return events. Waits use the endpoints of the clicked phase: switch-out to wake, or wake to switch-in. Without a wake event, the endpoints are switch-out and switch-in. Off-screen endpoints still work, without moving the viewport or selected event. Use **Find → Between A/B** to search that interval.
@@ -270,9 +274,9 @@ Choosing a **Find** result opens its details without moving keyboard focus out o
 
 After a search result, **Inspect**, **Locate**, `F`, a slice double-click, or **Fit this interval** changes the time range or scroll position, use **Back to view** next to **Find** (a left arrow in narrow windows). Multiple jumps share the same return point. Going back preserves the selected event, details, filters, and A/B, even after closing **Find**. Switching tasks, closing the FuncGraph Timeline, or reloading the trace clears the return point.
 
-在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。默认 **Trace time** 按事件时间排列。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。用方向键预览后，切换排序仍会高亮同一条结果；在结果列表中按 `Ctrl+Home` 可查看排序后的第一条。排序不改变匹配范围或 A/B 标记。
+在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。排序在后台进行，期间仍可按事件时间浏览或打开结果。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序结束后仍会高亮刚预览的结果；按 `Ctrl+Home` 可查看排序后的第一条。排序不改变匹配范围或 A/B 标记。
 
-Choose **Results → Order → Longest first** to put the longest calls or waits at the top. **Trace time** is the default. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Changing the order keeps the row you previewed with the arrow keys highlighted; press `Ctrl+Home` in the results table to preview the first row in the new order. Sorting does not change the matches or A/B markers.
+Choose **Results → Order → Longest first** to put the longest calls or waits at the top. While sorting runs in the background, you can still browse and open results in trace order. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Sorting keeps the result you previewed with the arrow keys highlighted; press `Ctrl+Home` to preview the first row in the new order. Sorting does not change the matches or A/B markers.
 
 窄窗口的 **Results** 优先显示名称、时间和耗时。用方向键移动结果行，列表底部会显示该行的 CPU、调用深度和入口／返回，或等待状态，并给出完整的记录符号。此时不会跳转；按 `Enter` 或单击结果才会打开。宽窗口会把这些字段分列显示。
 
@@ -326,9 +330,9 @@ Click a linked parent or frame in **Context & Timing** or **Call Stack** to insp
 
 **Direct Calls** 按记录顺序列出当前函数已完整记录的直接子调用和经过时间，不含更深层或不完整的调用。点函数名可查看那一次调用，点标题旁的返回箭头回到父调用原来的页码，不改变 A/B 标记或时间轴筛选。
 
-选中等待段后，**Wait summary** 显示总离 CPU 时长、已记录的阻塞位置及 I/O wait。有唤醒记录时，按实际用时绘制「切出到唤醒」「唤醒到切入」两段比例条，沿用时间轴配色。**Related events** 按事件、时间和 CPU 分列，点击事件名可跳到原始记录。宽屏可拖动分隔线调整两栏，窄屏切换全宽标签。缺失的事件标为未记录，不推测原因或阶段。
+选中等待段后，**Wait summary** 显示总离 CPU 时长、已记录的阻塞位置及 I/O wait。有唤醒记录时，比例条沿用时间轴配色，旁边的按钮显示「切出到唤醒」「唤醒到切入」各自的时长。单击按钮或聚焦后按 `Space` 切换检查阶段，不移动视口、原始事件选中项或 A/B；要定位所选阶段，再用 **Locate** 或 `F`。**Related events** 按事件、时间和 CPU 分列，点击事件名可跳到原始记录。宽屏可拖动分隔线调整两栏，窄屏切换全宽标签。缺失的事件标为未记录，不推测原因或阶段。
 
-For an off-CPU interval, **Wait summary** shows elapsed time, recorded blocked location and I/O-wait status. An observed wake-up adds a proportional phase bar using the timeline colors. **Related events** aligns event names, timestamps, and CPUs; click a recorded event to open it in **Events**. Drag the divider to resize both panes in wide windows. Narrow windows use full-width tabs.
+For an off-CPU interval, **Wait summary** shows elapsed time, recorded blocked location, and I/O-wait status. An observed wake-up adds a proportional bar and duration buttons for both phases. Click a button or press `Space` while it has focus to inspect that phase without moving the viewport, selected raw event, or A/B. Use **Locate** or `F` to bring the chosen phase into view. **Related events** aligns event names, timestamps, and CPUs; click a recorded event to open it in **Events**. Drag the divider to resize both panes in wide windows. Narrow windows use full-width tabs.
 
 在 **Events** 中选中阻塞原因、唤醒或 `sched_switch` 事件，再点 **Inspect**，也可用右键菜单的 **Inspect wait in FuncGraph**。唤醒事件定位被唤醒的任务；`sched_switch` 可选择切出或切入的 PID。必要时调整时间范围以显示对应阶段，而非只跳到事件时间。反查保留点中的原始事件和 A/B 标记；没有完整配对时会提示。 In **Events**, select a blocked-reason, wake-up, or `sched_switch` event and click **Inspect**, or use **Inspect wait in FuncGraph** in the context menu. Wake-up follows the target task, not the waker. For `sched_switch`, choose the outgoing or incoming PID. The view fits the relevant phase if needed, keeps the selected event and A/B markers, and reports when there is no complete recorded interval.
 
