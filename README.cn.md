@@ -136,7 +136,7 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 
 需要分析调度和唤醒时，在纯内核采集命令的 `--` 前加 `--sched`。用户态和混合模式每次使用新的采集目录，录完用 `fgreport --open --uftrace DIR` 打开。
 Android 内核若提供 `sched:sched_blocked_reason`，开启调度采集时会自动记录。点击 Timeline 的 off-CPU 段，在 **Wait chain** 查看内核记录的阻塞位置和 I/O wait 标记。
-短时采集全系统调度：先运行 `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`，再运行 `fgreport --open sched.dat`。不依赖 `function_graph`。参见[二进制采集与配置](docs/raw-input.cn.md)和可选的 [KernelShark 菜单](integrations/kernelshark/README.md)。
+短时采集全系统调度：先运行 `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`，再运行 `fgreport --open sched.dat` 生成并打开浏览器报告，不依赖 `function_graph`。如果想用桌面界面看同一份文件，[构建可选的 KernelShark](integrations/kernelshark/README.md)后，在仓库运行 `./fgreport kernelshark sched.dat`。参见[二进制采集与配置](docs/raw-input.cn.md)。
 从编译、插桩到生成报告的可执行命令见[用户态与混合采集示例](docs/capture.cn.md#最短流程)；跟踪额外事件见[函数调用与额外事件一起采集](docs/capture.cn.md#函数调用与额外事件一起采集)。
 
 ## 源码与类型信息

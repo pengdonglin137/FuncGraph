@@ -3,6 +3,7 @@ import json
 import os
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -378,6 +379,95 @@ class FgreportTest(unittest.TestCase):
             html = f.read()
         self.assertIn('id="tlData"', html)
         self.assertIn('id="filterInput"', html)
+
+
+class KernelSharkLaunchTest(unittest.TestCase):
+    def setUp(self):
+        from fglib.raw import MAGIC
+
+        temporary = tempfile.TemporaryDirectory(prefix='funcgraph launch ')
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.checkout = self.home / 'FuncGraph tree'
+        self.source = self.checkout / 'build/kernelshark-upstream/current/source'
+        self.program = self.source / 'bin/kernelshark'
+        self.program.parent.mkdir(parents=True)
+        self.program.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, os, sys\n'
+            'keys = ("FG_CONFIG", "FG_PRESET", "FUNCGRAPH_KERNELSHARK_NO_PRESET", "FUNCGRAPH_FGREPORT")\n'
+            'print(json.dumps([sys.argv[1:], {key: os.getenv(key) for key in keys}]))\n',
+            encoding='utf-8')
+        self.program.chmod(0o755)
+        self.plugin = self.source / 'lib/plugin-funcgraph.so'
+        self.plugin.parent.mkdir()
+        self.plugin.touch()
+        self.trace = self.home / '-capture with spaces.bin'
+        self.trace.write_bytes(MAGIC)
+        self.config = self.home / 'presets.ini'
+        self.config.touch()
+        self.env = dict(os.environ, FG_CONFIG=self.config.name, FG_PRESET='from-env')
+        self.env.pop('FUNCGRAPH_KERNELSHARK_NO_PRESET', None)
+        self.env.pop('FUNCGRAPH_FGREPORT', None)
+
+    def run_launch(self, *args):
+        return subprocess.run(
+            [sys.executable, SCRIPT, 'kernelshark', '--checkout', str(self.checkout), *args],
+            cwd=self.home, env=self.env, capture_output=True, text=True)
+
+    def launched(self, *args):
+        process = self.run_launch(*args)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        return json.loads(process.stdout)
+
+    def test_opens_binary_trace_and_passes_absolute_config_and_preset(self):
+        self.env['FUNCGRAPH_KERNELSHARK_NO_PRESET'] = '1'
+        selected = self.home / 'other config.ini'
+        selected.touch()
+        args, env = self.launched('-p', 'latest', '--config', selected.name, '--', self.trace.name)
+        self.assertEqual(args, ['-i', str(self.trace)])
+        self.assertEqual(env['FG_CONFIG'], str(selected))
+        self.assertEqual(env['FG_PRESET'], 'latest')
+        self.assertIsNone(env['FUNCGRAPH_KERNELSHARK_NO_PRESET'])
+        self.assertEqual(env['FUNCGRAPH_FGREPORT'], str(self.checkout / 'fgreport'))
+
+    def test_empty_launch_keeps_environment_and_no_preset_overrides_it(self):
+        args, env = self.launched()
+        self.assertEqual(args, [])
+        self.assertEqual(env['FG_PRESET'], 'from-env')
+        self.assertEqual(env['FG_CONFIG'], str(self.config))
+        self.env['FUNCGRAPH_FGREPORT'] = '/custom/fgreport'
+        args, env = self.launched('-P')
+        self.assertEqual(args, [])
+        self.assertIsNone(env['FG_PRESET'])
+        self.assertEqual(env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+        self.assertEqual(env['FUNCGRAPH_FGREPORT'], '/custom/fgreport')
+
+    def test_invalid_input_gives_actionable_error_without_launching(self):
+        text = self.home / 'trace.txt'
+        text.write_text('not a binary trace', encoding='utf-8')
+        for args, message in [((text.name,), 'Use fgreport --open'),
+                              (('missing.dat',), 'Not a trace file'),
+                              (('--config', 'missing.ini'), 'Cannot read config'),
+                              (('-p', 'latest', '-P'), 'not allowed with argument')]:
+            with self.subTest(args=args):
+                process = self.run_launch(*args)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertEqual(process.stdout, '')
+                self.assertIn(message, process.stderr)
+
+    def test_missing_bundle_points_to_checkout_or_build(self):
+        self.plugin.unlink()
+        process = self.run_launch()
+        self.assertEqual(process.returncode, 2)
+        self.assertIn('pass --checkout DIR', process.stderr)
+        build = self.checkout / 'integrations/kernelshark/build.sh'
+        build.parent.mkdir(parents=True)
+        build.touch()
+        process = self.run_launch()
+        self.assertEqual(process.returncode, 2)
+        self.assertIn('Build it first: bash', process.stderr)
+        self.assertIn(str(build), process.stderr)
 
 
 if __name__ == '__main__':

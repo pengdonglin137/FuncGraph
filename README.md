@@ -138,7 +138,7 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 
 For scheduling and wakeup analysis, add `--sched` before `--` in the kernel-only capture command. For user or mixed capture, use a new recording directory for each run and open it with `fgreport --open --uftrace DIR`.
 On Android kernels exposing `sched:sched_blocked_reason`, scheduling capture also records it automatically. Click an off-CPU segment in Timeline to see the recorded blocking function and I/O-wait flag in **Wait chain**.
-For a short system-wide scheduling capture, run `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`, then `fgreport --open sched.dat`. This does not need `function_graph`. See [binary capture and setup](docs/raw-input.md) and the optional [KernelShark menu](integrations/kernelshark/README.md).
+For a short system-wide scheduling capture, run `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`, then `fgreport --open sched.dat` for a browser report. This does not need `function_graph`. To open the same file in the desktop UI, use `./fgreport kernelshark sched.dat` from a checkout with the [optional KernelShark build](integrations/kernelshark/README.md). See [binary capture and setup](docs/raw-input.md).
 See the [user and mixed capture walkthrough](docs/capture.md#quick-start) for commands from build and instrumentation through report generation, or [recording extra events](docs/capture.md#record-functions-and-extra-events-together) for event selection.
 
 ## Source and type information

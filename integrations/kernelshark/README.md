@@ -4,6 +4,22 @@ Open a `trace.dat` in the bundled KernelShark to inspect function calls and jump
 
 在仓库版 KernelShark 里直接看调用树、跳转源码，和 CPU／任务图、事件列表联动。需要等待链或离线分享时，再生成浏览器报告。两个入口都读同一份 `trace.dat`，不需要转换。
 
+## Start KernelShark / 启动 KernelShark
+
+After the [one-time build](#build-the-bundled-ui--构建仓库自带的界面), run these commands from the FuncGraph checkout in a graphical session:
+
+在图形桌面环境中，[构建一次](#build-the-bundled-ui--构建仓库自带的界面)后，从 FuncGraph 仓库运行：
+
+```bash
+./fgreport kernelshark /path/to/trace.dat
+./fgreport kernelshark -p my-kernel /path/to/trace.dat
+./fgreport kernelshark
+```
+
+This opens the native UI without generating HTML or requiring `sudo`. With no path, KernelShark loads a local `trace.dat` if present; otherwise use **File → Open Trace File** (`Ctrl+O`). From another directory, call the checkout's `fgreport` by its absolute path, or use `fgreport kernelshark --checkout /path/to/FuncGraph` with an installed `fgreport`. The old `bash integrations/kernelshark/run.sh` entry still works.
+
+启动不生成 HTML，也不需要 `sudo`。不传文件时，优先打开当前目录的 `trace.dat`；没有则可用 **File → Open Trace File**（`Ctrl+O`）选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
+
 ## Build the bundled UI / 构建仓库自带的界面
 
 KernelShark 2.2.1 is an optional pinned Git submodule. The build copies the pinned sources into `build/` and keeps the compiled UI and plugin there. It does not run `sudo`, install system files, or add Qt to FuncGraph's Python package. KernelShark keeps its upstream licenses in `third_party/kernelshark/LICENSES`.
@@ -18,12 +34,7 @@ Ubuntu 示例：先安装[原生解码库](../../docs/raw-input.cn.md#可选依�
 sudo apt-get install cmake libjson-c-dev freeglut3-dev libxmu-dev libxi-dev qtbase5-dev fonts-freefont-ttf
 git submodule update --init third_party/kernelshark
 bash integrations/kernelshark/build.sh
-bash integrations/kernelshark/run.sh
 ```
-
-在图形桌面环境中，不传文件即可打开界面，再通过 **File → Open Trace File**（`Ctrl+O`）选择记录。若当前目录有 `trace.dat`，KernelShark 会按上游默认行为直接加载它。也可以用 `bash integrations/kernelshark/run.sh /path/to/trace.dat` 在启动时打开指定文件。
-
-Run the launcher in a graphical session. With no file argument, the desktop window opens and you can select a trace with **File → Open Trace File** (`Ctrl+O`). KernelShark loads `trace.dat` automatically if it exists in the current directory. Pass a path to open a specific trace at startup.
 
 ## Native Timeline / 原生时间轴
 
@@ -185,7 +196,7 @@ Use the same kernel build as the recording. Create a preset with `fgreport init`
 
 ```bash
 ./fgreport init my-kernel --vmlinux /path/to/vmlinux --kernel-src /path/to/linux
-bash integrations/kernelshark/run.sh --preset my-kernel /path/to/trace.dat
+./fgreport kernelshark --preset my-kernel /path/to/trace.dat
 ```
 
 The picker updates source locations (function and recorded return site), the BTF prototype, and available argument names for the selected slice without changing the trace selection, viewport, or A/B markers. Lookup runs in the background; captured values remain available if metadata cannot be resolved. Native lookup uses `vmlinux`, BTF and source settings, not HTML-specific filters or render options. **Analyze with FuncGraph** starts with the same preset choice and lets you override it.

@@ -40,6 +40,16 @@ Subcommands:
 | `init -h` / `init --help` | Show preset-editing options. |
 | `presets` | List presets; `*` marks the wrapper's default. No options required. |
 
+`fgreport kernelshark [OPTIONS] [TRACE.dat]` opens the [optional native desktop build](../integrations/kernelshark/README.md) without creating an HTML report. Omit the path to use the desktop file picker or open `trace.dat` in the current directory.
+
+| Argument | Meaning |
+| --- | --- |
+| `-p NAME` / `--preset NAME` | Select a startup preset instead of `FG_PRESET` or the configured default. |
+| `-P` / `--no-preset` | Start without selecting a preset; base configuration can still apply. |
+| `--config FILE` | Override `FG_CONFIG` or the default configuration file. |
+| `--checkout DIR` | Use the built KernelShark in this FuncGraph checkout; omit when running the checkout's `./fgreport`. |
+| `-h` / `--help` | Show launcher options. |
+
 ## fgcapture
 
 `fgcapture [MODE] [OPTIONS] [-- COMMAND ARGS...]`. Default kernel mode forwards arguments to `fgcapture.sh`. Kernel and mixed capture require root and tracefs; user mode needs suitable instrumentation and uftrace, not tracefs. Start with a short, repeatable workload and a small set of events. See the [capture guide](capture.md) for complete examples.

@@ -40,6 +40,16 @@
 | `init -h` / `init --help` | 显示预设编辑选项。 |
 | `presets` | 列出预设，`*` 标出包装器默认选择；无需选项。 |
 
+`fgreport kernelshark [选项] [TRACE.dat]` 启动[可选的 KernelShark 桌面界面](../integrations/kernelshark/README.md)，不生成 HTML。不传路径时，可在界面里选文件；若当前目录有 `trace.dat` 则自动打开。
+
+| 参数 | 作用 |
+| --- | --- |
+| `-p NAME` / `--preset NAME` | 启动时选择预设，覆盖 `FG_PRESET` 或配置中的默认预设。 |
+| `-P` / `--no-preset` | 启动时不选预设；基础配置仍可生效。 |
+| `--config FILE` | 覆盖 `FG_CONFIG` 或默认配置文件。 |
+| `--checkout DIR` | 使用指定 FuncGraph 仓库中已构建的 KernelShark；运行仓库的 `./fgreport` 时可省略。 |
+| `-h` / `--help` | 显示启动选项。 |
+
 ## fgcapture
 
 `fgcapture [模式] [选项] [-- COMMAND ARGS...]`。默认内核模式把参数交给 `fgcapture.sh`。**内核和混合采集需要 root 和可用的 tracefs**；用户态采集需要匹配的插桩和 uftrace，不访问 tracefs。建议用短、可重复的工作负载，从少量事件开始。完整例子见[采集指南](capture.cn.md)。

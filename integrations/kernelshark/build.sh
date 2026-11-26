@@ -61,4 +61,4 @@ cmake --build "$build/plugin" --parallel "${JOBS:-2}"
 install -m 755 "$build/plugin/plugin-funcgraph.so" "$source/lib/plugin-funcgraph.so"
 ln -sfnT "${digest%% *}" "$workspace/current"
 
-printf '\nStart KernelShark: bash integrations/kernelshark/run.sh [/path/to/trace.dat]\n'
+printf '\nStart KernelShark: %q kernelshark [/path/to/trace.dat]\n' "$root/fgreport"

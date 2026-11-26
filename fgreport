@@ -4,6 +4,7 @@
     fgreport trace.txt                      # generates a report next to the trace by default
     fgreport -p pi4 trace.txt               # kernel paths from preset "pi4"
     fgreport -p pi4 --open trace.txt        # ... and open it in the browser
+    fgreport kernelshark trace.dat         # open the optional native desktop UI
     fgreport --lite trace.txt               # skip automatic source-related options
     fgreport trace.txt -- --pid 1234        # anything after -- goes to funcgraph.py unchanged
 
@@ -113,6 +114,63 @@ def cmd_presets(_argv):
         print(('* ' if n == d else '  ') + n)
         for k, v in sec.items():
             print(f'      {k} = {v}')
+
+
+def cmd_kernelshark(argv):
+    parser = argparse.ArgumentParser(prog='fgreport kernelshark',
+                                     description='Open a trace-cmd recording in the bundled KernelShark desktop UI.',
+                                     allow_abbrev=False)
+    parser.add_argument('trace', nargs='?', metavar='TRACE.dat', help='omit to use the desktop file picker or local trace.dat')
+    preset = parser.add_mutually_exclusive_group()
+    preset.add_argument('-p', '--preset', metavar='NAME', help='preset to start with (default: $FG_PRESET or configured default)')
+    preset.add_argument('-P', '--no-preset', action='store_true', help='start without selecting a preset')
+    parser.add_argument('--config', metavar='FILE', help='override $FG_CONFIG or the default configuration file')
+    parser.add_argument('--checkout', metavar='DIR', help='use the bundled build in this FuncGraph checkout')
+    options = parser.parse_args(argv)
+
+    root = os.path.abspath(options.checkout or PROJECT_DIR)
+    source = os.path.join(root, 'build', 'kernelshark-upstream', 'current', 'source')
+    program = os.path.join(source, 'bin', 'kernelshark')
+    plugin = os.path.join(source, 'lib', 'plugin-funcgraph.so')
+    if not (os.path.isfile(program) and os.access(program, os.X_OK) and os.path.isfile(plugin)):
+        build = os.path.join(root, 'integrations', 'kernelshark', 'build.sh')
+        if os.path.isfile(build):
+            hint = f'Build it first: bash {shlex.quote(build)}'
+        else:
+            hint = 'From a built FuncGraph checkout, run ./fgreport kernelshark; or pass --checkout DIR.'
+        parser.error(f'Bundled KernelShark is unavailable. {hint}')
+
+    env = os.environ.copy()
+    config = options.config or env.get('FG_CONFIG')
+    if config:
+        if not os.path.isfile(config) or not os.access(config, os.R_OK):
+            parser.error(f'Cannot read config: {config}')
+        env['FG_CONFIG'] = os.path.realpath(config)
+    if options.no_preset:
+        env.pop('FG_PRESET', None)
+        env['FUNCGRAPH_KERNELSHARK_NO_PRESET'] = '1'
+    elif options.preset:
+        env['FG_PRESET'] = options.preset
+        env.pop('FUNCGRAPH_KERNELSHARK_NO_PRESET', None)
+    env['FUNCGRAPH_FGREPORT'] = env.get('FUNCGRAPH_FGREPORT') or os.path.join(root, 'fgreport')
+
+    command = [program]
+    if options.trace is not None:
+        trace = os.path.abspath(options.trace)
+        if not os.path.isfile(trace):
+            parser.error(f'Not a trace file: {options.trace}')
+        try:
+            with open(trace, 'rb') as stream:
+                is_raw = stream.read(len(MAGIC)) == MAGIC
+        except OSError as error:
+            parser.error(f'Cannot read trace: {error}')
+        if not is_raw:
+            parser.error(f'Not a binary trace-cmd recording: {options.trace}. Use fgreport --open for text traces.')
+        command += ['-i', trace]
+    try:
+        os.execve(program, command, env)
+    except OSError as error:
+        parser.error(f'Cannot start KernelShark: {error}')
 
 
 # ---- report ----
@@ -249,6 +307,8 @@ def main():
         return cmd_init(argv[1:])
     if argv and argv[0] == 'presets':
         return cmd_presets(argv[1:])
+    if argv and argv[0] == 'kernelshark':
+        return cmd_kernelshark(argv[1:])
     return cmd_report(argv)
 
 
