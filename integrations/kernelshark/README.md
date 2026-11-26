@@ -214,7 +214,9 @@ If a filter hides the requested original row, **Events** previews the exact row 
 
 原始事件被筛选隐藏时，**Events** 会预览准确的原始行并说明原因。点击 **Show in Events** 只清除挡住该行的 CPU 或事件类型下拉筛选；若还有原生筛选挡住该行，则不显示该按钮。打开预览不会改动筛选或 A/B；行恢复可见后会自动选回，关闭预览或选择其他行则取消这次跳转。
 
-When you open an original event from **Selection Details**, focus moves to the Events table. Press `Alt+←` or click **Back to Selection Details** to return to the same call or wait and detail pane without moving the timeline or A/B. 从 **Selection Details** 打开原始事件后，焦点会移到 **Events** 表格。按 `Alt+←` 或点 **Back to Selection Details**，可回到同一个调用或等待及原来的详情子页，不移动时间轴或 A/B。
+从切片菜单或 **Selection Details** 打开原始事件后，焦点会移到 **Events** 表格。如果跳转前打开的是 **Selection Details**，按 `Alt+←` 或点击 **Back to Selection Details** 可回到原来的详情子页；右击其他切片查看事件也不会替换原有详情。如果目标在屏外，时间轴会平移，点击 **Back to view** 可恢复原来的时间范围和滚动位置，同时保留原始事件。两种返回都不改变 A/B。
+
+Opening an original event from a slice menu or **Selection Details** focuses the **Events** table. If **Selection Details** was open before the jump, `Alt+←` or **Back to Selection Details** returns to the same detail pane, even when you opened an event from a different slice. If the event was off-screen, **Back to view** restores the previous time range and scroll position while keeping the original event selected. Neither action changes A/B.
 
 In the **Events** table, select a supported event and press `Enter` or click **Inspect** to focus its call or wait details. For `sched_switch`, choose the switch-out or switch-in task. While **Back to Events** is available, click it or press `Alt+←` to return to the exact original row (or its preview if filtered out). The shortcut works even after following a **Find** result or focusing the timeline. Returning leaves the search settings, timeline view, and A/B unchanged.
 
@@ -270,9 +272,9 @@ Choosing a **Find** result opens its details without moving keyboard focus out o
 
 **Limit the time range:** **Whole task** is the default. **In view** snapshots the viewport; pans, zooms and result jumps do not change the search range. Use the adjacent refresh button to capture the current view again. **Between A/B** follows both markers in either order. Boundaries are inclusive: calls and waits match on overlap and keep their full duration, while reschedule samples match by the entry or return event time.
 
-查找结果、**Inspect**、**Locate**、`F`、双击切片或 **Fit this interval** 改变时间轴的范围或滚动位置后，点击 **Find** 旁的 **Back to view**（窄窗显示左箭头），可回到第一次跳转前的视图。多次跳转共用一个返回点；返回不改变当前事件、详情、筛选或 A/B。关闭 **Find** 后仍可返回；切换任务、关闭 FuncGraph 时间轴或重新加载记录会清除返回点。
+查找结果、**Inspect**、**Locate**、`F`、双击切片、**Fit this interval** 或打开屏外原始事件改变时间轴的范围或滚动位置后，点击 **Find** 旁的 **Back to view**（窄窗显示左箭头），可回到第一次跳转前的视图。多次跳转共用一个返回点；返回不改变当前事件、详情、筛选或 A/B。关闭 **Find** 后仍可返回；切换任务、关闭 FuncGraph 时间轴或重新加载记录会清除返回点。
 
-After a search result, **Inspect**, **Locate**, `F`, a slice double-click, or **Fit this interval** changes the time range or scroll position, use **Back to view** next to **Find** (a left arrow in narrow windows). Multiple jumps share the same return point. Going back preserves the selected event, details, filters, and A/B, even after closing **Find**. Switching tasks, closing the FuncGraph Timeline, or reloading the trace clears the return point.
+After a search result, **Inspect**, **Locate**, `F`, a slice double-click, **Fit this interval**, or opening an off-screen original event changes the time range or scroll position, use **Back to view** next to **Find** (a left arrow in narrow windows). Multiple jumps share the same return point. Going back preserves the selected event, details, filters, and A/B, even after closing **Find**. Switching tasks, closing the FuncGraph Timeline, or reloading the trace clears the return point.
 
 在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。排序在后台进行，期间仍可按事件时间浏览或打开结果。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序结束后仍会高亮刚预览的结果；按 `Ctrl+Home` 可查看排序后的第一条。排序不改变匹配范围或 A/B 标记。
 

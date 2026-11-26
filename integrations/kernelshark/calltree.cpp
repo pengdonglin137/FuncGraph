@@ -1508,8 +1508,10 @@ public:
     explicit FunctionDetails(KsMainWindow *window, DisplayPreferences &display, std::function<bool(ssize_t)> selectFrame,
                              std::function<void()> locateSelection, std::function<void()> showFilteredSelection,
                              std::function<void(ssize_t)> inspectWaitCall, std::function<void()> returnToWait,
-                             std::function<void()> fitSelection, std::function<bool(bool)> selectWaitPhase)
-        : QWidget(window), window(window), selectFrame(std::move(selectFrame)), fitSelection(std::move(fitSelection))
+                             std::function<void()> fitSelection, std::function<bool(bool)> selectWaitPhase,
+                             std::function<void(ssize_t)> visitEvent)
+        : QWidget(window), window(window), selectFrame(std::move(selectFrame)), fitSelection(std::move(fitSelection)),
+          visitEvent(std::move(visitEvent))
     {
         setObjectName(QStringLiteral("funcgraph-function-details"));
         auto *layout = new QVBoxLayout(this);
@@ -3160,22 +3162,13 @@ private:
 
     void goTo(ssize_t row)
     {
-        const auto *data = window->traceDataStore();
-        if (row < 0 || row >= data->size())
-            return;
-#ifdef KS_HAS_TRACE_DETAILS_RETURN
-        window->visitOriginalTraceRow(row, this);
-#else
-        window->showTraceDetailsTab(window->viewPtr());
-        window->revealTraceRow(row);
-#endif
-        if (!(data->rows()[row]->visible & KS_TEXT_VIEW_FILTER_MASK))
-            window->statusBar()->showMessage(QString::fromLatin1("The event list filter hides this row."), 5000);
+        visitEvent(row);
     }
 
     KsMainWindow *window;
     std::function<bool(ssize_t)> selectFrame;
     std::function<void()> fitSelection;
+    std::function<void(ssize_t)> visitEvent;
     std::vector<CallNavigation> stackTrail;
     std::optional<DirectCalls> directCalls;
     std::optional<StackPages> stackPages;
@@ -3638,7 +3631,8 @@ public:
                                       [this] { focusInspection(InspectionFocus::Locate); }, [this] { showFilteredInspection(); },
                                       [this](ssize_t row) { inspectWaitCall(row); }, [this] { returnToWait(); },
                                       [this] { focusInspection(InspectionFocus::DetailsFit); },
-                                      [this](bool woken) { return selectWaitPhase(woken); });
+                                      [this](bool woken) { return selectWaitPhase(woken); },
+                                      [this](ssize_t row) { visitOriginalEvent(row); });
         window->addTraceDetailsTab(details, QString::fromLatin1("Selection Details"));
 #endif
         controls = new QToolBar(QStringLiteral("FuncGraph Timeline"), window);
@@ -5239,6 +5233,27 @@ private:
         return true;
     }
 
+#ifdef KS_HAS_TRACE_DETAILS
+    void visitOriginalEvent(ssize_t row)
+    {
+        const auto *data = window->traceDataStore();
+        if (row < 0 || row >= data->size())
+            return;
+
+        const auto origin = currentViewPosition();
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+        window->visitOriginalTraceRow(row, details->isVisible() ? details : nullptr);
+#else
+        window->showTraceDetailsTab(window->viewPtr());
+        window->revealTraceRow(row);
+#endif
+        if (enabled && indexed && !loading)
+            rememberViewJump(origin);
+        if (!(data->rows()[row]->visible & KS_TEXT_VIEW_FILTER_MASK))
+            window->statusBar()->showMessage(QStringLiteral("The event list filter hides this row."), 5000);
+    }
+#endif
+
     void restoreView()
     {
         if (!viewOrigin || !indexed || loading || window->graphPtr()->isBusy())
@@ -5254,6 +5269,7 @@ private:
             ksmodel_set_bining(histo, histo->n_bins, range.first, range.second);
             ksmodel_fill(histo, data->rows(), data->size());
             model->update();
+            window->traceMarkers()->updateMarkers(*data, graph);
         }
         if (timelineScroll)
             timelineScroll->setValue(scroll);
@@ -6909,12 +6925,7 @@ private:
         const auto addEvent = [&](const QString &label, ssize_t eventRow) {
             if (eventRow < 0)
                 return;
-            addAction(events, label, [this, eventRow] {
-                window->showTraceDetailsTab(window->viewPtr());
-                window->revealTraceRow(eventRow);
-                if (!(window->traceDataStore()->rows()[eventRow]->visible & KS_TEXT_VIEW_FILTER_MASK))
-                    window->statusBar()->showMessage(QStringLiteral("The event list filter hides this row."), 5000);
-            });
+            addAction(events, label, [this, eventRow] { visitOriginalEvent(eventRow); });
         };
         if (call) {
             addEvent(QStringLiteral("Entry event"), call->slice->entry);

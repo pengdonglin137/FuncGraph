@@ -673,9 +673,23 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
     require(eventsAction && eventsAction->menu(), "call menu is missing its original events");
     auto *events = eventsAction->menu();
     require(sliceMenuAction(events, QStringLiteral("Entry event")), "no entry event in the call menu");
+    const auto beforeReturnEvent = std::make_pair(histo->min, histo->max);
     chooseSliceAction(menu, sliceMenuAction(events, QStringLiteral("Return event")));
     require(window.viewPtr()->isVisible() && revealed == 2 && markers->markerAPos() == markerA &&
-            markers->markerBPos() == markerB, "right-click return navigation picked the wrong event or moved A/B");
+            markers->markerBPos() == markerB && !returnView->isVisible() &&
+            beforeReturnEvent == std::make_pair(histo->min, histo->max),
+            "an in-view return event picked the wrong row, moved A/B or created a view jump");
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+    auto *eventTable = window.viewPtr()->eventTable();
+    auto *backFromEvent = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(eventTable->hasFocus() && backFromEvent && backFromEvent->isVisible(),
+            "opening a slice event did not focus Events or offer a return to the open details");
+    QTest::keyClick(eventTable, Qt::Key_Left, Qt::AltModifier);
+    require(details->isVisible() && backFromEvent->isHidden() && revealed == 2 &&
+            beforeReturnEvent == std::make_pair(histo->min, histo->max),
+            "returning to slice details changed the raw row or viewport");
+    window.showTraceDetailsTab(window.viewPtr());
+#endif
     menu = openSliceMenu(graph, callPoint());
     auto *staleAction = sliceMenuAction(menu, QStringLiteral("Show Selection Details"));
     auto *staleMarkerAction = sliceMenuAction(menu, QStringLiteral("Set A/B to this interval"));
@@ -699,8 +713,24 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
             window.viewPtr()->isVisible() && window.viewPtr()->selectedRow() == 2 && revealed == 2,
             "setting the call interval did not preserve the selected event, viewport and active marker");
     QObject::disconnect(markerChange);
+    menu = openSliceMenu(graph, QPoint(xAt(graph, start + 2), graph->taskExtensionRect().top() + 2 * laneHeight + 8));
+    eventsAction = sliceMenuAction(menu, QStringLiteral("Original events"));
+    require(eventsAction && eventsAction->menu(), "clipped call is missing original events");
+    chooseSliceAction(menu, sliceMenuAction(eventsAction->menu(), QStringLiteral("Entry event")));
+    require(revealed == 1 && window.viewPtr()->selectedRow() == 1 && histo->min <= start && histo->max >= start &&
+            returnView->isVisible() && markers->markerA().isVisible(),
+            "opening a clipped call entry did not reveal the exact row and marker or save the view");
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+    require(eventTable->hasFocus() && backFromEvent->isHidden(),
+            "opening a clipped event from Events lost focus or invented a details origin");
+#endif
+    returnView->trigger();
+    require(!returnView->isVisible() && clipped == std::make_pair(histo->min, histo->max) &&
+            window.viewPtr()->isVisible() && window.viewPtr()->selectedRow() == 1 &&
+            markers->markerAPos() == 1 && markers->markerBPos() == 2 && !markers->markerA().isVisible(),
+            "returning from a clipped event did not restore the viewport independently of Events and A/B");
     QObject::disconnect(reveal);
-    qInfo("PASS call slice menu: exact fit, full name, collapsed details, original return, clipped interval markers, and stale-action guard");
+    qInfo("PASS call slice menu: exact fit, full name, raw-event focus and returns, clipped interval markers, and stale-action guard");
 #endif
     qInfo("PASS timeline zoom precision: strict progress to 1 ns/bin, stable cursor and markers, interactive short-call labels");
 }
@@ -7272,13 +7302,30 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
         qInfo("PASS timeline keys in wait details: fit the inspected phase, restore the full range and keep the raw row");
     }
 #endif
+    auto *returnView = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
+    require(returnView, "missing wait timeline return action");
+    if (returnView->isVisible())
+        returnView->trigger();
+    showRange(graph, rows[out]->ts - 2000, rows[wake]->ts - 3000);
+    const auto clippedWake = std::make_pair(phaseHisto->min, phaseHisto->max);
+    require(!returnView->isVisible() && clippedWake.second < rows[wake]->ts, "wait link fixture did not clip the wake event");
+    events->setFocus(Qt::TabFocusReason);
     clickTraceLink(events, QStringLiteral("trace-event:%1").arg(wake));
-    require(window.viewPtr()->isVisible() && selected() == wake, "wake-up link did not reveal the original event");
+    require(window.viewPtr()->isVisible() && selected() == wake && phaseHisto->min <= rows[wake]->ts &&
+            phaseHisto->max >= rows[wake]->ts && returnView->isVisible(),
+            "off-screen wake-up link did not reveal the original event and save the view");
     auto *backFromEvent = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
     require(backFromEvent && backFromEvent->isVisible(), "the wait event did not offer a return to its details");
+    const auto jumpedWake = std::make_pair(phaseHisto->min, phaseHisto->max);
     backFromEvent->click();
-    require(details->isVisible() && events->isVisible() && events->hasFocus() && backFromEvent->isHidden() && selected() == wake,
-            "returning from a wake-up event did not preserve the active wait pane, focus, or raw row");
+    require(details->isVisible() && events->isVisible() && events->hasFocus() && backFromEvent->isHidden() && selected() == wake &&
+            returnView->isVisible() && jumpedWake == std::make_pair(phaseHisto->min, phaseHisto->max),
+            "returning from a wake-up event did not preserve the active wait pane, focus, raw row or view");
+    returnView->trigger();
+    require(!returnView->isVisible() && clippedWake == std::make_pair(phaseHisto->min, phaseHisto->max) &&
+            events->isVisible() && selected() == wake && markerState->markerAPos() == out && markerState->markerBPos() == in,
+            "returning to the view changed the inspected wait, original event or A/B");
+    showRange(graph, rows[out]->ts - 2000, rows[in]->ts + 2000);
     window.resize(wide);
     waitFor([&] { return waitTabs->count() == 1 && eventTabs->count() == 1; }, "wide wait did not restore both panes");
     require(columns->sizes().at(0) > columns->sizes().at(1), "wide wait did not restore the resized divider");
@@ -7321,6 +7368,8 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     const auto located = std::make_pair(histo->min, histo->max);
     locate->click();
     require(located == std::make_pair(histo->min, histo->max), "Locate zoomed an already visible wait phase");
+    beforeWake->click();
+    require(badge->text() == QStringLiteral("Blocked"), "could not inspect the blocked phase before opening a runnable slice event");
     const QPoint runnable(xAt(graph, rows[wake]->ts + 10000), graph->taskExtensionRect().top() + 6);
     auto *menu = openSliceMenu(graph, runnable);
     auto *eventMenuAction = sliceMenuAction(menu, QStringLiteral("Original events"));
@@ -7333,6 +7382,12 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     require(window.viewPtr()->isVisible() && selected() == (hasReason ? picked : wake) &&
             window.traceMarkers()->markerAPos() == out && window.traceMarkers()->markerBPos() == in,
             "right-click wait navigation chose the wrong original event or moved A/B");
+    require(backFromEvent->isVisible(), "the runnable slice event did not offer a return to the blocked phase details");
+    backFromEvent->click();
+    require(details->isVisible() && badge->text() == QStringLiteral("Blocked") && selected() == (hasReason ? picked : wake),
+            "opening a runnable slice event replaced the inspected blocked phase");
+    window.showTraceDetailsTab(window.viewPtr());
+    qInfo("PASS wait raw-event navigation: restore the clipped view independently of the detail pane and inspected phase");
     auto *markers = window.traceMarkers();
     const auto selectedEvent = selected();
     const auto activeMarker = markers->getState();
