@@ -54,3 +54,4 @@
 0054-keep-events-search-field-readable-in-narrow-windows.patch
 0055-render-only-nearby-cpu-tracks.patch
 0056-resize-timeline-after-layout.patch
+0057-add-keyboard-return-between-trace-details-pages.patch

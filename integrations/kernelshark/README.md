@@ -152,9 +152,11 @@ If a filter hides the requested original row, **Events** previews the exact row 
 
 原始事件被筛选隐藏时，**Events** 会预览准确的原始行并说明原因。点击 **Show in Events** 只清除挡住该行的 CPU 或事件类型下拉筛选；若还有原生筛选挡住该行，则不显示该按钮。打开预览不会改动筛选或 A/B；行恢复可见后会自动选回，关闭预览或选择其他行则取消这次跳转。
 
-When you open an original event from **Selection Details**, click **Back to Selection Details** beside the Events tab to return to the same call or wait and the same detail pane. Returning does not move the timeline or A/B. 从 **Selection Details** 打开原始事件后，点击 **Events** 页签旁的 **Back to Selection Details** 可回到同一个调用或等待及原来的详情子页，不移动时间轴或 A/B。
+When you open an original event from **Selection Details**, focus moves to the Events table. Press `Alt+←` or click **Back to Selection Details** to return to the same call or wait and detail pane without moving the timeline or A/B. 从 **Selection Details** 打开原始事件后，焦点会移到 **Events** 表格。按 `Alt+←` 或点 **Back to Selection Details**，可回到同一个调用或等待及原来的详情子页，不移动时间轴或 A/B。
 
-When you inspect a call or wait from the **Events** context menu, **Back to Events** returns to the exact row you clicked, even if you browse other calls in the meantime. If filters now hide that row, it opens the preview instead. Search settings, the timeline view, and A/B stay put. 从 **Events** 右键反查调用或等待后，点 **Back to Events** 返回当时点击的原始行，即使后来查看了其他调用。如果该行已被筛选隐藏，就显示预览；搜索条件、时间轴视图和 A/B 不变。
+In the **Events** table, select a supported event and press `Enter` or click **Inspect** to focus its call or wait details. For `sched_switch`, choose the switch-out or switch-in task. Press `Alt+←` in the details or click **Back to Events** to return to the exact original row (or its preview if filtered out). Search settings, the timeline view, and A/B stay put when you return.
+
+在 **Events** 表格选中支持的事件后，按 `Enter` 或点 **Inspect**，即可查看调用或等待详情。对 `sched_switch`，可选择切出或切入的任务。在详情中按 `Alt+←` 或点 **Back to Events** 可返回原来的事件行；如果该行已被筛选隐藏，则显示预览。返回时不改变搜索条件、时间轴视图或 A/B。
 
 首次展开任务时分批建立索引。切回某个任务会恢复该任务的 CPU、深度、纵向滚动位置和上次检查的函数或等待段，不改动水平时间范围、原始事件选择、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看位置仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
@@ -279,6 +281,8 @@ The shortcuts work in the graph and after selecting a row in **Events**, even wi
 | `A` / `←` · `D` / `→` | Pan left / right · 向左 / 右平移；可长按。 |
 | `F` | Fit the inspected FuncGraph slice or wait phase and reveal its lane; otherwise fit A–B · 聚焦当前检查的切片或等待阶段并滚动到对应轨道；没有活动选区时放大 A–B 区间。 |
 | `0` / `Home` | Fit the entire trace · 显示全图。 |
+| `Enter` | In the Events table, inspect the selected call or wait · 在 Events 表格中查看选中事件的调用或等待详情。 |
+| `Alt+←` | In Events or Selection Details, use the visible **Back to …** action · 在 Events 或 Selection Details 中触发当前可见的返回按钮。 |
 | `?` | Show **Help → Timeline Shortcuts** · 查看快捷键。 |
 
 平移、缩放和回到全图都不会移动 A/B 标记。原有的 `Ctrl+A`、`Ctrl+B` 仍用于切换活动标记。

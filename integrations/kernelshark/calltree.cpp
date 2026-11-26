@@ -16,6 +16,7 @@
 
 #include <QAbstractListModel>
 #include <QAbstractTableModel>
+#include <QAction>
 #include <QCache>
 #include <QCheckBox>
 #include <QComboBox>
@@ -35,6 +36,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -1765,6 +1767,14 @@ public:
     {
         waitReturnAvailable = available;
         updateBackButton();
+    }
+
+    void focusInspection()
+    {
+        if (showingWait)
+            waitText->setFocus(Qt::OtherFocusReason);
+        else if (auto *page = overviewTabs->currentWidget())
+            page->setFocus(Qt::OtherFocusReason);
     }
 
     void clear()
@@ -3567,6 +3577,12 @@ public:
         inspectButton->setFocusPolicy(Qt::StrongFocus);
         viewer->addEventToolbarWidget(inspectButton);
         connect(inspectButton, &QToolButton::clicked, this, &Timeline::inspectSelectedEvent);
+        inspectKey = new QAction(inspectButton);
+        inspectKey->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)});
+        inspectKey->setShortcutContext(Qt::WidgetShortcut);
+        inspectKey->setAutoRepeat(false);
+        viewer->eventTable()->addAction(inspectKey);
+        connect(inspectKey, &QAction::triggered, inspectButton, &QToolButton::click);
         connect(viewer->eventTable()->selectionModel(), &QItemSelectionModel::selectionChanged,
                 this, &Timeline::updateEventInspector);
         updateEventInspector();
@@ -6375,6 +6391,7 @@ private:
             inspectMenu->close();
         const auto kind = inspectionKind(inspectableEntry(window->viewPtr()->selectedRow()));
         inspectButton->setEnabled(kind != InspectionKind::None);
+        inspectKey->setEnabled(inspectButton->isEnabled());
         QString hint;
         switch (kind) {
         case InspectionKind::Call: hint = QStringLiteral("Inspect the recorded call in FuncGraph"); break;
@@ -6382,7 +6399,7 @@ private:
         case InspectionKind::Switch: hint = QStringLiteral("Choose the switch-out or switch-in task to inspect"); break;
         case InspectionKind::None: hint = QStringLiteral("Select a function or scheduling event to inspect in FuncGraph"); break;
         }
-        inspectButton->setToolTip(hint);
+        inspectButton->setToolTip(kind == InspectionKind::None ? hint : hint + QStringLiteral(" (Enter in Events)"));
     }
 
     void inspectSelectedEvent()
@@ -6465,8 +6482,10 @@ private:
         const bool current = entry->stream_id == stream && event.taskPid == pid;
         const auto offerReturn = [this, row, fromEvents = event.fromEvents && window->viewPtr()->isVisible()] {
 #ifdef KS_HAS_RETURN_TO_EVENT
-            if (fromEvents)
+            if (fromEvents) {
                 window->offerReturnToEvent(row, details);
+                details->focusInspection();
+            }
 #endif
         };
         if (event.wait) {
@@ -6746,6 +6765,7 @@ private:
     QHash<int, InspectionTypes> inspectionTypes;
 #ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
     QPointer<QToolButton> inspectButton;
+    QAction *inspectKey;
     QPointer<QMenu> inspectMenu;
 #endif
 #endif

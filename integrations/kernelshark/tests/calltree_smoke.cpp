@@ -45,6 +45,7 @@
 #include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTextBlock>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -3744,7 +3745,20 @@ void verifyEventInspection(KsMainWindow &window, const QString &trace)
     require(selected() < 0 && !inspect->isEnabled(), "Inspect is enabled for a filtered-out selection");
     view->revealRow(otherExit);
     require(selected() == otherExit && inspect->isEnabled(), "Inspect did not bind the selected visible return");
-    inspect->click();
+    auto *table = view->eventTable();
+    int searchSubmissions = 0;
+    const auto searchConnection = QObject::connect(search, &QLineEdit::returnPressed, search, [&] { ++searchSubmissions; });
+    window.activateWindow();
+    search->setFocus();
+    waitFor([&] { return search->hasFocus(); }, "could not focus the Events search field");
+    QTest::keyClick(search, Qt::Key_Return);
+    require(searchSubmissions == 1 && tabs->currentIndex() == 0 && search->hasFocus(),
+            "Inspect took Enter away from the Events search field");
+    QObject::disconnect(searchConnection);
+    view->revealRow(otherExit);
+    table->setFocus();
+    require(table->hasFocus(), "could not focus Events for Enter inspection");
+    QTest::keyClick(table, Qt::Key_Return);
 #else
     openMenu(otherExit, true);
 #endif
@@ -3759,13 +3773,25 @@ void verifyEventInspection(KsMainWindow &window, const QString &trace)
             "cold call inspection did not offer a return to its original event");
     view->revealRow(childEntry);
     window.activateWindow();
+#if defined(KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN) && defined(KS_HAS_EVENT_TOOLBAR_EXTENSION)
+    auto *focused = QApplication::focusWidget();
+    require(qobject_cast<QTextBrowser *>(focused) && focused->isVisible() && !view->isAncestorOf(focused),
+            "Enter inspection did not move focus to the call details");
+    QTest::keyClick(focused, Qt::Key_Left, Qt::AltModifier);
+#else
     back->click();
+#endif
     waitFor([&] { return view->isVisible() && view->eventTable()->hasFocus(); },
             "returning to Events did not restore keyboard navigation");
     require(selected() == otherExit && back->isHidden() && search->text() == QStringLiteral("boundary") &&
             visibleRange == std::make_pair(histo->min, histo->max), "returning to Events lost the launch row, search, or viewport");
 #ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
     require(eventType->currentIndex() == exitFilter, "Inspect or Back to Events reset the event-type filter");
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+    QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
+    require(view->isVisible() && table->hasFocus() && selected() == otherExit && back->isHidden() &&
+            visibleRange == std::make_pair(histo->min, histo->max), "Alt+Left reused a consumed return target");
+#endif
     eventType->setCurrentIndex(0);
 #endif
     openMenu(otherExit, true);
@@ -3834,7 +3860,11 @@ void verifyWaitInspection(KsMainWindow &window)
     auto *inspect = view->findChild<QToolButton *>(QStringLiteral("funcgraph-inspect-selected-event"));
     view->revealRow(wake);
     require(inspect && inspect->isVisible() && inspect->isEnabled(), "wake-up event is not supported by toolbar Inspect");
-    inspect->click();
+    auto *table = view->eventTable();
+    window.activateWindow();
+    table->setFocus();
+    waitFor([&] { return table->hasFocus(); }, "could not focus Events for keypad Enter inspection");
+    QTest::keyClick(table, Qt::Key_Enter, Qt::KeypadModifier);
 #else
     inspectFromEvents(window, wake, QStringLiteral("funcgraph-inspect-wait"), true, QStringLiteral("Inspect wait in FuncGraph"));
 #endif
@@ -3848,7 +3878,12 @@ void verifyWaitInspection(KsMainWindow &window)
             "wake-up inspection did not offer a return to Events");
     auto *store = const_cast<KsDataStore *>(data);
     store->applyNegEventFilter(data->rows()[wake]->stream_id, {data->rows()[wake]->event_id});
+#if defined(KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN) && defined(KS_HAS_EVENT_TOOLBAR_EXTENSION)
+    require(wait->hasFocus(), "keypad Enter did not focus the wait details");
+    QTest::keyClick(wait, Qt::Key_Left, Qt::AltModifier);
+#else
     back->click();
+#endif
 #ifndef KS_HAS_EVENT_TOOLBAR_EXTENSION
     auto *view = window.viewPtr();
 #endif
@@ -3880,14 +3915,16 @@ void verifyWaitInspection(KsMainWindow &window)
 #ifdef KS_HAS_EVENT_TOOLBAR_EXTENSION
     view->revealRow(in);
     require(selected() == in && inspect->isEnabled(), "Inspect is not available for a switch with both task choices");
-    inspect->click();
+    table->setFocus();
+    require(table->hasFocus(), "could not focus Events for switch inspection");
+    QTest::keyClick(table, Qt::Key_Return);
     auto *menu = inspect->findChild<QMenu *>(QStringLiteral("funcgraph-inspect-switch-tasks"));
     require(menu && menu->isVisible() && menu->actions().size() == 2, "Inspect did not offer both switch task choices");
     const auto choices = menu->actions();
     require(choices[0]->text() == QStringLiteral("Switch-out · PID 43") &&
             choices[1]->text() == QStringLiteral("Switch-in · PID 42"), "Inspect decoded the wrong PIDs for this switch");
-    menu->close();
-    choices[1]->trigger();
+    menu->setActiveAction(choices[1]);
+    QTest::keyClick(menu, Qt::Key_Return);
 #else
     inspectFromEvents(window, in, QStringLiteral("funcgraph-inspect-switch-in"), true, QStringLiteral("Switch-in · PID 42"));
 #endif
@@ -5397,9 +5434,16 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     auto *markers = window.traceMarkers();
     auto *table = view->eventTable();
     const auto requestReturn = [&] {
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+        window.activateWindow();
+        waitFor([&] { return window.isActiveWindow(); }, "could not activate the trace window");
+#endif
         window.showTraceDetailsTab(details);
         selectOriginalEvent(details, QStringLiteral("Return event"));
         require(view->isVisible() && preview->isVisible() && view->selectedRow() < 0, "did not show the filtered event in Events");
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+        require(table->hasFocus(), "opening a hidden original event did not focus Events");
+#endif
         require(title->text().contains(QStringLiteral("#72")) && fields->text().contains(QStringLiteral("PID: 42")) &&
                 fields->text().contains(QStringLiteral("funcgraph_exit")), "the preview did not show the exact original return fields");
         require(!(data->rows()[returned]->visible & KS_TEXT_VIEW_FILTER_MASK) &&
@@ -5473,7 +5517,13 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
             "a filter that kept the event hidden reset the preview text selection");
     const auto *histo = window.graphPtr()->glPtr()->model()->histo();
     const auto range = std::make_pair(histo->min, histo->max);
+#ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
+    fields->setFocus();
+    require(fields->hasFocus(), "could not focus the hidden event preview");
+    QTest::keyClick(fields, Qt::Key_Left, Qt::AltModifier);
+#else
     back->click();
+#endif
     require(details->isVisible() && back->isHidden() && titleLabel->text() == inspectedTitle &&
             std::make_pair(histo->min, histo->max) == range && markers->markerAPos() == 0 && markers->markerBPos() == last,
             "returning from a hidden event changed the inspection, viewport, or markers");

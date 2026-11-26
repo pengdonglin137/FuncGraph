@@ -56,6 +56,7 @@
 | `0054-keep-events-search-field-readable-in-narrow-windows.patch` | Events 搜索栏按宽度将筛选、查找和结果分组排布，保留输入框宽度、焦点和搜索进度。 |
 | `0055-render-only-nearby-cpu-tracks.patch` | 多 CPU 时间轴只生成视口附近的 CPU 轨道，完整保留轨道位置、滚动范围和 A/B 锚点。 |
 | `0056-resize-timeline-after-layout.patch` | 由 Qt 布局确定时间轴视口尺寸，合并中间的视口调整，避免 OpenGL 缓冲区重复分配。 |
+| `0057-add-keyboard-return-between-trace-details-pages.patch` | 在 Events 和详情区用 `Alt+Left` 触发现有返回操作；打开原始事件后将焦点交给 Events 表格。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 
