@@ -44,9 +44,15 @@ Setup only affects your account. It recognizes trace-cmd recordings by their fil
 
 查看 trace 时也可通过 **File → Open Recent** 切换。最多在本机保留八个成功打开的记录路径，不保存 trace 内容或分析状态。点到已不存在的文件会移除对应条目；**Clear Recent Traces** 只清列表，不删文件。恢复完整会话仍用 **File → Sessions**。
 
+You can also drag one local trace-cmd recording from the file manager onto the start page or the timeline. This opens the recording instead of appending it, and never moves the original file. Use **File → Append Trace File** if you want to keep both recordings in the same workspace.
+
+也可以从文件管理器把一份本地 trace-cmd 记录拖到启动页或时间轴。拖放会打开这份记录，不会追加，也不会移动原文件。想在同一工作区保留两份记录，请用 **File → Append Trace File**。
+
 Opening, appending, and restoring a session read in the background. Fast reads skip the progress dialog; slower ones show an indeterminate indicator while the current workspace is protected from edits.
 
 If a new recording cannot be read or has no events, the current workspace stays open. Appending keeps the current timeline range, Events filters, and original selections even when timestamps coincide across files. **File → Sessions** also saves and restores the exact A/B events and Events reading position, along with the CPU and event-type filters.
+
+A session references recordings on disk; it does not contain their data. If a referenced file is missing, unreadable, or has a different modification time, KernelShark identifies the file and keeps the current workspace open.
 
 打开、追加和恢复会话都在后台读取。小记录不闪进度框；读取较慢时显示等待指示，并暂时锁定工作区，避免在数据切换时误操作。
 
@@ -55,6 +61,8 @@ If a new recording cannot be read or has no events, the current workspace stays 
 追加记录时也保留这些状态和选中的原事件。若多份记录有相同时间戳，A/B 和选中行仍指向原记录中的事件；追加失败不会重建当前视图。
 
 通过 **File → Sessions** 保存和恢复会话时，会保留 A/B 所指的原始事件、Events 的选中项和滚动位置，以及 CPU 和事件类型筛选。
+
+会话只保存记录文件的引用，不包含记录数据。恢复时如果文件找不到、不可读，或修改时间已变，KernelShark 会指出受影响的文件，并保留当前工作区。
 
 ## Build the bundled UI / 构建仓库自带的界面
 
@@ -117,6 +125,8 @@ Native filters that only change event visibility keep the FuncGraph lanes, inspe
 **Events → All CPUs** lists the CPUs recorded in the trace. Select one to show its events without changing the timeline or A/B. It combines with existing event filters; selecting **All CPUs** again clears only the CPU filter. If the selected event is hidden, its exact original row remains available in the preview. **Events → All CPUs** 下拉框按记录中的 CPU 筛选，不改变时间轴或 A/B。它可以与现有事件筛选叠加，选回 **All CPUs** 只清除 CPU 筛选；被隐藏的选中事件仍可在预览中查看。
 
 Use **All events** beside **All CPUs** to pick a recorded event type, for example `sched/sched_switch`. The two dropdowns combine: **CPU 3** and `sched/sched_switch` show only switches on CPU 3 in the table. Select **All events** to clear the type while retaining the CPU. 在 **All CPUs** 旁边的 **All events** 中可选择记录里的事件类型，例如 `sched/sched_switch`。两个筛选可以同时使用：选择 **CPU 3** 和 `sched/sched_switch` 只显示 CPU 3 上的调度切换；选回 **All events** 保留 CPU 筛选。
+
+Switching back to a recent filter combination can reuse its row mapping. When a compatible result is cached, adding another filter checks only its matching rows. Events rebuilds the mappings when native visibility or the trace rows change. 切回最近用过的筛选组合时可复用行映射；已有可复用结果时，叠加筛选只检查其中的候选行。原生筛选或记录行发生变化后会重新计算。
 
 When no event is selected, changing a filter keeps the top event in view or starts at the next matching event. 没有选中事件时，切换筛选保留表格顶部的阅读位置；若该行被隐藏，则从下一条可见事件开始显示。
 
@@ -319,6 +329,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 小记录可用 `--trace-loading` 验证打开、追加、会话恢复、失败保护并输出耗时；百万行以上的记录可用 `--slow-trace-loading` 检查读取时 GUI 定时器仍能运行。
 
+同一份小记录也可用于 `--trace-drop`，验证从启动页拖入、替换当前记录，以及拖入无效文件不影响工作区。
+
 用 `container(repeated_child=True)` 生成未压缩的 v6 样本，搭配仓库构建的 `libtracecmd` 运行 `--trace-loading-truncated`。测试会截短一份拷贝，验证失败的追加保留原记录；打开截断记录也会保留筛选、选中行、A/B 和时间窗。另存 `container(empty_top=True)` 为样本文件名加 `.empty.dat`，可同时验证空记录；另存 `container(instance='fg-test', empty_top=True)` 为样本文件名加 `.named.dat`，可验证事件只在命名缓冲区中的记录仍能正常打开。
 
 用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
@@ -354,6 +366,8 @@ PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import c
 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
   "$PWD/build/ks-dense-local-filters.dat" --dense-local-event-filters
 ```
+
+可加 `dense_wait_cpus=32` 并设 `dense_wait_pages=1600`，复测 256 万行的重复切换。宽范围结果使用带分块索引的位图，稀疏结果使用行号列表。两者共用最多六组、合计 16 MiB 的缓存；超限结果照常显示但不进入缓存。用 `dense_wait_pages=6000` 可验证 960 万行下的宽范围筛选、准确的双向行映射和滚动定位。`--dense-event-search` 也会验证类型筛选后的顺序搜索。
 
 用 `container(repeated_child=True)` 和 `--event-cpu-filter` 验证窄窗下通过鼠标切换 CPU、与原生事件筛选叠加、搜索只覆盖可见行，以及重载后恢复 **All CPUs**。
 

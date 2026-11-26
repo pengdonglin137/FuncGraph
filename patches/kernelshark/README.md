@@ -47,6 +47,10 @@
 | `0041-bound-events-initial-column-fit.patch` | Events 初始列宽每列只测量最多 96 行，保留表头双击的手动适配精度。 |
 | `0042-recognize-trace-cmd-files-by-signature.patch` | 按文件头识别 trace-cmd；允许打开 `.data` 或无后缀的真实记录，不再假定所有 `.dat` 都是内核追踪。 |
 | `0043-extend-events-toolbar.patch` | 允许插件在 Events 工具区添加操作，并按窗口宽度调整布局。 |
+| `0048-open-traces-by-drag-and-drop.patch` | 从文件管理器把单份本地记录拖入窗口，沿用正常打开和失败保护，只读取、不移动原文件。 |
+| `0049-guard-session-restore-when-recordings-are-unavailable.patch` | 恢复会话前在后台检查引用的记录。文件缺失、不可读或修改时间变化时，保留当前分析和会话配置。 |
+| `0050-reuse-events-filter-projections.patch` | Events 有界缓存近期筛选的行映射，叠加条件时复用兼容候选集；记录或原生可见性变化时清空缓存。 |
+| `0051-compact-dense-events-row-mappings.patch` | 用带分块计数的位图存储宽筛选结果，稀疏结果仍用行号；保留双向映射、阅读位置和有界缓存。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

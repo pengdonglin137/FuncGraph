@@ -45,3 +45,7 @@
 0045-stage-trace-open-before-replacing-workspace.patch
 0046-preserve-workspace-when-appending-traces.patch
 0047-restore-session-events-by-identity.patch
+0048-open-traces-by-drag-and-drop.patch
+0049-guard-session-restore-when-recordings-are-unavailable.patch
+0050-reuse-events-filter-projections.patch
+0051-compact-dense-events-row-mappings.patch

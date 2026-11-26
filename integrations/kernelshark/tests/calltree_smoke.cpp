@@ -14,11 +14,13 @@
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDockWidget>
+#include <QDragEnterEvent>
 #include <QElapsedTimer>
 #include <QErrorMessage>
 #include <QEventLoop>
 #include <QFile>
 #include <QHeaderView>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -27,6 +29,7 @@
 #include <QListView>
 #include <QListWidget>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProcess>
@@ -4173,6 +4176,23 @@ void verifyDenseEventSearch(KsMainWindow &window, bool compact)
     startSearch();
     require(view->selectedRow() == 0, "Next did not wrap to the exact first match");
 
+    auto *types = toolbar->findChild<QComboBox *>(QStringLiteral("trace-events-type"));
+    require(types && types->findData(QStringLiteral("sched/sched_switch")) > 0, "missing dense switch type filter");
+    types->setCurrentIndex(types->findData(QStringLiteral("sched/sched_switch")));
+    QElapsedTimer filteredSearch;
+    filteredSearch.start();
+    startSearch();
+    waitFor([&] { return progress->isHidden(); }, "search through filtered switch events did not finish", 30000);
+    qInfo("Filtered Events search: %d matching rows in %lld ms", total, static_cast<long long>(filteredSearch.elapsed()));
+    require(view->selectedRow() == 0 && count->text() == QStringLiteral("1 / %1").arg(total),
+            "search through a dense filter skipped or duplicated visible rows");
+    for (auto *button : toolbar->findChildren<QPushButton *>())
+        if (button->text() == QStringLiteral("Prev"))
+            button->click();
+    require(view->selectedRow() == last && count->text() == QStringLiteral("%1 / %1").arg(total),
+            "search through a dense filter did not reach the exact last event");
+    types->setCurrentIndex(0);
+
     search->setText(QStringLiteral("==> worker"));
     startSearch();
     require(!progress->isHidden(), "a new search did not begin");
@@ -4567,8 +4587,11 @@ void verifyDenseLocalEventFilters(KsMainWindow &window)
         int count = 0;
         int first = -1;
         int last = -1;
+        QVector<QPair<int, int>> probes;
         void add(int row)
         {
+            if (count < 1024 || count % 4093 < 3)
+                probes.append(qMakePair(count, row));
             if (!count++)
                 first = row;
             last = row;
@@ -4585,7 +4608,7 @@ void verifyDenseLocalEventFilters(KsMainWindow &window)
                 bothRows.add(row);
         }
     }
-    require(bothRows.count > 100000 && cpuRows.count < allRows.count && typeRows.count < allRows.count,
+    require(bothRows.count > 10000 && cpuRows.count < allRows.count && typeRows.count < allRows.count,
             "dense local filters need a meaningful intersection and rows hidden by either choice");
     window.showTraceDetailsTab(view);
     window.revealTraceRow(bothRows.last);
@@ -4608,6 +4631,12 @@ void verifyDenseLocalEventFilters(KsMainWindow &window)
         require(std::make_pair(histogram->min, histogram->max) == range &&
                 std::make_pair(markers->markerAPos(), markers->markerBPos()) == markerRows,
                 "dense dropdown filter moved the timeline or A/B");
+        for (const auto &probe : expected.probes) {
+            const auto filtered = proxy->index(probe.first, 0);
+            const auto original = proxy->sourceModel()->index(probe.second, 0);
+            require(proxy->mapToSource(filtered) == original && proxy->mapFromSource(original) == filtered,
+                    "dense filter did not round-trip an exact event across mapping boundaries");
+        }
     };
     QVector<double> cpuOn, cpuOff, typeOn, typeOff, bothOn, bothOff;
     for (int trial = 0; trial < 7; ++trial) {
@@ -4630,27 +4659,30 @@ void verifyDenseLocalEventFilters(KsMainWindow &window)
           median(bothOn), median(bothOff));
 
     table->clearSelection();
-    int originalTop = data->size() / 2;
-    while (data->rows()[originalTop]->cpu == 1)
-        ++originalTop;
-    int nextVisible = originalTop + 1;
-    while (data->rows()[nextVisible]->cpu != 1)
-        ++nextVisible;
-    view->setTopRow(originalTop);
-    QApplication::processEvents();
-    require(table->rowAt(0) == originalTop && view->selectedRow() < 0,
-            "failed to set the reference scroll position without selecting an event");
-    cpu->setCurrentIndex(cpuIndex);
-    QApplication::processEvents();
-    require(proxy->mapToSource(proxy->index(table->rowAt(0), 0)).row() == nextVisible && view->selectedRow() < 0,
-            "filtering jumped away from the reading position or selected a different event");
-    cpu->setCurrentIndex(0);
-    QApplication::processEvents();
-    if (table->rowAt(0) != nextVisible)
-        qWarning("Cleared Events filter: top row %d, expected %d; scrollbar %d", table->rowAt(0), nextVisible,
-                 table->verticalScrollBar()->value());
-    require(table->rowAt(0) == nextVisible && view->selectedRow() < 0,
-            "clearing a filter lost the reading position without selection");
+    const auto checkReadingPosition = [&](QComboBox *combo, int index, auto accepts) {
+        int originalTop = data->size() / 2;
+        while (originalTop < data->size() && accepts(*data->rows()[originalTop]))
+            ++originalTop;
+        int nextVisible = originalTop + 1;
+        while (nextVisible < data->size() && !accepts(*data->rows()[nextVisible]))
+            ++nextVisible;
+        require(nextVisible < data->size(), "fixture has no later visible event for the reading-position test");
+        view->setTopRow(originalTop);
+        QApplication::processEvents();
+        require(table->rowAt(0) == originalTop && view->selectedRow() < 0,
+                "failed to set the reference scroll position without selecting an event");
+        combo->setCurrentIndex(index);
+        QApplication::processEvents();
+        require(proxy->mapToSource(proxy->index(table->rowAt(0), 0)).row() == nextVisible && view->selectedRow() < 0 &&
+                !proxy->mapFromSource(proxy->sourceModel()->index(originalTop, 0)).isValid(),
+                "filtering did not hide the original row and keep the nearest reading position");
+        combo->setCurrentIndex(0);
+        QApplication::processEvents();
+        require(table->rowAt(0) == nextVisible && view->selectedRow() < 0,
+                "clearing a filter lost the reading position without selection");
+    };
+    checkReadingPosition(cpu, cpuIndex, [](const kshark_entry &entry) { return entry.cpu == 1; });
+    checkReadingPosition(type, typeIndex, [switchId](const kshark_entry &entry) { return entry.event_id == switchId; });
 }
 
 void verifyEventCpuFilter(KsMainWindow &window, const QString &file)
@@ -4844,6 +4876,10 @@ void verifyEventTypeFilter(KsMainWindow &window, const QString &file)
     auto *store = const_cast<KsDataStore *>(data);
     const auto *target = data->rows()[cpuZeroCall];
     store->applyNegEventFilter(target->stream_id, {target->event_id});
+    checkPreview(true, true, true);
+    clickComboItem(types, types->findData(entryType));
+    require(proxy->rowCount() == 0, "switching back to a cached filter exposed rows hidden by a native filter");
+    clickComboItem(types, types->findData(exitType));
     checkPreview(true, true, true);
     store->clearAllFilters();
     checkPreview(true, true, false);
@@ -6076,6 +6112,14 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
     const auto range = std::make_pair(histo->min, histo->max);
     const QString title = window.windowTitle();
     const auto *oldRows = data->rows();
+    const auto unchanged = [&] {
+        return started == 11 && finished == started && context->n_streams == 2 &&
+               data->rows() == oldRows && data->size() == expectedRows * 2 && window.windowTitle() == title &&
+               view->selectedRow() == selected && cpu->currentData() == filter && types->currentData() == eventType &&
+               view->eventTable()->model()->rowCount() == visible &&
+               window.traceMarkers()->markerAPos() == markerA && window.traceMarkers()->markerBPos() == markerB &&
+               range == std::make_pair(histo->min, histo->max);
+    };
     const auto reject = [&](const QString &path, bool append) {
         showedError = false;
         dismiss.start(5);
@@ -6084,12 +6128,7 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
         else
             window.loadDataFile(path);
         dismiss.stop();
-        require(showedError && started == 11 && finished == started && context->n_streams == 2 &&
-                data->rows() == oldRows && data->size() == expectedRows * 2 && window.windowTitle() == title &&
-                view->selectedRow() == selected && cpu->currentData() == filter &&
-                view->eventTable()->model()->rowCount() == visible &&
-                window.traceMarkers()->markerAPos() == markerA && window.traceMarkers()->markerBPos() == markerB &&
-                range == std::make_pair(histo->min, histo->max), "failed open or append changed the current workspace");
+        require(showedError && unchanged(), "failed open or append changed the current workspace");
     };
     reject(files.filePath(QStringLiteral("missing.dat")), false);
     reject(invalid, false);
@@ -6099,6 +6138,40 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
         reject(file + QStringLiteral(".empty.dat"), true);
         qInfo("PASS opening or appending an empty recording preserves the workspace");
     }
+    QFile saved(sessionFile);
+    require(saved.open(QIODevice::ReadOnly), "could not read the saved session");
+    const auto savedSession = QJsonDocument::fromJson(saved.readAll()).object();
+    const auto rejectSession = [&](const QJsonArray &streams, const QString &name) {
+        auto failedSession = savedSession;
+        failedSession.insert(QStringLiteral("data streams"), streams);
+        QFile rejected(files.filePath(name + QStringLiteral(".json")));
+        require(rejected.open(QIODevice::WriteOnly) && rejected.write(QJsonDocument(failedSession).toJson()) > 0,
+                "could not write the unavailable session");
+        rejected.close();
+        showedError = false;
+        dismiss.start(5);
+        window.loadSession(rejected.fileName());
+        dismiss.stop();
+        require(unchanged(), "failed session restore changed the current workspace");
+        require(showedError, "failed session restore did not show an error");
+    };
+    const auto savedStreams = savedSession.value(QStringLiteral("data streams")).toArray();
+    require(savedStreams.size() == 2, "unable to prepare a session with two streams");
+    const auto unavailableStream = [&](const QString &field, const QJsonValue &value) {
+        auto streams = savedStreams;
+        auto stream = streams.at(1).toObject();
+        auto dataFile = stream.value(QStringLiteral("data")).toObject();
+        dataFile.insert(field, value);
+        stream.insert(QStringLiteral("data"), dataFile);
+        streams.replace(1, stream);
+        return streams;
+    };
+    rejectSession(unavailableStream(QStringLiteral("file"), files.filePath(QStringLiteral("missing.dat"))),
+                  QStringLiteral("missing-recording"));
+    rejectSession(unavailableStream(QStringLiteral("time"), 0), QStringLiteral("changed-recording"));
+    rejectSession({}, QStringLiteral("no-recordings"));
+    qInfo("PASS session restore guards the workspace when a referenced recording is missing or changed");
+
     window.loadDataFile(file);
     require(started == 12 && finished == started && data->size() == expectedRows && context->n_streams == 1 &&
             view->eventTable()->model()->rowCount() == expectedRows,
@@ -6114,9 +6187,7 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
         qInfo("PASS opening a named buffer with an empty top-level buffer");
     }
 
-    QFile saved(sessionFile);
-    require(saved.open(QIODevice::ReadOnly), "could not read the saved session");
-    auto legacySession = QJsonDocument::fromJson(saved.readAll()).object();
+    auto legacySession = savedSession;
     auto markers = legacySession.value(QStringLiteral("Markers")).toObject();
     auto legacyMark = [](QJsonObject mark, int row) {
         require(mark.contains(QStringLiteral("anchor")), "saved mark is missing its event anchor");
@@ -6235,6 +6306,86 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
     window.close();
 }
 
+void verifyTraceDrop(KsMainWindow &window, const QString &trace)
+{
+    const auto sendDrop = [&](const QMimeData &mime, bool accepted,
+                              Qt::DropActions actions = Qt::CopyAction | Qt::MoveAction) {
+        const QPoint point = window.rect().center();
+        QDragEnterEvent enter(point, actions, &mime, Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(&window, &enter);
+        require(enter.isAccepted() == accepted, "unexpected drag acceptance");
+        if (!accepted)
+            return;
+        QDragMoveEvent move(point, actions, &mime, Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(&window, &move);
+        QDropEvent drop(point, actions, &mime, Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(&window, &drop);
+        require(enter.dropAction() == Qt::CopyAction && move.isAccepted() && move.dropAction() == Qt::CopyAction &&
+                drop.isAccepted() && drop.dropAction() == Qt::CopyAction, "the recording drag must never move the file");
+    };
+
+    const auto original = QFileInfo(trace).absoluteFilePath();
+    QTemporaryDir files;
+    require(files.isValid(), "could not prepare the drop fixtures");
+    const auto replacement = files.filePath(QStringLiteral("新 trace without suffix"));
+    require(QFile::copy(original, replacement), "could not prepare the replacement trace");
+    const auto invalid = files.filePath(QStringLiteral("not a trace.dat"));
+    QFile bad(invalid);
+    require(bad.open(QIODevice::WriteOnly) && bad.write("not a recording\n") > 0, "could not prepare invalid trace");
+    bad.close();
+
+    auto *start = window.findChild<QWidget *>(QStringLiteral("trace-start-page"));
+    auto *recent = window.findChild<QListWidget *>(QStringLiteral("trace-start-recent"));
+    const auto *data = window.traceDataStore();
+    require(window.acceptDrops() && start && start->isVisible() && recent && data->size() == 0,
+            "the start page does not accept file drops");
+    QMimeData mime;
+    mime.setText(original);
+    sendDrop(mime, false);
+    mime.setUrls({QUrl(QStringLiteral("https://example.invalid/trace.dat"))});
+    sendDrop(mime, false);
+    mime.setUrls({QUrl::fromLocalFile(files.path())});
+    sendDrop(mime, false);
+    mime.setUrls({QUrl::fromLocalFile(original), QUrl::fromLocalFile(replacement)});
+    sendDrop(mime, false);
+    mime.setUrls({QUrl::fromLocalFile(original)});
+    sendDrop(mime, false, Qt::MoveAction);
+    sendDrop(mime, true);
+    waitFor([&] { return !start->isVisible() && data->size() > 0 && window.windowTitle().contains(original); },
+            "dropping a local recording did not open it from the start page");
+    require(recent->count() == 1 && recent->item(0)->toolTip() == original, "drop did not update recent recordings");
+
+    const auto count = data->size();
+    const auto *rows = data->rows();
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    bool showedError = false;
+    QTimer dismiss;
+    QObject::connect(&dismiss, &QTimer::timeout, &window, [&] {
+        for (auto *error : window.findChildren<QErrorMessage *>()) {
+            if (error->isVisible()) {
+                showedError = true;
+                error->reject();
+            }
+        }
+    });
+    mime.setUrls({QUrl::fromLocalFile(invalid)});
+    sendDrop(mime, true);
+    dismiss.start(5);
+    waitFor([&] { return showedError; }, "an invalid dropped file did not show a read error");
+    dismiss.stop();
+    require(data->size() == count && data->rows() == rows && window.traceMarkers()->markerAPos() == 0 &&
+                recent->count() == 1 && window.windowTitle().contains(original),
+            "an invalid drop replaced the workspace or changed its history");
+
+    mime.setUrls({QUrl::fromLocalFile(replacement)});
+    sendDrop(mime, true);
+    waitFor([&] { return window.windowTitle().contains(replacement); }, "drop did not switch to the suffixless recording");
+    require(data->size() == count && recent->count() == 2 && recent->item(0)->toolTip() == replacement &&
+                QFileInfo(original).isFile() && QFileInfo(replacement).isFile(),
+            "a drop should replace, not append or move files, and keep recent traces in order");
+    qInfo("PASS drop opens and replaces local recordings, preserves the workspace on errors, and never moves files");
+}
+
 int main(int argc, char **argv)
 {
     require(argc == 4, "usage: calltree-smoke PLUGIN TRACE.dat SCHED-ONLY.dat|--event-table-keys|--inspect-event|--inspect-wait|--inspect-tree|--find-calls|--compact-toolbar|--dense-search|--dense-tree|--task-picker|--large-catalog|--task-first-switch=PID|--task-revisit[=PID]|--task-revisit-baseline=PID|--task-revisit-oversized=PID|--time-ruler|--cursor-time|--zoom-precision|--clone-label|--cramped-labels|--tied-calls|--dense-calls|--dense-waits|--deep-paint|--pointer-hover|--all-levels=N|--stack-reading|--direct-calls|--late-task|--latest-args|--details-sizing|--function-details=recorded|missing|preset|scheduling|no-scheduling|--reschedule-markers=recorded|unmarked|grouped|--wait-pixel|--wait-details=recorded|missing");
@@ -6333,6 +6484,11 @@ done
 #endif
     window.show();
     QTimer::singleShot(0, &window, [&] {
+        if (optionArg == "--trace-drop") {
+            verifyTraceDrop(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
         window.loadDataFile(QString::fromLocal8Bit(argv[2]));
         if (optionArg == "--trace-loading" || optionArg == "--trace-loading-truncated") {
             verifyTraceLoading(window, QString::fromLocal8Bit(argv[2]), optionArg == "--trace-loading-truncated");
