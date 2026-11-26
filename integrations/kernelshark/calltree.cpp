@@ -61,6 +61,7 @@
 #include <QSettings>
 #include <QSplitter>
 #include <QSortFilterProxyModel>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
@@ -4438,7 +4439,10 @@ private:
         });
         connect(closeAction, &QAction::triggered, this, [this] { closeSearch(true); });
         connect(query, &QLineEdit::textChanged, this, [this] { restartSearch(true); });
-        connect(searchKind, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { restartSearch(); });
+        connect(searchKind, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+            preferredSearchMode = SearchMode(searchKind->currentData().toInt());
+            restartSearch();
+        });
         connect(searchDuration, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { restartSearch(); });
         const auto captureView = [this] {
             viewSearchWindow.reset();
@@ -4787,6 +4791,28 @@ private:
     };
 
     bool searchingWaits() const { return searchMode >= SearchWaits; }
+
+    void updateSearchModes()
+    {
+        const bool hasCalls = !lanes.empty();
+        const bool hasWaits = !waits.spans.empty();
+        auto *model = qobject_cast<QStandardItemModel *>(searchKind->model());
+        const QSignalBlocker block(searchKind);
+        if (model) {
+            for (int index = 0; index < searchKind->count(); ++index) {
+                const auto mode = searchKind->itemData(index);
+                if (mode.isValid())
+                    model->item(index)->setEnabled(mode.toInt() >= SearchWaits ? hasWaits : hasCalls);
+            }
+        }
+        searchKind->setEnabled(hasCalls || hasWaits);
+        auto mode = preferredSearchMode;
+        if (mode >= SearchWaits && !hasWaits)
+            mode = SearchCalls;
+        else if (mode < SearchWaits && !hasCalls && hasWaits)
+            mode = SearchWaits;
+        searchKind->setCurrentIndex(searchKind->findData(int(mode)));
+    }
 
     int searchSampleMask() const
     {
@@ -5233,6 +5259,7 @@ private:
         indexed = false;
         findAction->setEnabled(false);
         reportAction->setEnabled(false);
+        searchKind->setEnabled(false);
         restartSearch();
         indexTimer.stop();
         if (!preserveNotice)
@@ -5647,8 +5674,9 @@ private:
             return;
         }
         if ((indexed || phase == Phase::Read || phase == Phase::Prepare) && choice[0].toInt() == stream && choice[1].toInt() == pid) {
-            findAction->setEnabled(indexed && !lanes.empty());
-            reportAction->setEnabled(indexed && (!lanes.empty() || !waits.spans.empty()));
+            const bool ready = indexed && (!lanes.empty() || !waits.spans.empty());
+            findAction->setEnabled(ready);
+            reportAction->setEnabled(ready);
             applyLayout();
             if (indexed) {
                 const auto view = taskViews.constFind(qMakePair(stream, pid));
@@ -5840,12 +5868,15 @@ private:
         indexed = true;
         if (auto *panel = window->findChild<CallTreePanel *>(QString::fromLatin1(dockName)))
             static_cast<CallTree *>(panel)->taskIndexReady();
-        findAction->setEnabled(!lanes.empty() || !waits.spans.empty());
-        reportAction->setEnabled(!lanes.empty() || !waits.spans.empty());
+        findAction->setEnabled(!empty);
+        reportAction->setEnabled(!empty);
+        updateSearchModes();
         restartSearch();
+#ifndef KS_HAS_TRANSIENT_TASK_PLOT
         auto *traceGraph = window->graphPtr();
         if (!graph->_streamPlots.value(stream)._taskList.contains(pid))
             traceGraph->addTaskPlot(stream, pid);
+#endif
         applyLayout();
         revealTaskLanes(view);
 #ifdef KS_HAS_SESSION_EXTENSIONS
@@ -5875,7 +5906,12 @@ private:
         const bool showTracks = enabled && indexed && !loading && (!lanes.empty() || !waits.spans.empty());
         const int height = showTracks ? (levels() + 1) * laneHeight + 3 : 0;
         graph->setTaskExtension(stream, pid, height);
-        window->graphPtr()->updateGeom();
+        auto *host = window->graphPtr();
+#ifdef KS_HAS_STABLE_TASK_TIMELINE_SURFACE
+        host->setTaskTimelineSurface(enabled);
+#endif
+        host->updateGeom();
+        graph->QWidget::update();
 #ifdef KS_HAS_TRACE_DETAILS
         updateInspectionFilterHint();
 #endif
@@ -7476,7 +7512,7 @@ private:
     std::optional<SearchRefinement> searchRefinement;
     std::optional<ViewPosition> viewOrigin;
     int pendingStep = 0;
-    SearchMode searchMode = SearchCalls;
+    SearchMode searchMode = SearchCalls, preferredSearchMode = SearchCalls;
     int64_t minimumDuration = 0;
     QHash<unsigned long long, bool> matchingSymbols;
     std::vector<size_t> matches;

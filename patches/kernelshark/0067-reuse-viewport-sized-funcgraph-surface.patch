@@ -1,0 +1,33 @@
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -757,7 +757,8 @@ void KsTraceGraph::_resizePlotSurface()
+ 		_glWindow.configuredCpuTrackCount() * (KS_GRAPH_HEIGHT + _glWindow.vSpacing()) : 0;
+ 	const bool largeSurface = logicalHeight * _glWindow.devicePixelRatioF() > 2048 ||
+ 				  cpuHeight > viewportHeight;
+-	const int surfaceHeight = largeSurface ? qMin(logicalHeight, viewportHeight) : logicalHeight;
++	const int surfaceHeight = _taskTimelineSurface && _data && _data->size() > 0 ? viewportHeight :
++				  largeSurface ? qMin(logicalHeight, viewportHeight) : logicalHeight;
+ 	_glWindow.resize(width, surfaceHeight);
+ 	_scrollCanvas.resize(width, logicalHeight);
+ 	_movePlotSurface();
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -76,6 +76,8 @@ public:
+ 		    KsDataStore::UpdateKind kind = KsDataStore::UpdateKind::Rows);
+ 
+ 	void updateGeom();
++#define KS_HAS_STABLE_TASK_TIMELINE_SURFACE 1
++	void setTaskTimelineSurface(bool enabled) { _taskTimelineSurface = enabled; }
+ 	void scrollToTaskExtension();
+ 	void scrollToTaskExtensionLane(int offset);
+ 	QAction *cpuTracksAction() { return &_cpuTracksAction; }
+@@ -148,6 +150,7 @@ private:
+ 	ssize_t _pointerRow = -1;
+ 
+ 	QTimer			_surfaceResizeTimer;
++	bool			_taskTimelineSurface = false;
+ 	KsGraphScrollArea	_scrollArea;
+ 	QWidget			_scrollCanvas;
+ 

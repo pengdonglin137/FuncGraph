@@ -128,13 +128,17 @@ Open a trace-cmd recording in the repository build. Right-click a task track (or
 
 在仓库版打开 trace-cmd 记录后，右击任务轨道，或 CPU 轨道上该任务的事件，选择 **Expand FuncGraph Timeline**。也可以从 **Tools → FuncGraph Timeline** 打开，再用工具栏下拉列表选择任务、CPU 和深度。一次展开一个任务；函数按入口 CPU 筛选，等待段按切出 CPU 筛选。
 
+If the selected task has no plot, Timeline shows a temporary one. Switching tasks or closing Timeline removes only that preview. To keep a task visible while exploring others, right-click the preview's task label and choose **Keep task plot**. Kept plots behave like manually added plots and are saved in sessions.
+
+如果所选任务还没有轨道，Timeline 会临时显示一条；切换任务或关闭 Timeline 时，只移除这条预览。想在查看其他任务时仍保留它，可右击预览的任务名，选择 **Keep task plot**。保留的轨道与手动添加的轨道一样，会写入会话。
+
 When opening from **Tools**, the timeline starts with the task from the selected function or scheduling event in **Events**, without selecting a slice or fitting its interval. Wake-up and blocked-reason events use the affected task; `sched_switch` prefers the outgoing task. Use **Inspect** instead to jump to the exact interval or choose the incoming task. With no relevant event selected, the timeline follows the active A/B marker if set; otherwise it prefers the earliest task with a recorded function entry followed by a return event. Only complete calls become slices.
 
 从 **Tools** 打开时，优先沿用 **Events** 选中的函数或调度事件所对应的任务，不自动选中切片或缩放到该区间。唤醒和阻塞原因事件按受影响的任务定位；`sched_switch` 优先用切出任务。要跳到具体区间或选择切入任务，请使用 **Inspect**。未选中相关事件时，优先沿用已设置的活动 A/B 标记；否则选用最早有函数入口、且之后有返回事件的任务。时间轴仍只为完整调用绘制切片。
 
 **Call depth** defaults to **All levels** and shows the number of available call levels for the selected task. Scroll down to see deeper lanes, or choose a smaller number for a compact view. **Call depth** 默认显示全部可用层级，并标出当前任务的层数。向下滚动可看更深的调用，也可主动选择较少层数，让时间轴更紧凑。
 
-Very tall timelines keep every level scrollable while using a viewport-sized OpenGL surface. 深层时间轴不必分配整张画布大小的 OpenGL 缓冲区，仍可滚动到任意已记录层级。
+Timeline keeps every level scrollable on a viewport-sized OpenGL surface. Switching tasks or changing the depth updates the scrollable content without reallocating the surface. 时间轴的 OpenGL 缓冲区只跟随视口大小。切换任务或调整深度时，滚动范围仍按实际轨道高度更新，不用重建缓冲区。
 
 打开 **Task** 下拉框后，可输入任务名的一部分或精确 PID。勾选 **Function events only** 可暂时隐藏没有函数入口事件的任务；查看纯调度记录时请取消勾选。用鼠标单击结果，或用方向键与 `Enter` 确认；`Esc` 关闭且不切换任务。
 
@@ -235,6 +239,10 @@ To navigate rather than scan visually, choose **Resched: any / entry / return** 
 **找长等待**：选择 **Find → Off-CPU: any**，再从 **Duration** 选一个门槛，例如 **≥ 1 ms**。也可限定为 **blocked**（阻塞）、**preempted**（抢占）或 **runnable**（未被标记为抢占的可运行等待）。输入框可选填已记录的阻塞位置。结果显示切出 CPU、状态和从切出到切入的总耗时；选择结果会打开完整等待和精确的切出事件。纯调度 trace 同样可用，不需要函数调用数据。
 
 **Find long waits:** Choose **Find → Off-CPU: any**, then select a minimum such as **≥ 1 ms**. Narrow the search to **blocked**, **preempted**, or **runnable** (not marked as preempted), or enter a recorded blocked location. Results show the switch-out CPU, task state, and full switch-out-to-switch-in duration. Selecting a result opens that interval and the exact switch-out event. No function trace is required.
+
+**Find** starts in **Off-CPU: any** for a task with waits but no calls. Search types that the selected task cannot provide are disabled. Returning to a task that supports your chosen type restores that type; function names and blocked-location queries are kept separately.
+
+任务只有等待、没有完整调用时，**Find** 默认进入 **Off-CPU: any**，不可用的搜索类型会置灰。切回支持所选类型的任务时，会恢复该类型；函数名与阻塞位置的查询文本分别保留。
 
 **限定查找时间**：默认 **Whole task**。选 **In view** 保存当前视口范围；平移、缩放或跳转结果都不会改范围，需用旁边的刷新按钮重新取当前视口。选 **Between A/B** 则使用两个标记之间的范围，移动标记会更新结果，A/B 先后不限。边界时间也计入：调用或等待只要与范围相交就会匹配，耗时仍按完整区间；重调度只看入口或返回事件本身的时间。
 
@@ -565,6 +573,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用同一份记录加 `--task-picker` 可验证任务查找、仅函数事件筛选及鼠标和键盘选择。 Use `--task-picker` with the same fixture to check search, function-event filtering, and mouse and keyboard selection.
 
+用 `--task-preview` 验证同一份记录切换任务时只显示一条预览、同高度的缓存轨道及时重绘、右键可保留轨道，且不会移动时间窗和 A/B。 Use `--task-preview` with the same fixture to check that switching tasks uses a single temporary plot, same-height cached plots repaint, and the menu can keep a plot without moving the time range or markers.
+
 同一份记录用 `--task-picker-streams` 验证追加记录后按流筛选、同 PID 的准确选择和重载清理。 Use `--task-picker-streams` with the same fixture to verify stream labels, exact selection of duplicate PIDs, and filter reset on reload.
 
 Use `container(args=False, warmup_pages=1, extra_graph_tasks=1, sched=True, blocked_reason=True, sched_scale=1000)` with `--initial-timeline-task` to verify the initial task and that opening from Tools preserves the Events selection, time window, and markers. 用该混合样本和选项验证 Tools 打开时的任务选择，以及 Events 选中行、时间窗和 A/B 标记保持不变。
@@ -585,7 +595,9 @@ Set `FG_TEST_CATALOG_NOTIFICATIONS=1` with `--large-catalog` to identify slow Qt
 
 百万行以上的样本可用 `--event-column-fit` 检查初始列宽测量预算，以及双击分隔线是否继续使用完整的手动适配预算。
 
-For a real recording, use `--task-revisit=PID` with a function-graph task that fits in the cache. It reports the median time to restore the task index and the median time to present the first frame with its lanes. 对真实记录使用 `--task-revisit=PID`，可分别测量缓存恢复和首帧显示的耗时中位数；所选任务的索引需能驻留在缓存中。
+Use `--task-revisit=PID,PEER` to measure repeated switches between two tasks whose indexes fit in the cache. Omitting `PEER` uses another task in the stream. The test reports separate medians for index restoration and the first displayed frame. To test two sparse tasks after a long scheduling prefix, add `sched_noise_pages=22500` to the task-revisit fixture above and run `--task-revisit=42,7`.
+
+用 `--task-revisit=PID,PEER` 测量在两个可缓存任务之间反复切换的耗时，分别报告索引恢复和首帧显示的中位数。省略 `PEER` 时使用同一流中的另一个任务。可在上面的任务切换样本中加 `sched_noise_pages=22500`，然后用 `--task-revisit=42,7` 测试大量调度事件后的两个稀疏任务。
 
 `--task-first-switch=PID` 测量第一次切换到指定任务的索引和显示耗时，不含文件打开及首次任务发现。验证稀疏区间之间的等待配对，用 `container(gap_wait=True, sched=True, blocked_reason=True, sched_only=True, sched_scale=1000)` 和 `--wait-details=gapped`；改用 `container(gap_wait=True, sched=True, blocked_reason=True, lost=2)` 和 `--wait-details=gapped-lost`，验证丢失事件打断调用与等待配对。
 

@@ -65,6 +65,8 @@
 | `0063-merge-recorded-cpu-entries-with-a-heap.patch` | 用最小堆合并有事件的 CPU，不再为每条事件扫描所有 CPU；同时间戳按 CPU 编号排列。 |
 | `0064-add-explicit-start-page-and-session-launch.patch` | 允许启动器直接进入启动页或恢复上次会话；没有已保存的会话时留在启动页。 |
 | `0065-wrap-events-actions-and-marker-delta-independently.patch` | 窄窗下将 A/B 差值和 Events 的跟随、检查操作单独换行，避免撑宽整个工作区。 |
+| `0066-keep-timeline-task-plot-transient.patch` | Timeline 临时显示选中任务，不改变手动添加的轨道或会话轨道配置；有界复用近期的预览数据索引，重载时清空。 |
+| `0067-reuse-viewport-sized-funcgraph-surface.patch` | 打开 FuncGraph Timeline 时，OpenGL 缓冲区跟随视口而非轨道高度；切换任务或深度时不再重建缓冲区。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

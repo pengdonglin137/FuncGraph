@@ -2098,7 +2098,115 @@ void verifyLargeCatalog(KsMainWindow &window, const QString &trace)
     qInfo("PASS catalog lifecycle: reload clears old tasks, close cancels discovery, reopen selects the first function task");
 }
 
-void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, RevisitMode mode)
+#ifdef KS_HAS_TRANSIENT_TASK_PLOT
+void verifyTaskPreview(KsMainWindow &window, const QString &file)
+{
+    auto *traceGraph = window.graphPtr();
+    auto *graph = traceGraph->glPtr();
+    const auto *data = window.traceDataStore();
+    require(data->size() > 2, "missing task preview fixture rows");
+    const int stream = data->rows()[0]->stream_id;
+    const int pinned = 7;
+    traceGraph->addTaskPlot(stream, pinned);
+    graph->setCpuTracksExpanded(false, 0);
+    traceGraph->updateGeom();
+    graph->grabFramebuffer();
+    graph->update();
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    const auto *histo = graph->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    auto *markers = window.traceMarkers();
+    const auto markerA = markers->markerAPos(), markerB = markers->markerBPos();
+    const auto originalRow = window.viewPtr()->selectedRow();
+
+    const auto check = [&](int pid, const QVector<int> &kept) {
+        graph->grabFramebuffer();
+        const auto &plots = graph->_streamPlots.value(stream);
+        auto visible = kept;
+        const bool preview = !kept.contains(pid);
+        if (preview)
+            visible.append(pid);
+        require(plots._taskList == kept && plots._taskGraphPids == visible &&
+                graph->isTaskPreview(stream, pid) == preview && graph->totGraphCount() == visible.size(),
+                "switching tasks changed configured plots, duplicated the task, or left an old preview");
+        int atStream, atCpu, atPid;
+        const QPoint point(1, graph->taskExtensionRect().top() - 10);
+        require(graph->getPlotInfo(point, &atStream, &atCpu, &atPid) &&
+                atStream == stream && atCpu == -1 && atPid == pid,
+                "the task above the extension does not support native hit testing");
+        require(std::make_pair(histo->min, histo->max) == range, "switching tasks moved the horizontal viewport");
+        require(markers->markerAPos() == markerA && markers->markerBPos() == markerB, "switching tasks moved A/B");
+        require(window.viewPtr()->selectedRow() == originalRow, "switching tasks moved the Events selection");
+        return point;
+    };
+
+    for (const int pid : {42, 51, 52, 53, 54, pinned, 42}) {
+        expandTask(window, stream, pid);
+        check(pid, {pinned});
+    }
+
+    expandTask(window, stream, 51);
+    expandTask(window, stream, 52);
+    const int peerHeight = graph->taskExtensionHeight();
+    bool paintedPeer = false, presentedPeer = false;
+    const auto paint = QObject::connect(graph, &KsGLWidget::paintTaskExtension, &window, [&] {
+        paintedPeer = graph->_streamPlots.value(stream)._taskGraphPids == QVector<int>{pinned, 51};
+    });
+    const auto frame = QObject::connect(graph, &QOpenGLWidget::frameSwapped, &window, [&] {
+        presentedPeer |= paintedPeer;
+    });
+    auto *task = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    require(task && task->findData(QVariantList{stream, 51}) >= 0, "missing cached preview task");
+    task->setCurrentIndex(task->findData(QVariantList{stream, 51}));
+    require(graph->taskExtensionHeight() == peerHeight, "same-height preview did not reuse the Task index");
+    waitFor([&] { return presentedPeer; }, "same-height cached preview did not present a new frame");
+    QObject::disconnect(frame);
+    QObject::disconnect(paint);
+
+    expandTask(window, stream, 42);
+    const auto position = check(42, {pinned});
+    bool keptPreview = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, graph, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        require(menu, "preview context menu did not open");
+        const auto actions = menu->actions();
+        const auto keep = std::find_if(actions.cbegin(), actions.cend(), [](const QAction *action) {
+            return action->text() == QStringLiteral("Keep task plot");
+        });
+        require(keep != actions.cend(), "preview cannot be kept from the native menu");
+        keptPreview = true;
+        menu->close();
+        (*keep)->trigger();
+    });
+    timer.start(0);
+    graph->customContextMenuRequested(position);
+    require(keptPreview, "native preview context action did not run");
+    check(42, {pinned, 42});
+
+    expandTask(window, stream, 51);
+    check(51, {pinned, 42});
+    QMenu menu;
+    traceGraph->prepareTaskContextMenu(&menu, stream, 51);
+    require(menu.actions().size() == 1 && menu.actions().first()->text() == QStringLiteral("Collapse FuncGraph Timeline"),
+            "the active preview cannot be collapsed");
+    menu.actions().first()->trigger();
+    graph->grabFramebuffer();
+    require(graph->taskExtensionHeight() == 0 && graph->totGraphCount() == 2 &&
+            graph->_streamPlots.value(stream)._taskGraphPids == QVector<int>{pinned, 42},
+            "closing the Timeline removed a kept plot or left the old preview");
+
+    window.loadDataFile(file);
+    graph->grabFramebuffer();
+    require(graph->taskExtensionHeight() == 0 && graph->_streamPlots.value(stream)._taskList.isEmpty() &&
+            graph->_streamPlots.value(stream)._taskGraphPids.isEmpty(), "a new recording inherited old task plots");
+    qInfo("PASS task preview: one temporary plot, same-height repaint, native pinning, unchanged range and markers, collapse and reload");
+}
+#endif
+
+void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, RevisitMode mode, int peerPid = 0)
 {
     const bool fixture = pid == 0;
     require(!fixture || mode == RevisitMode::Cached, "performance modes require a task PID");
@@ -2154,7 +2262,7 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
               readyNs / 1e6, elapsed.nsecsElapsed() / 1e6);
         return;
     }
-    const int peerIndex = fixture ? taskIndex(7) : mainIndex == 0 ? 1 : 0;
+    const int peerIndex = fixture ? taskIndex(7) : peerPid > 0 ? taskIndex(peerPid) : mainIndex == 0 ? 1 : 0;
     if (!fixture) {
         selectTask(peerIndex, false);
         finish();
@@ -2171,6 +2279,8 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
         QElapsedTimer elapsed;
         qint64 firstFrame = -1;
         bool painted = false;
+        int surfaceResizes = 0;
+        const auto resize = QObject::connect(graph, &QOpenGLWidget::aboutToResize, &window, [&] { ++surfaceResizes; });
         const auto paint = QObject::connect(graph, &KsGLWidget::paintTaskExtension, &window,
             [&] { painted = true; });
         const auto frame = QObject::connect(graph, &QOpenGLWidget::frameSwapped, &window, [&] {
@@ -2193,11 +2303,16 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
         }
         QObject::disconnect(paint);
         QObject::disconnect(frame);
+        QObject::disconnect(resize);
         std::sort(readyTimes.begin(), readyTimes.end());
         std::sort(frameTimes.begin(), frameTimes.end());
         const auto middle = readyTimes.size() / 2;
         qInfo("PASS task revisit PID %d: %s p50 ready %.3f ms / first frame %.3f ms (%zu samples)", pid,
               cached ? "cached" : "uncached", readyTimes[middle] / 1e6, frameTimes[middle] / 1e6, readyTimes.size());
+        qInfo("Task revisit: %d surface resizes across %zu switches", surfaceResizes, 2 * readyTimes.size());
+#ifdef KS_HAS_STABLE_TASK_TIMELINE_SURFACE
+        require(surfaceResizes == 0, "task switches reallocated the viewport framebuffer");
+#endif
         return;
     }
 
@@ -2266,7 +2381,8 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
             "scrolling to the current task forced a synchronous render or missed its layout position");
     graph->QWidget::update();
     waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "cached task did not render after reveal");
-    require(graph->taskExtensionRect().top() == top, "cached task rendered at a different position from its reveal");
+    require(graph->mapTo(scroll->widget(), graph->taskExtensionRect().topLeft()).y() == top,
+            "cached task rendered at a different canvas position from its reveal");
 #endif
 #ifdef KS_HAS_TRACE_DETAILS
     require(detailTabs->currentIndex() == 0, "restoring an inspection switched away from Events");
@@ -2295,6 +2411,20 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
 #endif
     selectTask(taskIndex(54), true);
     selectTask(mainIndex, true);
+    auto *searchKind = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-kind"));
+    require(searchKind, "missing task search types");
+    searchKind->setCurrentText(QStringLiteral("Off-CPU: blocked"));
+    require(query->text().isEmpty(), "the function name was reused as the blocker query");
+    query->setText(QStringLiteral("recorded blocker"));
+    selectTask(taskIndex(54), true);
+    const auto waitMode = searchKind->model()->index(searchKind->findText(QStringLiteral("Off-CPU: blocked")), 0);
+    require(searchKind->currentText() == QStringLiteral("All calls") && !(waitMode.flags() & Qt::ItemIsEnabled) &&
+            query->text() == QStringLiteral("child"), "a calls-only task did not restore the call query and disable waiting modes");
+    selectTask(mainIndex, true);
+    require(searchKind->currentText() == QStringLiteral("Off-CPU: blocked") && (waitMode.flags() & Qt::ItemIsEnabled) &&
+            query->text() == QStringLiteral("recorded blocker"), "returning to a task with waits lost the chosen filter or blocker query");
+    searchKind->setCurrentText(QStringLiteral("All calls"));
+    require(query->text() == QStringLiteral("child"), "switching back lost the previous function query");
     window.loadDataFile(file);
     finish();
     require(cpus->currentData().toInt() == -1 && depth->currentData().toInt() == 0,
@@ -2442,9 +2572,14 @@ void verifyTallTimeline(KsMainWindow &window)
             "scrolled native combo plot did not map back to its exact event");
     depth->setCurrentIndex(depth->findData(1));
     QApplication::processEvents();
-    require(static_cast<QWidget *>(graph)->height() < scroll->viewport()->height() &&
+    require(graph->height() < scroll->viewport()->height() && scroll->verticalScrollBar()->maximum() == 0 &&
             graph->taskExtensionRect().top() == graph->taskExtensionTop() &&
-            std::make_pair(histo->min, histo->max) == range, "reducing depth did not restore the normal surface and preserve horizontal zoom");
+            std::make_pair(histo->min, histo->max) == range, "reducing depth did not shrink the canvas while preserving horizontal zoom");
+#ifdef KS_HAS_STABLE_TASK_TIMELINE_SURFACE
+    require(graph->QWidget::height() == scroll->viewport()->height(), "reducing depth shrank the backing framebuffer");
+#else
+    require(graph->QWidget::height() == graph->height(), "reducing depth did not restore the short surface");
+#endif
     qInfo("PASS tall timeline: 1024 levels, viewport-sized framebuffer, exact slice and native event hits, ruler and A/B");
 }
 
@@ -2748,6 +2883,9 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     auto *previous = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-previous"));
     require(find && find->isEnabled() && query && kind && threshold && cpu && status && results && returnView && table && order && ordering && next && previous,
             "wait search controls did not work on a scheduling-only trace");
+    const auto callMode = kind->model()->index(kind->findText(QStringLiteral("All calls")), 0);
+    require(kind->currentText() == QStringLiteral("Off-CPU: any") && !(callMode.flags() & Qt::ItemIsEnabled),
+            "wait-only Find did not default to Off-CPU or still offers function searches");
     auto *markers = window.traceMarkers();
     const auto last = data->size() - 1;
     window.markEntry(ssize_t(0), DualMarkerState::A);
@@ -2764,10 +2902,11 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         const auto message = QStringLiteral("expected wait result: %1 after selecting %2").arg(text, kind->currentText()).toLocal8Bit();
         waitFor([&] { return status->text() == text; }, message.constData());
     };
-    find->trigger();
     QElapsedTimer timer;
     timer.start();
-    choose(QStringLiteral("Off-CPU: any"));
+    find->trigger();
+    require(query->placeholderText().startsWith(QStringLiteral("Blocked location")),
+            "wait-only Find still asks for a function name");
     if (dense) {
         std::array<int, 2> totals{};
         ssize_t lastOut = -1, longestOut = -1, shortestOut = -1;
@@ -2906,11 +3045,6 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     clickSearchResult(table, 0);
     require(revealed == 0 && markers->markerAPos() == 0 && markers->markerBPos() == last,
             "blocked result selected another phase or moved a marker");
-    choose(QStringLiteral("All calls"));
-    require(query->text().isEmpty(), "the blocker search was reused as a function query");
-    query->setText(QStringLiteral("callee"));
-    choose(QStringLiteral("Off-CPU: blocked"));
-    require(query->text() == QStringLiteral("CHILD"), "switching back lost the previous blocker query");
     query->clear();
     choose(QStringLiteral("Off-CPU: any"));
     expect(QStringLiteral("3 matching waits"));
@@ -4303,7 +4437,16 @@ void verifyWaitInspection(KsMainWindow &window)
     waitFor([&] { return wait->isVisible() && selectedPid() == 42; }, "switch-in did not reopen the waiting task");
     require(selected() == in && badge->text() == QStringLiteral("Woken · runnable") &&
             markers->markerAPos() == out && markers->markerBPos() == in, "switch-in inspection moved markers or lost the exact event");
-    qInfo("PASS Events wait inspection: cold wake-up, filtered return to Events, reason round trip, switch-out/in, missing wait and A/B");
+    QMenu taskMenu;
+    const int stream = data->rows()[out]->stream_id;
+    window.graphPtr()->prepareTaskContextMenu(&taskMenu, stream, 42);
+    require(taskMenu.actions().size() == 1 && taskMenu.actions().first()->text() == QStringLiteral("Collapse FuncGraph Timeline"),
+            "the active wait timeline cannot be collapsed");
+    taskMenu.actions().first()->trigger();
+    expandTask(window, stream, 42);
+    auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    require(find && find->isEnabled(), "reopening the indexed wait disabled Find");
+    qInfo("PASS Events wait inspection: exact event/return, switch-out/in, missing wait, A/B and searchable reopened wait");
 }
 
 void verifyDirectCalls(KsMainWindow &window, const QString &file)
@@ -7834,16 +7977,27 @@ done
             window.close();
             return;
         }
+#ifdef KS_HAS_TRANSIENT_TASK_PLOT
+        if (option == QStringLiteral("--task-preview")) {
+            verifyTaskPreview(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+#endif
         if (option.startsWith(QStringLiteral("--task-first-switch=")) ||
             option == QStringLiteral("--task-revisit") || option.startsWith(QStringLiteral("--task-revisit=")) ||
             option.startsWith(QStringLiteral("--task-revisit-baseline=")) || option.startsWith(QStringLiteral("--task-revisit-oversized="))) {
             const auto equals = option.indexOf(QLatin1Char('='));
-            const int pid = equals < 0 ? 0 : option.mid(equals + 1).toInt();
+            const auto terms = option.mid(equals + 1).split(QLatin1Char(','));
+            const int pid = equals < 0 ? 0 : terms.first().toInt();
             require(equals < 0 || pid > 0, "task-revisit expects a positive PID");
             const auto mode = option.startsWith(QStringLiteral("--task-first-switch=")) ? RevisitMode::FirstSwitch
                 : option.startsWith(QStringLiteral("--task-revisit-baseline=")) ? RevisitMode::Baseline
                 : option.startsWith(QStringLiteral("--task-revisit-oversized=")) ? RevisitMode::Oversized : RevisitMode::Cached;
-            verifyTaskRevisit(window, QString::fromLocal8Bit(argv[2]), pid, mode);
+            const int peerPid = terms.size() == 2 ? terms.back().toInt() : 0;
+            require(terms.size() == 1 || (terms.size() == 2 && pid > 0 && peerPid > 0 && peerPid != pid && mode != RevisitMode::FirstSwitch),
+                    "task-revisit expects one PID or two distinct task PIDs");
+            verifyTaskRevisit(window, QString::fromLocal8Bit(argv[2]), pid, mode, peerPid);
             window.close();
             return;
         }

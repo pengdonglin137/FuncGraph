@@ -63,3 +63,5 @@
 0063-merge-recorded-cpu-entries-with-a-heap.patch
 0064-add-explicit-start-page-and-session-launch.patch
 0065-wrap-events-actions-and-marker-delta-independently.patch
+0066-keep-timeline-task-plot-transient.patch
+0067-reuse-viewport-sized-funcgraph-surface.patch
