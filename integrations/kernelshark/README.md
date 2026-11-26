@@ -18,9 +18,13 @@ After the [one-time build](#build-the-bundled-ui--构建仓库自带的界面), 
 ./fgreport kernelshark --session /path/to/workspace.json
 ```
 
-This opens the native UI without generating HTML or requiring `sudo`. With no path, the start page lets you choose a recent recording, open a file (`Ctrl+O`), or restore a session. To open a local recording directly, pass `trace.dat` explicitly. Use `--restore-last-session` to skip the start page and reopen the workspace; if there is no saved session, the start page stays open. From another directory, call the checkout's `fgreport` by its absolute path, or use `fgreport kernelshark --checkout /path/to/FuncGraph` with an installed `fgreport`. The old `bash integrations/kernelshark/run.sh` entry still works.
+This opens the native UI without generating HTML or requiring `sudo`. With no path, the start page lets you choose a recent recording, open a file (`Ctrl+O`), or restore a session. To open a local recording directly, pass `trace.dat` explicitly. Use `--restore-last-session` to skip the start page and reopen the workspace; if there is no saved session, the start page stays open.
 
-启动不生成 HTML，也不需要 `sudo`。不传文件时进入启动页，可选最近的记录、按 `Ctrl+O` 打开文件，或恢复上次会话。要直接打开当前目录的文件，请显式传入 `trace.dat`。想跳过启动页直接恢复工作区，传 `--restore-last-session`；没有保存过会话时仍可从启动页选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
+启动不生成 HTML，也不需要 `sudo`。不传文件时进入启动页，可选最近的记录、按 `Ctrl+O` 打开文件，或恢复上次会话。要直接打开当前目录的文件，请显式传入 `trace.dat`。想跳过启动页直接恢复工作区，传 `--restore-last-session`；没有保存过会话时仍可从启动页选文件。
+
+**From any directory:** if `fgreport` is installed on your `PATH`, [register the checkout once](#application-menu--应用菜单), then run `fgreport kernelshark trace.dat` without `./` or `--checkout`. The trace path is relative to your current directory. To use a different build without changing the registration, pass `--checkout /path/to/FuncGraph`. You can also call the checkout's `fgreport` by its absolute path without registering.
+
+**从任意目录启动**：如果 `PATH` 里已有 `fgreport`，[注册一次仓库](#application-menu--应用菜单)后，直接运行 `fgreport kernelshark trace.dat`，无需 `./` 或 `--checkout`。记录的相对路径按当前目录查找。临时切换到另一份构建可传 `--checkout /path/to/FuncGraph`，不会改动注册；也可不注册，直接用仓库中 `fgreport` 的绝对路径启动。
 
 Use **File → Sessions → Export Session** to name a workspace. To reopen it, choose **Open Saved Session…** on the start page or under **File → Sessions**, or pass `--session FILE` at launch. A session refers to the original trace files rather than storing their data.
 
@@ -58,9 +62,9 @@ After building, run this once as your desktop user (no `sudo`). Run it again to 
 - **继续分析**：在启动页点击 **Restore Last Session**，或用 **Open Saved Session…** 选择已保存的会话。如果桌面支持应用快捷操作，右键 **KernelShark (FuncGraph)** 可直接恢复上次会话。
 - **打开手头的文件**：在文件管理器右键选择 **打开方式 → KernelShark (FuncGraph)**。需要 `update-mime-database` 和 `update-desktop-database`（Debian/Ubuntu 上对应 `shared-mime-info` 和 `desktop-file-utils`）；缺少时仍可从应用菜单启动。
 
-Setup only affects your account. It recognizes trace-cmd recordings by their file signature, not by suffix, and does not change generic `.dat` associations or write default application preferences. Both entry points use the current build and the usual preset defaults. Add `-p NAME` when registering to pin a preset. Register again after moving the checkout. Use `./fgreport kernelshark --uninstall-desktop` to remove both entry points.
+Setup only affects your account. It recognizes trace-cmd recordings by their file signature, not by suffix, and does not change generic `.dat` associations or write default application preferences. It also makes this checkout the default for an installed `fgreport kernelshark`. Add `-p NAME` when registering to pin a preset for the shortcut only. Register again after moving the checkout. Use `fgreport kernelshark --uninstall-desktop` (or the checkout's `./fgreport`) to remove the desktop entries and forget the checkout.
 
-设置只对当前用户生效。识别依据是 trace-cmd 文件头，不是扩展名；不会接管普通 `.dat`，也不会写入默认应用设置。两个入口都使用此仓库当前的构建和常规预设默认值。注册时加 `-p NAME` 可固定预设；移动仓库后重新注册。用 `./fgreport kernelshark --uninstall-desktop` 可移除两个入口。
+设置只对当前用户生效。识别依据是 trace-cmd 文件头，不是扩展名；不会接管普通 `.dat`，也不会写入默认应用设置。已安装的 `fgreport kernelshark` 也会默认使用这个仓库。注册时加 `-p NAME` 仅为桌面快捷方式固定预设。移动仓库后请重新注册。运行 `fgreport kernelshark --uninstall-desktop`（或仓库的 `./fgreport`）可移除桌面入口并清除仓库注册。
 
 **Restore Last Session** on the start page reopens the recordings with the saved timeline range, A/B markers and Events view. It appears when a saved session is available and does not load anything until you choose it. Closing an empty window leaves the last session intact. You can also use **File → Sessions → Restore Last Session**.
 

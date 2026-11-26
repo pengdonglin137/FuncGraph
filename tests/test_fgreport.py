@@ -424,6 +424,7 @@ class KernelSharkLaunchTest(unittest.TestCase):
     def use_fake_desktop_tools(self, mime_status=0, include_desktop=True):
         tools = self.home / 'desktop tools'
         tools.mkdir()
+        (tools / 'python3').symlink_to(sys.executable)
         for name, status in [('update-mime-database', mime_status), ('update-desktop-database', 0)]:
             if not include_desktop and name == 'update-desktop-database':
                 continue
@@ -441,6 +442,19 @@ class KernelSharkLaunchTest(unittest.TestCase):
         process = self.run_launch(*args)
         self.assertEqual(process.returncode, 0, process.stderr)
         return json.loads(process.stdout)
+
+    def installed_launcher(self):
+        location = self.home / 'installed'
+        location.mkdir()
+        (location / 'fglib').mkdir()
+        for name in ('fgreport', 'fglib/__init__.py', 'fglib/constants.py', 'fglib/raw.py'):
+            shutil.copyfile(Path(helpers.ROOT) / name, location / name)
+
+        def launch(*args):
+            return subprocess.run([sys.executable, '-E', str(location / 'fgreport'), 'kernelshark', *args],
+                                  cwd=self.home, env=self.env, capture_output=True, text=True)
+
+        return launch, location
 
     def test_opens_binary_trace_and_passes_absolute_config_and_preset(self):
         self.env['FUNCGRAPH_KERNELSHARK_NO_PRESET'] = '1'
@@ -526,6 +540,72 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertEqual(process.returncode, 2)
         self.assertIn('Build it first: bash', process.stderr)
         self.assertIn(str(build), process.stderr)
+
+    def test_desktop_registration_enables_installed_launcher_from_any_directory(self):
+        self.use_fake_desktop_tools(include_desktop=False)
+        launch, _ = self.installed_launcher()
+        missing = launch()
+        self.assertEqual(missing.returncode, 2, missing.stderr)
+        self.assertIn('--install-desktop', missing.stderr)
+
+        process = self.run_launch('--install-desktop', '--no-preset')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        process = launch('--', self.trace.name)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        args, env = json.loads(process.stdout)
+        self.assertEqual(args, ['-i', str(self.trace)])
+        self.assertEqual(env['FUNCGRAPH_FGREPORT'], str(self.launcher))
+        self.assertEqual(env['FG_PRESET'], 'from-env')
+        self.assertIsNone(env['FUNCGRAPH_KERNELSHARK_NO_PRESET'])
+
+        process = launch('--uninstall-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        missing = launch()
+        self.assertEqual(missing.returncode, 2, missing.stderr)
+        self.assertNotIn('registered checkout (', missing.stderr)
+
+    def test_checkout_precedence_and_recovery_from_a_moved_registration(self):
+        self.use_fake_desktop_tools()
+        launch, location = self.installed_launcher()
+        process = self.run_launch('--install-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        moved = self.home / 'moved checkout'
+        self.checkout.rename(moved)
+
+        missing = launch()
+        self.assertEqual(missing.returncode, 2, missing.stderr)
+        self.assertIn(f'The registered checkout ({self.checkout}) is missing', missing.stderr)
+        self.assertIn('--install-desktop', missing.stderr)
+        explicit = launch('--checkout', str(moved), '--restore-last-session')
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(json.loads(explicit.stdout)[0], ['-l'])
+
+        build = location / 'integrations/kernelshark/build.sh'
+        build.parent.mkdir(parents=True)
+        build.touch()
+        (location / 'build').symlink_to(moved / 'build', target_is_directory=True)
+        local = launch()
+        self.assertEqual(local.returncode, 0, local.stderr)
+        self.assertEqual(json.loads(local.stdout)[1]['FUNCGRAPH_FGREPORT'], str(location / 'fgreport'))
+
+        process = launch('--checkout', str(moved), '--install-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        build.unlink()
+        process = launch()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(json.loads(process.stdout)[1]['FUNCGRAPH_FGREPORT'], str(moved / 'fgreport'))
+
+    def test_malformed_registered_checkout_does_not_resolve_a_relative_path(self):
+        launch, _ = self.installed_launcher()
+        registration = self.data_home / 'funcgraph/kernelshark-checkout'
+        registration.parent.mkdir(parents=True)
+        for value in (self.checkout.name, str(self.checkout) + '\nextra', ''):
+            with self.subTest(value=value):
+                registration.write_text(value + '\n', encoding='utf-8')
+                process = launch()
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertIn('expected one absolute path', process.stderr)
+                self.assertIn('--install-desktop', process.stderr)
 
     def test_registers_menu_entry_without_launching_or_capturing_shell_defaults(self):
         self.use_fake_desktop_tools()
@@ -618,6 +698,10 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertNotIn('MimeType=', content)
         self.assertFalse((self.home / '.local/share/mime').exists())
         self.assertFalse((self.home / 'not-an-absolute-path').exists())
+        launch, _ = self.installed_launcher()
+        process = launch()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(json.loads(process.stdout)[0], ['--start-page'])
 
     def test_invalid_desktop_options_do_not_write_an_entry(self):
         for args, message in [

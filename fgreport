@@ -122,9 +122,35 @@ def cmd_presets(_argv):
 
 KERNELSHARK_DESKTOP_ID = 'io.github.pengdonglin137.FuncGraph.KernelShark'
 KERNELSHARK_TRACE_MIME = 'application/x-funcgraph-trace-cmd'
+KERNELSHARK_BUILD_SCRIPT = os.path.join('integrations', 'kernelshark', 'build.sh')
 
 
-def write_desktop_file(path, text):
+def desktop_data_home():
+    data_home = os.environ.get('XDG_DATA_HOME', '')
+    return Path(data_home) if os.path.isabs(data_home) else Path.home() / '.local/share'
+
+
+def kernelshark_registration(data):
+    return data / 'funcgraph' / 'kernelshark-checkout'
+
+
+def registered_kernelshark_checkout(parser):
+    registration = kernelshark_registration(desktop_data_home())
+    try:
+        checkout = registration.read_text(encoding='utf-8')
+        if checkout.endswith('\n'):
+            checkout = checkout[:-1]
+        if not os.path.isabs(checkout) or any(ord(char) < 32 for char in checkout):
+            raise ValueError('expected one absolute path')
+        return checkout
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        parser.error(f'Cannot read registered KernelShark checkout: {error}. '
+                     'Run ./fgreport kernelshark --install-desktop from a built checkout, or pass --checkout DIR.')
+
+
+def write_user_file(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = None
     try:
@@ -147,9 +173,8 @@ def refresh_desktop_database(tool, directory):
         return False
 
 
-def kernelshark_desktop_entry(parser, command=None):
-    data_home = os.environ.get('XDG_DATA_HOME', '')
-    data = Path(data_home) if os.path.isabs(data_home) else Path.home() / '.local/share'
+def kernelshark_desktop_entry(parser, command=None, *, checkout=None):
+    data = desktop_data_home()
     applications = data / 'applications'
     mime = data / 'mime'
     entry = applications / f'{KERNELSHARK_DESKTOP_ID}.desktop'
@@ -161,6 +186,7 @@ def kernelshark_desktop_entry(parser, command=None):
             had_file_support = package.is_file()
             entry.unlink(missing_ok=True)
             package.unlink(missing_ok=True)
+            kernelshark_registration(data).unlink(missing_ok=True)
             if mime_tool and mime.is_dir():
                 refresh_desktop_database(mime_tool, mime)
             if desktop_tool and applications.is_dir():
@@ -177,16 +203,16 @@ def kernelshark_desktop_entry(parser, command=None):
         file_support = False
         if mime_tool and desktop_tool:
             magic = ''.join(f'\\x{byte:02x}' for byte in MAGIC)
-            write_desktop_file(package,
-                               '<?xml version="1.0" encoding="UTF-8"?>\n'
-                               '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
-                               f'  <mime-type type="{KERNELSHARK_TRACE_MIME}">\n'
-                               '    <comment>trace-cmd recording</comment>\n'
-                               '    <magic priority="80">\n'
-                               f'      <match type="string" value="{magic}" offset="0"/>\n'
-                               '    </magic>\n'
-                               '  </mime-type>\n'
-                               '</mime-info>\n')
+            write_user_file(package,
+                            '<?xml version="1.0" encoding="UTF-8"?>\n'
+                            '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+                            f'  <mime-type type="{KERNELSHARK_TRACE_MIME}">\n'
+                            '    <comment>trace-cmd recording</comment>\n'
+                            '    <magic priority="80">\n'
+                            f'      <match type="string" value="{magic}" offset="0"/>\n'
+                            '    </magic>\n'
+                            '  </mime-type>\n'
+                            '</mime-info>\n')
             file_support = refresh_desktop_database(mime_tool, mime)
         else:
             print('fgreport: file-manager integration needs update-mime-database and update-desktop-database; '
@@ -204,7 +230,8 @@ def kernelshark_desktop_entry(parser, command=None):
                     'Name=Restore Last Session\n'
                     'Name[zh_CN]=恢复上次会话\n'
                     f'Exec={exec_line} --restore-last-session\n')
-        write_desktop_file(entry, desktop)
+        write_user_file(entry, desktop)
+        write_user_file(kernelshark_registration(data), checkout + '\n')
         print(f'Added KernelShark (FuncGraph) to your application menu: {entry}')
         if desktop_tool and refresh_desktop_database(desktop_tool, applications) and file_support:
             print('In the file manager, open a trace-cmd recording with KernelShark (FuncGraph).')
@@ -221,12 +248,12 @@ def cmd_kernelshark(argv):
     preset.add_argument('-p', '--preset', metavar='NAME', help='preset to start with (default: $FG_PRESET or configured default)')
     preset.add_argument('-P', '--no-preset', action='store_true', help='start without selecting a preset')
     parser.add_argument('--config', metavar='FILE', help='override $FG_CONFIG or the default configuration file')
-    parser.add_argument('--checkout', metavar='DIR', help='use the bundled build in this FuncGraph checkout')
+    parser.add_argument('--checkout', metavar='DIR', help='use this checkout instead of the local or registered build')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--session', metavar='FILE', help='open a saved KernelShark workspace instead of a trace file')
     action.add_argument('--restore-last-session', action='store_true', help='reopen the last workspace instead of a trace file')
-    action.add_argument('--install-desktop', action='store_true', help='add application menu and trace file-manager integration')
-    action.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration for the current user')
+    action.add_argument('--install-desktop', action='store_true', help='register this checkout and add desktop integration')
+    action.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration and checkout registration')
     options = parser.parse_args(argv)
     if (options.install_desktop or options.uninstall_desktop) and options.trace is not None:
         parser.error('Desktop launcher registration does not take a trace file.')
@@ -239,16 +266,24 @@ def cmd_kernelshark(argv):
             parser.error('--uninstall-desktop does not take config or preset options.')
         return kernelshark_desktop_entry(parser)
 
-    root = os.path.abspath(options.checkout or PROJECT_DIR)
+    registered = None
+    if options.checkout is None and not os.path.isfile(os.path.join(PROJECT_DIR, KERNELSHARK_BUILD_SCRIPT)):
+        registered = registered_kernelshark_checkout(parser)
+    root = os.path.abspath(options.checkout or registered or PROJECT_DIR)
     source = os.path.join(root, 'build', 'kernelshark-upstream', 'current', 'source')
     program = os.path.join(source, 'bin', 'kernelshark')
     plugin = os.path.join(source, 'lib', 'plugin-funcgraph.so')
-    if not (os.path.isfile(program) and os.access(program, os.X_OK) and os.path.isfile(plugin)):
-        build = os.path.join(root, 'integrations', 'kernelshark', 'build.sh')
+    launcher = os.path.join(root, 'fgreport')
+    if not (os.path.isfile(program) and os.access(program, os.X_OK) and os.path.isfile(plugin)
+            and (not registered or os.path.isfile(launcher))):
+        build = os.path.join(root, KERNELSHARK_BUILD_SCRIPT)
         if os.path.isfile(build):
             hint = f'Build it first: bash {shlex.quote(build)}'
+        elif registered:
+            hint = (f'The registered checkout ({registered}) is missing or incomplete. '
+                    'Run ./fgreport kernelshark --install-desktop from a built checkout, or pass --checkout DIR.')
         else:
-            hint = 'From a built FuncGraph checkout, run ./fgreport kernelshark; or pass --checkout DIR.'
+            hint = 'Run ./fgreport kernelshark from a built checkout, register it with --install-desktop, or pass --checkout DIR.'
         parser.error(f'Bundled KernelShark is unavailable. {hint}')
 
     env = os.environ.copy()
@@ -259,7 +294,6 @@ def cmd_kernelshark(argv):
         config = os.path.realpath(config)
         env['FG_CONFIG'] = config
     if options.install_desktop:
-        launcher = os.path.join(root, 'fgreport')
         if not os.path.isfile(launcher):
             parser.error(f'Cannot find the FuncGraph launcher: {launcher}')
         shortcut = [sys.executable, launcher, 'kernelshark', f'--checkout={root}']
@@ -269,7 +303,7 @@ def cmd_kernelshark(argv):
             shortcut.append('--no-preset')
         elif options.preset:
             shortcut.append(f'--preset={options.preset}')
-        return kernelshark_desktop_entry(parser, shortcut)
+        return kernelshark_desktop_entry(parser, shortcut, checkout=root)
     if options.no_preset:
         env.pop('FG_PRESET', None)
         env.pop('FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE', None)
@@ -278,7 +312,7 @@ def cmd_kernelshark(argv):
         env['FG_PRESET'] = options.preset
         env.pop('FUNCGRAPH_KERNELSHARK_NO_PRESET', None)
         env['FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE'] = '1'
-    env['FUNCGRAPH_FGREPORT'] = env.get('FUNCGRAPH_FGREPORT') or os.path.join(root, 'fgreport')
+    env['FUNCGRAPH_FGREPORT'] = env.get('FUNCGRAPH_FGREPORT') or launcher
 
     command = [program]
     if options.trace is not None:
