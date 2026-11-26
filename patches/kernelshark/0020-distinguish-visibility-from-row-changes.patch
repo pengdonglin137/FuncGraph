@@ -1,0 +1,131 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index 031bb66dcc37..811999bae3ba 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -1318,7 +1318,6 @@ void KsMainWindow::_offset()
+ 
+ 	auto lamApplyOffset = [&] (int sd, double ms) {
+ 		_data.setClockOffset(sd, ms * 1000);
+-		_graph.update(&_data);
+ 	};
+ 
+ 	connect(dialog, &KsTimeOffsetDialog::apply, lamApplyOffset);
+diff --git a/src/KsTraceViewer.cpp b/src/KsTraceViewer.cpp
+index 25c02076fab5..f9d610e11e25 100644
+--- a/src/KsTraceViewer.cpp
++++ b/src/KsTraceViewer.cpp
+@@ -271,14 +271,21 @@ void  KsTraceViewer::setTopRow(size_t r)
+ }
+ 
+ /** Update the content of the table. */
+-void KsTraceViewer::update(KsDataStore *data)
++void KsTraceViewer::update(KsDataStore *data, KsDataStore::UpdateKind kind)
+ {
++	const bool visibilityOnly = kind == KsDataStore::UpdateKind::Visibility;
++	const int selected = visibilityOnly ? selectedRow() : -1;
+ 	/* The Proxy model has to be updated first! */
+ 	_proxyModel.fill(data);
+ 	_model.update(data);
+ 	_data = data;
+-	if (_mState->activeMarker()._isSet)
++	if (visibilityOnly) {
++		if (selected >= 0 && selected < data->size() &&
++		    (data->rows()[selected]->visible & KS_TEXT_VIEW_FILTER_MASK))
++			showRow(selected, true);
++	} else if (_mState->activeMarker()._isSet) {
+ 		showRow(_mState->activeMarker()._pos, true);
++	}
+ 	_resizeToContents();
+ }
+ 
+diff --git a/src/KsTraceViewer.hpp b/src/KsTraceViewer.hpp
+index d349fbc18fde..dbb5647d6874 100644
+--- a/src/KsTraceViewer.hpp
++++ b/src/KsTraceViewer.hpp
+@@ -97,7 +97,7 @@ public:
+ 	int selectedRow();
+ 	KsTableView *eventTable() { return &_view; }
+ 
+-	void update(KsDataStore *data);
++	void update(KsDataStore *data, KsDataStore::UpdateKind kind = KsDataStore::UpdateKind::Rows);
+ 
+ 	/** Update the color scheme used by the model. */
+ 	void loadColors()
+diff --git a/src/KsUtils.cpp b/src/KsUtils.cpp
+index e3e16ae5f8ee..1341c1b5e5dc 100644
+--- a/src/KsUtils.cpp
++++ b/src/KsUtils.cpp
+@@ -851,7 +851,7 @@ void KsDataStore::update()
+ 
+ 	registerCPUCollections();
+ 
+-	emit updateWidgets(this);
++	emit updateWidgets(this, UpdateKind::Visibility);
+ }
+ 
+ /** Register a collection of visible entries for each CPU. */
+@@ -948,14 +948,15 @@ void KsDataStore::_applyIdFilter(int filterId, QVector<int> vec, int sd)
+ 	 * If the advanced event filter is set the data has to be reloaded,
+ 	 * because the advanced filter uses tep_records.
+ 	 */
+-	if (kshark_is_tep(stream) && kshark_tep_filter_is_set(stream))
++	if (kshark_is_tep(stream) && kshark_tep_filter_is_set(stream)) {
+ 		reload();
+-	else
+-		kshark_filter_stream_entries(kshark_ctx, sd, _rows, _dataSize);
++		return;
++	}
+ 
++	kshark_filter_stream_entries(kshark_ctx, sd, _rows, _dataSize);
+ 	registerCPUCollections();
+ 
+-	emit updateWidgets(this);
++	emit updateWidgets(this, UpdateKind::Visibility);
+ }
+ 
+ /** Apply Show Task filter. */
+@@ -1025,7 +1026,7 @@ void KsDataStore::clearAllFilters()
+ 	kshark_clear_all_filters(kshark_ctx, _rows, _dataSize);
+ 	registerCPUCollections();
+ 
+-	emit updateWidgets(this);
++	emit updateWidgets(this, UpdateKind::Visibility);
+ }
+ 
+ /**
+@@ -1048,6 +1049,7 @@ void KsDataStore::setClockOffset(int sd, int64_t offset)
+ 	unregisterCPUCollections();
+ 	kshark_set_clock_offset(kshark_ctx, _rows, _dataSize, sd, offset);
+ 	registerCPUCollections();
++	emit updateWidgets(this);
+ }
+ 
+ /**
+diff --git a/src/KsUtils.hpp b/src/KsUtils.hpp
+index e42b6da0f2aa..964d72497046 100644
+--- a/src/KsUtils.hpp
++++ b/src/KsUtils.hpp
+@@ -204,10 +204,14 @@ enum class DualMarkerState {
+  * The KsDataStore class provides the access to trace data for all KernelShark
+  * widgets.
+  */
++#define KS_HAS_DATA_UPDATE_KIND 1
+ class KsDataStore : public QObject
+ {
+ 	Q_OBJECT
+ public:
++	enum class UpdateKind { Rows, Visibility };
++	Q_ENUM(UpdateKind)
++
+ 	explicit KsDataStore(QWidget *parent = nullptr);
+ 
+ 	~KsDataStore();
+@@ -260,7 +264,7 @@ signals:
+ 	 * This signal is emitted when the data has changed and the View
+ 	 * widgets have to update.
+ 	 */
+-	void updateWidgets(KsDataStore *);
++	void updateWidgets(KsDataStore *, KsDataStore::UpdateKind kind = UpdateKind::Rows);
+ 
+ private:
+ 	/** Trace data array. */

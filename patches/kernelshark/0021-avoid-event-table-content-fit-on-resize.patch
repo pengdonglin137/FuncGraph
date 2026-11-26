@@ -1,0 +1,73 @@
+diff --git a/src/KsTraceViewer.cpp b/src/KsTraceViewer.cpp
+index f9d610e11e25..5873f3f0ac66 100644
+--- a/src/KsTraceViewer.cpp
++++ b/src/KsTraceViewer.cpp
+@@ -579,25 +579,21 @@ void KsTraceViewer::markSwitch()
+  */
+ void KsTraceViewer::resizeEvent(QResizeEvent* event)
+ {
+-	int nColumns = _model.header().count();
+-	int tableSize(0), viewSize, freeSpace;
+-
+-	_resizeToContents();
+-	for (int c = 0; c < nColumns; ++c) {
+-		tableSize += _view.columnWidth(c);
+-	}
++	QWidget::resizeEvent(event);
++	if (event->size().width() != event->oldSize().width())
++		_fitInfoColumn();
++}
+ 
+-	viewSize = _view.width() -
+-		   qApp->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
++void KsTraceViewer::_fitInfoColumn()
++{
++	const int column = KsViewModel::TRACE_VIEW_COL_INFO - _model.singleStream();
++	const auto *header = _view.horizontalHeader();
++	if (header->count() <= column || header->isSectionHidden(column))
++		return;
+ 
+-	if ((freeSpace = viewSize - tableSize) > 0) {
+-		_view.setColumnWidth(nColumns - 1, _view.columnWidth(nColumns - 1) +
+-						   freeSpace -
+-						   2); /* Just a little bit less space.
+-							* This will allow the scroll bar
+-							* to disappear when the widget
+-							* is extended to maximum. */
+-	}
++	const int width = _view.width() - qApp->style()->pixelMetric(QStyle::PM_ScrollBarExtent) - 2;
++	const int otherColumns = header->length() - header->sectionSize(column);
++	_view.setColumnWidth(column, std::max(_infoContentWidth, width - otherColumns));
+ }
+ 
+ /**
+@@ -649,6 +645,9 @@ void KsTraceViewer::_resizeToContents()
+ 	rows = _model.rowCount({});
+ 	columnSize = STRING_WIDTH(QString("%1").arg(rows)) + FONT_WIDTH;
+ 	_view.setColumnWidth(col, columnSize);
++
++	_infoContentWidth = _view.columnWidth(KsViewModel::TRACE_VIEW_COL_INFO - _model.singleStream());
++	_fitInfoColumn();
+ }
+ 
+ //! @cond Doxygen_Suppress
+diff --git a/src/KsTraceViewer.hpp b/src/KsTraceViewer.hpp
+index dbb5647d6874..59f4d6d8007c 100644
+--- a/src/KsTraceViewer.hpp
++++ b/src/KsTraceViewer.hpp
+@@ -153,6 +153,7 @@ private:
+ 	KsDualMarkerSM		*_mState;
+ 
+ 	KsDataStore		*_data;
++	int			_infoContentWidth = 0;
+ 
+ 	enum Condition
+ 	{
+@@ -164,6 +165,7 @@ private:
+ 	void _searchReset();
+ 
+ 	void _resizeToContents();
++	void _fitInfoColumn();
+ 
+ 	size_t _searchItems();
+ 

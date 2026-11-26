@@ -55,6 +55,8 @@ The timeline zooms to 1 ns per logical pixel. Names go inside slices when they f
 
 Click a function slice or a wait to select the recorded event and matching call and update **Selection Details**. The tab opens if the details panel is already expanded; a collapsed panel stays collapsed. Double-click to zoom. A/B markers stay put. A scheduling-only trace can show off-CPU intervals without function calls; blocked location and I/O wait require matching `sched_blocked_reason` evidence. After discovering tasks across the whole recording, the view skips unrelated ranges when indexing an uncached task. It shows complete intervals only.
 
+Native filters that only change event visibility keep the FuncGraph lanes, inspection, and task filters in place. **Events** retains the selected row if it is still visible. To filter the FuncGraph lanes themselves, use their **CPU** and **Call depth** controls. 原生筛选仅改变事件可见性时，FuncGraph 保留轨道、详情和任务筛选；事件仍可见时，**Events** 保留选中行。要筛选 FuncGraph 轨道本身，请使用工具栏的 CPU 和 **Call depth**。
+
 If wait phases share a pixel, the gray pixel zooms in on click. At maximum zoom it opens a menu to pick the exact phase and its original event.
 
 等待详情中的 **Call at switch-out** 可跳到该任务切出时仍在执行的最深层完整调用，继续查看调用栈和源码。它表示切出时的调用上下文，不一定是阻塞原因；**Blocked at** 仍单独显示 `sched_blocked_reason`。用详情区左上角的返回箭头 **Back to wait** 回到原等待阶段及其选中的事件，不移动 A/B，也不修改筛选。没有匹配调用（例如纯调度记录）时不显示该链接。
@@ -64,6 +66,8 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 右击单个函数切片或等待段，可显式打开 **Selection Details**（即使详情区已收起），或选择 **Fit this interval** 放大该段。用 **Original events** 直接跳到记录中的入口、返回或调度事件；缺失的事件不会出现在菜单中。函数切片还可复制全名。打开菜单本身不改变选择或 A/B 标记。
 
 Right-click an individual slice to explicitly open **Selection Details**, fit the interval, or jump to a recorded event via **Original events**. Function slices also let you copy the full name. Opening the menu does not select the slice or move A/B markers.
+
+If the Events filter hides the requested original row, **Events** shows a dismissible preview above the table with its exact row number and selectable fields. The filter and A/B markers stay unchanged. If the row becomes visible again, Events selects it unless you dismissed the preview or chose another row. 如果原始事件被筛选隐藏，**Events** 会在表格上方预览该行的准确行号和可复制字段，不改变筛选或 A/B。该行恢复可见时自动选回；关闭预览或选择其他行会取消这次跳转。
 
 首次展开任务时分批建立索引。切回某个任务会恢复该任务的 CPU、深度、纵向滚动位置和上次检查的函数或等待段，不改动水平时间范围、原始事件选择、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看位置仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
@@ -228,6 +232,10 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
 
+同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态及可见的选中行，实际重载则重建索引。
+
+同一样本用 `--filtered-original-event` 验证通过 **Original events** 预览被筛选的返回事件，以及取消筛选、关闭预览和重载时的行为。
+
 可用跨度足够缩放的记录，将第二份记录参数换成 `--event-table-keys`，单独验证点击事件后的键盘操作和搜索框输入。
 
 验证纳秒缩放和窄切片标签（在 12 ns/px 时也可借用空位、靠右时放在左侧、选中后突出显示）：分别用 `container(repeated_child=True, child_duration=6)` 和 `container(repeated_child=True, child_duration=48, child_name='child_with_a_long_kernel_symbol')` 生成记录，把第二份记录参数换成 `--zoom-precision`。用 `container(repeated_child=True, child_duration=6, child_name='child_with_a_long_kernel_symbol', child_spacing=96)` 和 `--cramped-labels` 验证空隙不足时省略长名、不遮盖相邻切片、悬停仍显示全名。
@@ -340,6 +348,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用 `container(extra_graph_tasks=50000)` 生成多任务样本，再用 `--large-catalog` 测量列表就绪时间、UI 心跳最长间隔以及任务下拉框打开、筛选和清除搜索的耗时。同时验证选中任务的滚动定位、精确 PID 查找、收起后恢复和重载。 Use `--large-catalog` with the same many-task fixture to measure catalog readiness, the longest UI heartbeat gap, and picker open and filter costs.
 
+Set `FG_TEST_CATALOG_NOTIFICATIONS=1` with `--large-catalog` to identify slow Qt events during the initial open. `--event-column-resize` checks that resizing the window preserves manual event column widths and selection while adapting the `Info` column. `--large-catalog` 可加 `FG_TEST_CATALOG_NOTIFICATIONS=1` 定位首次打开时耗时的 Qt 事件；`--event-column-resize` 验证窗口缩放保留手调列宽和精确选中行，只调整 `Info` 列。
+
 For a real recording, use `--task-revisit=PID` with a function-graph task that fits in the cache. It reports the median time to restore the task index and the median time to present the first frame with its lanes. 对真实记录使用 `--task-revisit=PID`，可分别测量缓存恢复和首帧显示的耗时中位数；所选任务的索引需能驻留在缓存中。
 
 `--task-first-switch=PID` 测量第一次切换到指定任务的索引和显示耗时，不含文件打开及首次任务发现。验证稀疏区间之间的等待配对，用 `container(gap_wait=True, sched=True, blocked_reason=True, sched_only=True, sched_scale=1000)` 和 `--wait-details=gapped`；改用 `container(gap_wait=True, sched=True, blocked_reason=True, lost=2)` 和 `--wait-details=gapped-lost`，验证丢失事件打断调用与等待配对。
@@ -353,6 +363,8 @@ PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import c
 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
   "$PWD/build/function-details-late.dat" --late-task
 ```
+
+`--late-task` reports separate timings for catalog publication and the target task's lane layout, excluding trace-file loading. `--late-task` 分别报告任务目录就绪和目标任务轨道布局就绪的时间，不含打开文件的时间。
 
 ## Use an existing KernelShark installation / 使用已有的 KernelShark
 

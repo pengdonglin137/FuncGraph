@@ -23,6 +23,9 @@
 | `0017-keep-event-hover-responsive.patch` | 悬停同一原始事件时复用摘要，避免在鼠标事件内触发重绘；工具栏显示不下的内容可通过提示查看全文。 |
 | `0018-bound-timeline-bin-search.patch` | 缩放和平移时先在上一分桶的事件附近查找，缩小二分搜索范围；超出探测上限时仍用全范围二分。 |
 | `0019-preserve-timeline-bin-boundaries.patch` | 保留时间窗首尾处的事件；平移时复用未变化的分桶，并重算归属变化的末桶。空窗口不会把范围外事件计入可见计数。 |
+| `0020-distinguish-visibility-from-row-changes.patch` | 区分原生筛选和事件行变更。筛选时保留仍可见的事件选中项，重载或修改时钟偏移时通知插件更新。 |
+| `0021-avoid-event-table-content-fit-on-resize.patch` | 事件表尺寸变化时不重新扫描单元格内容，宽度变化只调整 `Info` 列的填充空间。 |
+| `0022-preview-filtered-original-events.patch` | Events 在不更改筛选的情况下预览被隐藏的目标事件，并在其恢复可见时重新选中原始行。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

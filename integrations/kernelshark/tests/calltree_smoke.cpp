@@ -61,6 +61,27 @@ namespace {
 constexpr int entryRole = Qt::UserRole;
 constexpr int exitRole = Qt::UserRole + 1;
 
+class SmokeApplication : public QApplication {
+public:
+    using QApplication::QApplication;
+    bool profileNotifications = false;
+
+    bool notify(QObject *receiver, QEvent *event) override
+    {
+        if (QThread::currentThread() != thread() || !profileNotifications)
+            return QApplication::notify(receiver, event);
+        const auto type = event->type();
+        const auto name = receiver->objectName();
+        const auto widget = QByteArray(receiver->metaObject()->className());
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const bool result = QApplication::notify(receiver, event);
+        if (elapsed.elapsed() >= 8)
+            qInfo() << "Slow UI notification" << elapsed.nsecsElapsed() / 1.e6 << type << widget << name;
+        return result;
+    }
+};
+
 void require(bool condition, const char *message)
 {
     if (!condition)
@@ -919,7 +940,25 @@ void verifyLateTask(KsMainWindow &window)
     const auto *data = window.traceDataStore();
     require(data->size() > 2000004 && data->rows()[0]->pid != 42 && data->rows()[data->size() - 1]->pid == 42,
             "fixture must put task 42 beyond the old two-million-row limit");
-    expandTask(window, data->rows()[data->size() - 1]);
+    const auto *entry = data->rows()[data->size() - 1];
+    auto *task = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    require(task && !task->count(), "late task test requires a cold catalog");
+    QElapsedTimer elapsed;
+    qint64 catalogNs = 0;
+    const auto watchCatalog = QObject::connect(task->model(), &QAbstractItemModel::modelReset, &window, [&] {
+        if (task->count() > 0 && !catalogNs)
+            catalogNs = elapsed.nsecsElapsed();
+    });
+    QEventLoop settle;
+    QTimer::singleShot(75, &settle, &QEventLoop::quit);
+    settle.exec();
+    elapsed.start();
+    expandTask(window, entry);
+    QObject::disconnect(watchCatalog);
+    require(catalogNs > 0 && task->currentData().toList().value(1).toInt() == 42,
+            "catalog did not publish or select the late task");
+    qInfo("Late task from %lld rows: catalog %.1f ms, lanes %.1f ms",
+          static_cast<long long>(data->size()), catalogNs / 1.e6, elapsed.nsecsElapsed() / 1.e6);
     const auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
     require(depth && depth->currentText() == QStringLiteral("All levels (2)"), "late task or its complete calls were omitted");
     qInfo("PASS full-file discovery and indexing: task and calls past row 2,000,000");
@@ -1446,6 +1485,51 @@ void verifyTaskPicker(KsMainWindow &window, const QString &file)
     qInfo("PASS task picker: mouse and keyboard, name and exact PID, function filter, cancel, and reload");
 }
 
+void verifyEventColumnResize(KsMainWindow &window)
+{
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    const auto findColumn = [table](const QString &label) {
+        for (int column = 0; column < table->model()->columnCount(); ++column)
+            if (table->model()->headerData(column, Qt::Horizontal).toString() == label)
+                return column;
+        return -1;
+    };
+    const int pid = findColumn(QStringLiteral("PID")), info = findColumn(QStringLiteral("Info"));
+    constexpr ssize_t chosenRow = 1;
+    require(view->isVisible() && table->model()->rowCount() > chosenRow && pid >= 0 && info >= 0,
+            "expected a visible Events table with PID and Info columns");
+    window.revealTraceRow(chosenRow);
+    const auto wide = window.size();
+    const auto eventSize = view->size();
+    const int customWidth = table->columnWidth(pid) + 94;
+    table->setColumnWidth(pid, customWidth);
+
+    window.resize(wide.width(), wide.height() - 160);
+    waitFor([&] { return view->height() != eventSize.height(); }, "height changes did not reach the Events table");
+    require(view->width() == eventSize.width() && table->columnWidth(pid) == customWidth,
+            "height-only changes refit and reset a manually sized event column");
+    require(view->selectedRow() == chosenRow, "height-only changes lost the exact event selection");
+
+    window.resize(860, window.height());
+    waitFor([&] { return view->width() < eventSize.width(); }, "width changes did not reach the Events table");
+    const auto infoNarrow = table->columnWidth(info);
+    require(infoNarrow > 0 && table->columnWidth(pid) == customWidth, "narrow layout reset a manually sized column");
+    window.resize(wide);
+    waitFor([&] { return view->width() == eventSize.width(); }, "wide Events layout was not restored");
+    int otherColumns = 0;
+    for (int column = 0; column < table->model()->columnCount(); ++column)
+        if (column != info && !table->isColumnHidden(column))
+            otherColumns += table->columnWidth(column);
+    const int infoWide = table->columnWidth(info);
+    const int available = table->viewport()->width() - otherColumns;
+    require(infoWide >= infoNarrow && (available <= infoNarrow + 24 || infoWide > infoNarrow),
+            "wide layout did not grow Info when there was room");
+    require(table->columnWidth(pid) == customWidth && view->selectedRow() == chosenRow,
+            "wide layout lost the manual column width or exact selection");
+    qInfo("PASS Events column resize: keep manual width and exact selection (Info %d px narrow, %d px wide)", infoNarrow, infoWide);
+}
+
 void verifyLargeCatalog(KsMainWindow &window, const QString &trace)
 {
     const auto *data = window.traceDataStore();
@@ -1467,6 +1551,13 @@ void verifyLargeCatalog(KsMainWindow &window, const QString &trace)
     heartbeat.setTimerType(Qt::PreciseTimer);
     heartbeat.setInterval(1);
     qint64 previous = 0, longest = 0;
+    qint64 resetStart = 0, resetNs = 0;
+    const auto watchResetStart = QObject::connect(task->model(), &QAbstractItemModel::modelAboutToBeReset, &window, [&] {
+        resetStart = elapsed.nsecsElapsed();
+    });
+    const auto watchResetEnd = QObject::connect(task->model(), &QAbstractItemModel::modelReset, &window, [&] {
+        resetNs = elapsed.nsecsElapsed() - resetStart;
+    });
     const auto tick = [&] {
         const auto now = elapsed.nsecsElapsed();
         longest = std::max(longest, now - previous);
@@ -1475,12 +1566,17 @@ void verifyLargeCatalog(KsMainWindow &window, const QString &trace)
     QObject::connect(&heartbeat, &QTimer::timeout, &window, tick);
     elapsed.start();
     heartbeat.start();
+    auto *application = static_cast<SmokeApplication *>(qApp);
+    application->profileNotifications = qEnvironmentVariableIsSet("FG_TEST_CATALOG_NOTIFICATIONS");
     menu.actions().first()->trigger();
     waitFor([&] { return task->count() == expected; }, "task catalog did not become available", 30000);
+    application->profileNotifications = false;
     tick();
     heartbeat.stop();
-    qInfo("Catalog %d tasks: ready in %.1f ms, longest UI heartbeat gap %.1f ms",
-          expected, previous / 1.e6, longest / 1.e6);
+    QObject::disconnect(watchResetStart);
+    QObject::disconnect(watchResetEnd);
+    qInfo("Catalog %d tasks: ready in %.1f ms, picker model reset %.1f ms, longest UI heartbeat gap %.1f ms",
+          expected, previous / 1.e6, resetNs / 1.e6, longest / 1.e6);
     const auto selectedPid = [&] { return task->currentData().toList().value(1).toInt(); };
     require(selectedPid() == lastPid && task->itemData(0).toList().value(1).toInt() == 42,
             "task catalog selection or order changed");
@@ -3163,6 +3259,64 @@ void verifyDirectCalls(KsMainWindow &window, const QString &file)
     qInfo("PASS Direct Calls: tied rows, recursive nesting, incomplete records, compact paging, back and reload");
 }
 
+void verifyHostFilters(KsMainWindow &window)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    constexpr ssize_t callRow = 71, returnRow = 72, lastRow = 74;
+    require(data->size() > lastRow, "host filter test needs the Direct Calls fixture");
+    const auto stream = data->rows()[callRow]->stream_id;
+    const auto entryId = data->rows()[callRow]->event_id, exitId = data->rows()[returnRow]->event_id;
+    require(entryId != exitId, "host filter fixture is missing call entry and exit records");
+    auto *graph = window.graphPtr()->glPtr();
+    const auto *histo = graph->model()->histo();
+    auto *markers = window.traceMarkers();
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(lastRow, DualMarkerState::B);
+    auto *cpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
+    auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+    auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-status"));
+    auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+    require(cpu && depth && status && title && details, "host filter test needs the Timeline controls");
+    inspectFromEvents(window, callRow, QStringLiteral("funcgraph-inspect-event"));
+    waitFor([&] { return details->isVisible() && window.viewPtr()->selectedRow() == callRow; },
+            "could not inspect tied call before filtering");
+    require(cpu->findData(0) >= 0 && depth->findData(2) >= 0, "the fixture needs CPU and depth controls");
+    cpu->setCurrentIndex(cpu->findData(0));
+    depth->setCurrentIndex(depth->findData(2));
+    const auto before = std::make_pair(histo->min, histo->max);
+    const auto height = graph->taskExtensionHeight();
+    const auto name = title->text(), ready = status->text();
+    const auto checkTimeline = [&] {
+        require(status->text() == ready && graph->taskExtensionHeight() == height && cpu->currentData().toInt() == 0 &&
+                depth->currentData().toInt() == 2 && title->text() == name && details->isVisible(),
+                "a native visibility filter discarded the active FuncGraph index or view state");
+        require(before == std::make_pair(histo->min, histo->max) && markers->markerAPos() == 0 && markers->markerBPos() == lastRow,
+                "native visibility filtering moved the time range or A/B markers");
+    };
+
+    data->applyNegEventFilter(stream, {exitId});
+    checkTimeline();
+    require(window.viewPtr()->selectedRow() == callRow, "the visible original event was replaced by a marker row");
+    data->clearAllFilters();
+    checkTimeline();
+    require(window.viewPtr()->selectedRow() == callRow, "clearing filters lost the visible selection");
+    data->applyNegEventFilter(stream, {entryId});
+    checkTimeline();
+    require(window.viewPtr()->selectedRow() < 0, "hiding the selected event should not select a different row");
+    data->clearAllFilters();
+    require(window.viewPtr()->selectedRow() == callRow, "unhiding the event did not restore the selected row");
+    data->reload();
+    require(!depth->isEnabled() && title->text() != name, "a real row reload reused the previous index or details");
+    waitFor([&] { return depth->isEnabled(); }, "timeline did not rebuild after a real row reload");
+    const auto timeBeforeOffset = data->rows()[0]->ts;
+    data->setClockOffset(stream, 10000);
+    require(data->rows()[0]->ts == timeBeforeOffset + 10000 && !depth->isEnabled(),
+            "changing the clock offset reused a timeline index with stale timestamps");
+    waitFor([&] { return depth->isEnabled(); }, "timeline did not rebuild after changing the clock offset");
+    qInfo("PASS host filters: preserve viewport, A/B, CPU/depth, details and exact visible event; rebuild on row/clock updates");
+}
+
 void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool childActive)
 {
     const auto *data = window.traceDataStore();
@@ -3395,6 +3549,61 @@ void selectOriginalEvent(QWidget *details, const QString &name)
     }
     require(false, "expected action not found in Original events menu");
 }
+
+#ifdef KS_HAS_EVENT_MENU_EXTENSION
+void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    constexpr ssize_t entry = 71, returned = 72, last = 74;
+    require(data->size() > last, "expected the tied Direct Calls fixture");
+    const auto stream = data->rows()[entry]->stream_id;
+    const auto exitId = data->rows()[returned]->event_id;
+    auto *view = window.viewPtr();
+    auto *preview = view->findChild<QWidget *>(QStringLiteral("trace-filtered-event"));
+    require(preview, "Events has no filtered row preview");
+    auto *title = preview->findChild<QLabel *>(QStringLiteral("trace-filtered-event-title"));
+    auto *fields = preview->findChild<QLineEdit *>(QStringLiteral("trace-filtered-event-fields"));
+    auto *dismiss = preview->findChild<QPushButton *>(QStringLiteral("trace-filtered-event-dismiss"));
+    auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+    require(title && fields && fields->isReadOnly() && dismiss && details, "missing filtered row preview controls");
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(last, DualMarkerState::B);
+    auto *markers = window.traceMarkers();
+    auto *table = view->eventTable();
+    const auto requestReturn = [&] {
+        window.showTraceDetailsTab(details);
+        selectOriginalEvent(details, QStringLiteral("Return event"));
+        require(view->isVisible() && preview->isVisible() && view->selectedRow() < 0, "did not show the filtered event in Events");
+        require(title->text().contains(QStringLiteral("#72")) && fields->text().contains(QStringLiteral("PID: 42")) &&
+                fields->text().contains(QStringLiteral("funcgraph_exit")), "the preview did not show the exact original return fields");
+        require(!(data->rows()[returned]->visible & KS_TEXT_VIEW_FILTER_MASK) &&
+                markers->markerAPos() == 0 && markers->markerBPos() == last, "revealing the event changed filters or A/B");
+    };
+    data->applyNegEventFilter(stream, {exitId});
+    const int filteredCount = table->model()->rowCount();
+    inspectFromEvents(window, entry, QStringLiteral("funcgraph-inspect-event"));
+    waitFor([&] { return details->isVisible(); }, "could not inspect the visible entry");
+    requestReturn();
+    require(table->model()->rowCount() == filteredCount, "the preview inserted an exception into the filtered table");
+    data->clearAllFilters();
+    require(preview->isHidden() && view->selectedRow() == returned, "clearing filters did not restore the exact return row");
+
+    data->applyNegEventFilter(stream, {exitId});
+    requestReturn();
+    dismiss->click();
+    data->clearAllFilters();
+    require(preview->isHidden() && view->selectedRow() < 0, "dismissed preview reselected a row after clearing filters");
+
+    data->applyNegEventFilter(stream, {exitId});
+    requestReturn();
+    table->selectRow(0);
+    require(preview->isHidden() && view->selectedRow() == 0, "choosing another event did not dismiss the preview");
+    requestReturn();
+    window.loadDataFile(trace);
+    require(preview->isHidden() && fields->text().isEmpty(), "trace reload kept an original event from the old data");
+    qInfo("PASS filtered Original events: exact preview, unchanged filters/A/B, restoration, dismissal and reload");
+}
+#endif
 
 void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recorded, bool testPreset, bool testScheduling)
 {
@@ -4163,7 +4372,7 @@ done
         qputenv("FUNCGRAPH_FGREPORT", helperPath.toLocal8Bit());
         qunsetenv("FUNCGRAPH_KERNELSHARK_NO_PRESET");
     }
-    QApplication app(argc, argv);
+    SmokeApplication app(argc, argv);
 #if defined(KS_HAS_TASK_TRACK_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
     if (optionArg == "--display-preferences") {
         for (const auto *mode : {"write", "read-reset", "defaults"}) {
@@ -4302,6 +4511,11 @@ done
             window.close();
             return;
         }
+        if (option == QStringLiteral("--event-column-resize")) {
+            verifyEventColumnResize(window);
+            window.close();
+            return;
+        }
         if (option.startsWith(QStringLiteral("--task-first-switch=")) ||
             option == QStringLiteral("--task-revisit") || option.startsWith(QStringLiteral("--task-revisit=")) ||
             option.startsWith(QStringLiteral("--task-revisit-baseline=")) || option.startsWith(QStringLiteral("--task-revisit-oversized="))) {
@@ -4355,6 +4569,16 @@ done
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
         if (option == QStringLiteral("--direct-calls")) {
             verifyDirectCalls(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--host-filters")) {
+            verifyHostFilters(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--filtered-original-event")) {
+            verifyFilteredOriginalEvent(window, QString::fromLocal8Bit(argv[2]));
             window.close();
             return;
         }

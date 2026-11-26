@@ -3262,7 +3262,17 @@ public:
             if (enabled)
                 populate();
         });
-        connect(window->traceDataStore(), &KsDataStore::updateWidgets, this, [this](KsDataStore *) {
+        connect(window->traceDataStore(), &KsDataStore::updateWidgets, this, [this](KsDataStore *
+#ifdef KS_HAS_DATA_UPDATE_KIND
+                , KsDataStore::UpdateKind kind
+#endif
+                ) {
+#ifdef KS_HAS_DATA_UPDATE_KIND
+            if (kind == KsDataStore::UpdateKind::Visibility) {
+                hideHover();
+                return;
+            }
+#endif
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
             ++eventRevision;
 #endif
@@ -3474,6 +3484,12 @@ private:
         ssize_t row;
         bool hasCalls;
         CandidateRows calls;
+    };
+
+    struct DiscoveryCursor {
+        int streamId = -1, taskPid = -1;
+        CatalogStream *stream = nullptr;
+        TaskEntry *task = nullptr;
     };
 
     void addViewOptions(QMenu *menu, const QString &heading, QComboBox *combo)
@@ -4251,30 +4267,40 @@ private:
         firstWithCalls = -1;
     }
 
-    void discover(const kshark_entry *entry, ssize_t row, kshark_context *context)
+    void discover(const kshark_entry *entry, ssize_t row, kshark_context *context, DiscoveryCursor &cursor)
     {
         const int id = entry->event_id;
-        const auto key = qMakePair(int(entry->stream_id), int(entry->pid));
-        auto streamInfo = catalogStreams.find(key.first);
-        if (streamInfo == catalogStreams.end() && context) {
-            auto events = streamEvents(context, key.first);
-            streamInfo = catalogStreams.insert(key.first, {events, schedulingEvents(events.tep), {}});
+        if (cursor.streamId != entry->stream_id) {
+            cursor.streamId = entry->stream_id;
+            cursor.taskPid = -1;
+            cursor.task = nullptr;
+            auto found = catalogStreams.find(cursor.streamId);
+            if (found == catalogStreams.end() && context) {
+                auto events = streamEvents(context, cursor.streamId);
+                found = catalogStreams.insert(cursor.streamId, {events, schedulingEvents(events.tep), {}});
+            }
+            cursor.stream = found == catalogStreams.end() ? nullptr : &found.value();
         }
-        if (streamInfo != catalogStreams.end() && (id == KS_EVENT_OVERFLOW || streamInfo->sched.canAffectWait(id)))
-            streamInfo->shared.add(row, extraRangeCount);
-        if (key.second <= 0 || id < 0)
+        auto *stream = cursor.stream;
+        if (stream && (id == KS_EVENT_OVERFLOW || stream->sched.canAffectWait(id)))
+            stream->shared.add(row, extraRangeCount);
+        if (entry->pid <= 0 || id < 0)
             return;
-        const bool hasCalls = streamInfo != catalogStreams.end() &&
-            (id == streamInfo->events.entry || id == streamInfo->events.retaddrEntry);
-        auto found = taskCatalog.find(key);
-        if (found == taskCatalog.end())
-            found = taskCatalog.insert(key, {row, hasCalls, {}});
-        else if (hasCalls && !found->hasCalls) {
-            found->row = row;
-            found->hasCalls = true;
+        const bool hasCalls = stream && (id == stream->events.entry || id == stream->events.retaddrEntry);
+        if (cursor.taskPid != entry->pid) {
+            cursor.taskPid = entry->pid;
+            const auto key = qMakePair(cursor.streamId, cursor.taskPid);
+            auto found = taskCatalog.find(key);
+            if (found == taskCatalog.end())
+                found = taskCatalog.insert(key, {row, hasCalls, {}});
+            cursor.task = &found.value();
         }
-        if (hasCalls || (streamInfo != catalogStreams.end() && id == streamInfo->events.exit))
-            found->calls.add(row, extraRangeCount);
+        if (hasCalls && !cursor.task->hasCalls) {
+            cursor.task->row = row;
+            cursor.task->hasCalls = true;
+        }
+        if (hasCalls || (stream && id == stream->events.exit))
+            cursor.task->calls.add(row, extraRangeCount);
     }
 
     void prepareTaskList(kshark_entry **rows, const QElapsedTimer &budget)
@@ -4584,10 +4610,11 @@ private:
             if (catalogRow < size) {
                 kshark_context *context = nullptr;
                 kshark_instance(&context);
+                DiscoveryCursor cursor;
                 do {
                     const auto end = catalogRow + std::min<ssize_t>(indexBatchRows, size - catalogRow);
                     for (; catalogRow < end; ++catalogRow)
-                        discover(rows[catalogRow], catalogRow, context);
+                        discover(rows[catalogRow], catalogRow, context, cursor);
                 } while (catalogRow < size && !budget.hasExpired(indexBudgetMs));
             }
             if (catalogRow == size && !budget.hasExpired(indexBudgetMs)) {
