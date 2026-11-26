@@ -6,6 +6,17 @@ from .constants import ERROR_CODE_MAP
 from .util import verbose_print
 
 
+_ANGLE = re.compile(r'<([^<>]+)>')
+_CPU = re.compile(r'^(\s*\d+\))')
+_COMMENT = re.compile(r'(/\*[^*]*(?:\*+[^/*][^*]*)*\*+/)')
+_ADDRESS = re.compile(r'(0[xX][0-9a-fA-F]+)')
+_TIME = re.compile(r'(\d+\.\d+)')
+_UNIT = re.compile(r'\b(us|ms|ns|ks)\b')
+_RETURN = re.compile(r'\bret\s*=\s*([0-9a-fA-FxX-]+)')
+_FUNCTION = re.compile(r'([a-zA-Z_]\w*)(?=\s*(?:\[.*\])?\s*\()')
+_PUNCTUATION = re.compile(r'([()\[\];]+|[{}])')
+
+
 def highlight_ftrace_line(text):
     """
     为ftrace日志行添加语法高亮，保持原始对齐和格式
@@ -32,10 +43,11 @@ def highlight_ftrace_line(text):
     # 特殊处理：<...> 形式的标识符中的 < 和 > 替换为空格
     # 匹配模式：< 后跟一个或多个非 > 字符，然后是 >
     # 替换为：空格 + 内容 + 空格（保持原始宽度）
-    text = re.sub(r'<([^<>]+)>', r' \1 ', text)
+    if '<' in text:
+        text = _ANGLE.sub(r' \1 ', text)
 
     # 1. 高亮CPU编号 (格式: 空格+数字) 在行首
-    text = re.sub(r'^(\s*\d+\))', r'<span class="hl-cpu">\1</span>', text)
+    text = _CPU.sub(r'<span class="hl-cpu">\1</span>', text)
 
     # 2. 提取并临时替换注释，防止后续高亮影响注释内容
     # 使用唯一标记来标识注释位置
@@ -46,16 +58,19 @@ def highlight_ftrace_line(text):
         comment_placeholders.append((placeholder, comment))
         return placeholder
 
-    text = re.sub(r'(/\*[^*]*(?:\*+[^/*][^*]*)*\*+/)', save_comment, text)
+    if '/*' in text:
+        text = _COMMENT.sub(save_comment, text)
 
     # 3. 高亮十六进制地址 (0x...)
-    text = re.sub(r'(0[xX][0-9a-fA-F]+)', r'<span class="hl-addr">\1</span>', text)
+    if '0x' in text or '0X' in text:
+        text = _ADDRESS.sub(r'<span class="hl-addr">\1</span>', text)
 
     # 4. 高亮时间数值 (小数点格式)
-    text = re.sub(r'(\d+\.\d+)', r'<span class="hl-time">\1</span>', text)
+    if '.' in text:
+        text = _TIME.sub(r'<span class="hl-time">\1</span>', text)
 
     # 5. 高亮时间单位 (us, ms, ns, ks)
-    text = re.sub(r'\b(us|ms|ns|ks)\b', r'<span class="hl-unit">\1</span>', text)
+    text = _UNIT.sub(r'<span class="hl-unit">\1</span>', text)
 
     # 6. 高亮返回值 (ret=xxx)
     def highlight_ret_value(match):
@@ -102,14 +117,16 @@ def highlight_ftrace_line(text):
                 # 正数，普通返回值
                 return f'<span class="hl-ret-normal">{ret_str}</span>'
 
-    text = re.sub(r'\bret\s*=\s*([0-9a-fA-FxX-]+)', highlight_ret_value, text)
+    if 'ret' in text and '=' in text:
+        text = _RETURN.sub(highlight_ret_value, text)
 
     # 7. 高亮函数名 - 内核函数和模块函数使用相同颜色
     # 匹配所有函数名：func_name() 或 func_name [module]()
-    text = re.sub(r'([a-zA-Z_]\w*)(?=\s*(?:\[.*\])?\s*\()', r'<span class="hl-func">\1</span>', text)
+    if '(' in text:
+        text = _FUNCTION.sub(r'<span class="hl-func">\1</span>', text)
 
     # 8. 高亮括号和大括号
-    text = re.sub(r'([()\[\];]+|[{}])', r'<span class="hl-symbol">\1</span>', text)
+    text = _PUNCTUATION.sub(r'<span class="hl-symbol">\1</span>', text)
 
     # 9. 恢复注释，并高亮
     for placeholder, comment in comment_placeholders:
