@@ -4851,11 +4851,40 @@ void verifyEventTypeFilter(KsMainWindow &window, const QString &file)
             std::make_pair(histo->min, histo->max) == range && markers->markerAPos() == 0 && markers->markerBPos() == lastRow,
             "revealing a row hidden by both local filters lost the row, search settings, view, or markers");
     qInfo("PASS Events preview: exact filter reasons and recovery, native filter protection, and preserved A/B");
+    const auto unfilteredRows = proxy->rowCount();
+    const auto filteredStream = target->stream_id;
+    const auto filteredEvent = target->event_id;
+    store->applyNegEventFilter(filteredStream, {filteredEvent});
+    const auto filteredRows = proxy->rowCount();
+    require(filteredRows < unfilteredRows && types->findData(entryType) > 0,
+            "native filtering lost a recorded type from the Events menu");
+    store->setClockOffset(filteredStream, 1000000);
+    checkRows({}, -1);
+    require(proxy->rowCount() == filteredRows && types->findData(entryType) > 0,
+            "clock offset lost the recorded type or a native visibility filter");
+
+    QTemporaryDir sessionDir;
+    kshark_context *context = nullptr;
+    require(sessionDir.isValid() && kshark_instance(&context), "could not prepare filtered session");
+    const auto sessionFile = sessionDir.filePath(QStringLiteral("events.json"));
+    KsSession session;
+    session.saveDataStreams(context);
+    session.saveGraphs(context, *window.graphPtr());
+    session.saveDualMarker(markers);
+    session.exportToFile(sessionFile);
+    window.loadSession(sessionFile);
+    checkRows({}, -1);
+    require(proxy->rowCount() == filteredRows && types->findData(entryType) > 0 &&
+                types->findData(otherEntry) > 0,
+            "restoring a filtered session did not restore the recorded types and text visibility");
+    store->clearAllFilters();
+    require(proxy->rowCount() == unfilteredRows, "native visibility did not recover after session restore");
+    window.showTraceDetailsTab(view);
     clickComboItem(types, types->findData(otherEntry));
     window.loadDataFile(file);
     require(types->currentIndex() == 0 && types->findData(otherEntry) < 0 && proxy->rowCount() == initialSize,
             "stale event types or selection survived loading a new trace");
-    qInfo("PASS Events type filter: narrow layout, mouse selection, per-stream IDs, CPU intersection, preview and reload");
+    qInfo("PASS Events type filter: per-stream IDs, CPU intersection, preview, clock offset, filtered session and reload");
 }
 
 void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool childActive)

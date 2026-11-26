@@ -41,3 +41,4 @@
 0041-bound-events-initial-column-fit.patch
 0042-recognize-trace-cmd-files-by-signature.patch
 0043-extend-events-toolbar.patch
+0044-build-events-catalog-with-trace-data.patch

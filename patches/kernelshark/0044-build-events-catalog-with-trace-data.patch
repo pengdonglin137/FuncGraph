@@ -1,0 +1,333 @@
+diff --git a/src/KsModels.cpp b/src/KsModels.cpp
+index f07b938fcbfc..8bb468c060e1 100644
+--- a/src/KsModels.cpp
++++ b/src/KsModels.cpp
+@@ -92,15 +92,8 @@ void KsFilterProxyModel::refreshVisibility(bool nativeChanged)
+ void KsFilterProxyModel::_rebuildRows(bool nativeChanged)
+ {
+ 	const int count = _source->rowCount({});
+-	if (nativeChanged) {
+-		_allNativeVisible = true;
+-		for (int row = 0; row < count; ++row) {
+-			if (!(_source->entry(row).visible & KS_TEXT_VIEW_FILTER_MASK)) {
+-				_allNativeVisible = false;
+-				break;
+-			}
+-		}
+-	}
++	if (nativeChanged)
++		_allNativeVisible = _source->allTextRowsVisible();
+ 	_identity = _allNativeVisible && _cpuFilter < 0 && _eventTypes.isEmpty();
+ 	if (_identity) {
+ 		_visibleRows.clear();
+@@ -285,6 +278,7 @@ void KsViewModel::fill(KsDataStore *data)
+ 	beginResetModel();
+ 
+ 	_data = data->rows();
++	_dataStore = data;
+ 	_nRows = data->size();
+ 	_streamColors = KsPlot::streamColorTable();
+ 
+@@ -314,6 +308,7 @@ void KsViewModel::reset()
+ 	beginResetModel();
+ 
+ 	_data = nullptr;
++	_dataStore = nullptr;
+ 	_nRows = 0;
+ 
+ 	endResetModel();
+diff --git a/src/KsModels.hpp b/src/KsModels.hpp
+index 067464949512..9db795f60ab2 100644
+--- a/src/KsModels.hpp
++++ b/src/KsModels.hpp
+@@ -26,14 +26,13 @@
+ #include "libkshark-model.h"
+ #include "KsPlotTools.hpp"
+ #include "KsSearchFSM.hpp"
++#include "KsUtils.hpp"
+ 
+ /** A negative row index, to be used for deselecting the Passive Marker. */
+ #define KS_NO_ROW_SELECTED -1
+ 
+ enum class DualMarkerState;
+ 
+-class KsDataStore;
+-
+ /**
+  * Class KsViewModel provides models for trace data representation in a
+  * table view.
+@@ -55,6 +54,7 @@ public:
+ 	 */
+ 	int rowCount(const QModelIndex &) const override {return _nRows;}
+ 	const kshark_entry &entry(int row) const { return *_data[row]; }
++	bool allTextRowsVisible() const { return !_dataStore || _dataStore->allTextRowsVisible(); }
+ 
+ 	/**
+ 	 * Get the number of columns. This is an implementation of the pure
+@@ -134,6 +134,7 @@ private:
+ 
+ 	/** Trace data array. */
+ 	kshark_entry		**_data;
++	const KsDataStore	*_dataStore = nullptr;
+ 
+ 	/** The size of the data array. */
+ 	size_t			_nRows;
+@@ -195,12 +196,8 @@ public:
+ 	bool acceptsEventType(const kshark_entry &entry) const
+ 	{
+ 		return _eventTypes.isEmpty() ||
+-		       (_eventTypes.size() == 1 ? _singleEventType == eventKey(entry) :
+-						 _eventTypes.contains(eventKey(entry)));
+-	}
+-	static quint32 eventKey(const kshark_entry &entry)
+-	{
+-		return (quint32(quint16(entry.stream_id)) << 16) | quint16(entry.event_id);
++		       (_eventTypes.size() == 1 ? _singleEventType == KsDataStore::eventKey(entry) :
++						 _eventTypes.contains(KsDataStore::eventKey(entry)));
+ 	}
+ 
+ 	/** Map a visible table row to its original trace row. */
+diff --git a/src/KsTraceViewer.cpp b/src/KsTraceViewer.cpp
+index 1f23f85a9d7c..f696e7706211 100644
+--- a/src/KsTraceViewer.cpp
++++ b/src/KsTraceViewer.cpp
+@@ -12,12 +12,9 @@
+ // C++
+ #include <algorithm>
+ #include <cstdlib>
+-#include <limits>
+ 
+-#include <QBitArray>
+ #include <QClipboard>
+ #include <QElapsedTimer>
+-#include <QMap>
+ #include <QScrollBar>
+ #include <QSignalBlocker>
+ 
+@@ -418,44 +415,11 @@ void KsTraceViewer::_populateLocalFilters(const KsDataStore *data, int cpu, cons
+ 	_eventTypeKeys = {QSet<quint32>()};
+ 	_eventTypeFilter.clear();
+ 	_eventTypeFilter.addItem(tr("All events"), QString());
+-	if (data && data->size() > 0) {
+-		constexpr int valueCount = std::numeric_limits<int16_t>::max() + 1;
+-		QBitArray seenCpu(valueCount);
+-		QHash<int, QBitArray> eventsByStream;
+-		QMap<QString, QSet<quint32>> eventTypes;
+-		QBitArray *seenEvent = nullptr;
+-		int previousStream = -1;
+-		int maxCpu = -1;
+-		for (ssize_t row = 0; row < data->size(); ++row) {
+-			const auto *entry = data->rows()[row];
+-			const int recorded = entry->cpu;
+-			if (recorded >= 0) {
+-				seenCpu.setBit(recorded);
+-				maxCpu = std::max(maxCpu, recorded);
+-			}
+-			if (entry->stream_id < 0 || entry->event_id < 0)
+-				continue;
+-			if (entry->stream_id != previousStream) {
+-				previousStream = entry->stream_id;
+-				seenEvent = &eventsByStream[previousStream];
+-				if (seenEvent->isEmpty())
+-					seenEvent->resize(valueCount);
+-			}
+-			if (seenEvent->testBit(entry->event_id))
+-				continue;
+-			seenEvent->setBit(entry->event_id);
+-			auto representative = *entry;
+-			representative.visible |= KS_PLUGIN_UNTOUCHED_MASK;
+-			char *name = kshark_get_event_name(&representative);
+-			if (name) {
+-				eventTypes[QString::fromUtf8(name)].insert(KsFilterProxyModel::eventKey(*entry));
+-				free(name);
+-			}
+-		}
+-		for (int recorded = 0; recorded <= maxCpu; ++recorded)
+-			if (seenCpu.testBit(recorded))
+-				_cpuFilter.addItem(tr("CPU %1").arg(recorded), recorded);
+-		for (auto option = eventTypes.cbegin(); option != eventTypes.cend(); ++option) {
++	if (data) {
++		const auto &catalog = data->eventCatalog();
++		for (int recorded: catalog.cpus)
++			_cpuFilter.addItem(tr("CPU %1").arg(recorded), recorded);
++		for (auto option = catalog.types.cbegin(); option != catalog.types.cend(); ++option) {
+ 			_eventTypeFilter.addItem(option.key(), option.key());
+ 			_eventTypeKeys.append(option.value());
+ 		}
+diff --git a/src/KsUtils.cpp b/src/KsUtils.cpp
+index 6deda6a294fc..9f675adb80d7 100644
+--- a/src/KsUtils.cpp
++++ b/src/KsUtils.cpp
+@@ -9,6 +9,9 @@
+  *  @brief   KernelShark Utils.
+  */
+ 
++#include <limits>
++#include <QBitArray>
++
+ // KernelShark
+ #include "libkshark-plugin.h"
+ #include "libkshark-tepdata.h"
+@@ -795,6 +798,8 @@ void KsDataStore::_freeData()
+ 
+ 	_rows = nullptr;
+ 	_dataSize = 0;
++	_eventCatalog = {};
++	_allTextRowsVisible = true;
+ }
+ 
+ /** Reload the trace data. */
+@@ -876,6 +881,10 @@ void KsDataStore::update()
+ 
+ void KsDataStore::_refreshVisibility(uint16_t changed, const kshark_cpu_visibility_changes &cpus)
+ {
++	if (changed & KS_TEXT_VIEW_FILTER_MASK)
++		_allTextRowsVisible = std::all_of(_rows, _rows + _dataSize, [](const kshark_entry *entry) {
++			return entry->visible & KS_TEXT_VIEW_FILTER_MASK;
++		});
+ 	if (changed & KS_GRAPH_VIEW_FILTER_MASK)
+ 		_registerCPUCollections(&cpus);
+ 	emit updateWidgets(this, UpdateKind::Visibility);
+@@ -884,10 +893,13 @@ void KsDataStore::_refreshVisibility(uint16_t changed, const kshark_cpu_visibili
+ /** Register a collection of visible entries for each CPU. */
+ void KsDataStore::registerCPUCollections()
+ {
+-	_registerCPUCollections(nullptr);
++	_eventCatalog = {};
++	_allTextRowsVisible = true;
++	_registerCPUCollections(nullptr, true);
+ }
+ 
+-void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *changes)
++void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *changes,
++					  bool rebuildEventCatalog)
+ {
+ 	kshark_context *kshark_ctx(nullptr);
+ 
+@@ -909,7 +921,7 @@ void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *c
+ 	}
+ 	if (!changes)
+ 		targetCount = totalCpus;
+-	if (!targetCount)
++	if (!targetCount && !rebuildEventCatalog)
+ 		return;
+ 
+ 	QVector<QVector<QVector<size_t>>> indexes;
+@@ -917,16 +929,55 @@ void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *c
+ 		indexes.resize(kshark_ctx->stream_info.max_stream_id + 1);
+ 		for (const int sd: streamIds)
+ 			indexes[sd].resize(kshark_ctx->stream[sd]->n_cpus);
++	}
+ 
+-		auto *const streams = indexes.data();
++	if (rebuildEventCatalog || !indexes.isEmpty()) {
++		constexpr int valueCount = std::numeric_limits<int16_t>::max() + 1;
++		QBitArray seenCpu(rebuildEventCatalog ? valueCount : 0);
++		QHash<int, QBitArray> seenEvents;
++		QBitArray *streamEvents = nullptr;
++		int previousStream = -1, maxCpu = -1;
++		uint16_t textVisibility = KS_TEXT_VIEW_FILTER_MASK;
++		auto *const streams = indexes.isEmpty() ? nullptr : indexes.data();
+ 		const bool allCpus = targetCount == totalCpus;
+ 		for (ssize_t row = 0; row < _dataSize; ++row) {
+ 			const auto *entry = _rows[row];
+ 			const int sd = entry->stream_id, cpu = entry->cpu;
+-			if (sd >= 0 && sd < indexes.size() && cpu >= 0 && cpu < streams[sd].size() &&
++			if (streams && sd >= 0 && sd < indexes.size() && cpu >= 0 && cpu < streams[sd].size() &&
+ 			    (allCpus || requiresIndex(sd, cpu)))
+ 				streams[sd][cpu].push_back(row);
++
++			if (!rebuildEventCatalog)
++				continue;
++			textVisibility &= entry->visible;
++			if (cpu >= 0) {
++				seenCpu.setBit(cpu);
++				maxCpu = std::max(maxCpu, cpu);
++			}
++			if (sd < 0 || entry->event_id < 0)
++				continue;
++			if (sd != previousStream) {
++				previousStream = sd;
++				streamEvents = &seenEvents[sd];
++				if (streamEvents->isEmpty())
++					streamEvents->resize(valueCount);
++			}
++			if (streamEvents->testBit(entry->event_id))
++				continue;
++			streamEvents->setBit(entry->event_id);
++			auto representative = *entry;
++			representative.visible |= KS_PLUGIN_UNTOUCHED_MASK;
++			char *name = kshark_get_event_name(&representative);
++			if (name) {
++				_eventCatalog.types[QString::fromUtf8(name)].insert(eventKey(*entry));
++				free(name);
++			}
+ 		}
++		for (int cpu = 0; cpu <= maxCpu; ++cpu)
++			if (seenCpu.testBit(cpu))
++				_eventCatalog.cpus.append(cpu);
++		if (rebuildEventCatalog)
++			_allTextRowsVisible = textVisibility != 0;
+ 	}
+ 
+ 	for (const int sd: streamIds) {
+@@ -1112,7 +1163,7 @@ void KsDataStore::setClockOffset(int sd, int64_t offset)
+ 
+ 	unregisterCPUCollections();
+ 	kshark_set_clock_offset(kshark_ctx, _rows, _dataSize, sd, offset);
+-	registerCPUCollections();
++	_registerCPUCollections(nullptr);
+ 	emit updateWidgets(this);
+ }
+ 
+diff --git a/src/KsUtils.hpp b/src/KsUtils.hpp
+index ece89325728b..64885a27e94c 100644
+--- a/src/KsUtils.hpp
++++ b/src/KsUtils.hpp
+@@ -17,6 +17,8 @@
+ 
+ // Qt
+ #include <QtWidgets>
++#include <QMap>
++#include <QSet>
+ 
+ // KernelShark
+ #include "libkshark.h"
+@@ -209,6 +211,18 @@ class KsDataStore : public QObject
+ {
+ 	Q_OBJECT
+ public:
++	struct EventCatalog {
++		QVector<int> cpus;
++		QMap<QString, QSet<quint32>> types;
++	};
++
++	static quint32 eventKey(const kshark_entry &entry)
++	{
++		return (quint32(quint16(entry.stream_id)) << 16) | quint16(entry.event_id);
++	}
++
++	const EventCatalog &eventCatalog() const { return _eventCatalog; }
++	bool allTextRowsVisible() const { return _allTextRowsVisible; }
+ 	enum class UpdateKind { Rows, Visibility };
+ 	Q_ENUM(UpdateKind)
+ 
+@@ -272,6 +286,8 @@ private:
+ 
+ 	/** The size of the data array. */
+ 	ssize_t			_dataSize;
++	EventCatalog		_eventCatalog;
++	bool			_allTextRowsVisible = true;
+ 
+ 	int _openDataFile(kshark_context *kshark_ctx, const QString &file);
+ 
+@@ -279,7 +295,8 @@ private:
+ 
+ 	void _applyIdFilter(int filterId, QVector<int> vec, int sd);
+ 	void _refreshVisibility(uint16_t changed, const kshark_cpu_visibility_changes &cpus);
+-	void _registerCPUCollections(const kshark_cpu_visibility_changes *changes);
++	void _registerCPUCollections(const kshark_cpu_visibility_changes *changes,
++				     bool rebuildEventCatalog = false);
+ 
+ 	void _addPluginsToStream(kshark_context *kshark_ctx, int sd,
+ 				 QVector<kshark_dpi *> plugins);

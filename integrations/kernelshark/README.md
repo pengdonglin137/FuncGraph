@@ -345,7 +345,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用 `container(repeated_child=True)` 和 `--event-cpu-filter` 验证窄窗下通过鼠标切换 CPU、与原生事件筛选叠加、搜索只覆盖可见行，以及重载后恢复 **All CPUs**。
 
-用 `--event-type-filter` 打开上述样本，同时将 `container(retaddr=True)` 的结果保存到样本文件名加 `.other.dat`。测试会追加第二份记录，验证同名事件跨记录合并、同编号的不同类型不串筛，以及预览明确提示筛选原因、只清除挡住目标行的本地筛选。
+用 `--event-type-filter` 打开上述样本，同时将 `container(retaddr=True)` 的结果保存到样本文件名加 `.other.dat`。测试会追加第二份记录，验证同名事件跨记录合并、同编号的不同类型不串筛，以及预览明确提示筛选原因、只清除挡住目标行的本地筛选。调整时钟偏移或恢复含原生筛选的会话后，还会检查下拉项仍包含已记录的类型、表格仅显示通过筛选的行。
 
 同一对样本可用 `--native-filter-visibility` 验证原生筛选在不同记录和显示范围下更新正确的可见位，并复用可见性未变化的 CPU 和记录的索引。
 
