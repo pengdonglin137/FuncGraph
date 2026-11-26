@@ -1564,8 +1564,33 @@ void verifyDenseCalls(KsMainWindow &window)
             ++count;
     }
     require(count >= 100000, "dense fixture requires at least 100,000 complete calls");
-    expandTask(window, data->rows()[0], 60000);
     auto *graph = window.graphPtr()->glPtr();
+    bool settled = false;
+    const auto nativeFrame = QObject::connect(graph, &QOpenGLWidget::frameSwapped, &window, [&] { settled = true; });
+    graph->QWidget::update();
+    waitFor([&] { return settled; }, "the native trace did not present its first frame before expansion");
+    QObject::disconnect(nativeFrame);
+    QElapsedTimer indexing;
+    QTimer heartbeat;
+    heartbeat.setInterval(2);
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    qint64 previousTick = 0, longestGap = 0;
+    const auto tick = [&] {
+        const auto now = indexing.nsecsElapsed();
+        longestGap = std::max(longestGap, now - previousTick);
+        previousTick = now;
+    };
+    QObject::connect(&heartbeat, &QTimer::timeout, &window, tick);
+    auto *application = static_cast<SmokeApplication *>(qApp);
+    application->profileNotifications = qEnvironmentVariableIsSet("FG_TEST_INDEX_NOTIFICATIONS");
+    indexing.start();
+    heartbeat.start();
+    expandTask(window, data->rows()[0], 60000);
+    heartbeat.stop();
+    tick();
+    application->profileNotifications = false;
+    qInfo("Index %zd calls: first frame %.1f ms, longest UI heartbeat gap %.1f ms",
+          count, previousTick / 1.e6, longestGap / 1.e6);
     const auto start = data->rows()[0]->ts, end = data->rows()[data->size() - 1]->ts;
     const auto overview = showRange(graph, start, end);
     const auto plot = graph->taskExtensionRect();

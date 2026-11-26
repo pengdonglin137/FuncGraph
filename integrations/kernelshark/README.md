@@ -631,6 +631,8 @@ Use `--task-revisit=PID,PEER` to measure repeated switches between two tasks who
 
 用 `--task-revisit=PID,PEER` 测量在两个可缓存任务之间反复切换的耗时，分别报告索引恢复和首帧显示的中位数。省略 `PEER` 时使用同一流中的另一个任务。可在上面的任务切换样本中加 `sched_noise_pages=22500`，然后用 `--task-revisit=42,7` 测试大量调度事件后的两个稀疏任务。
 
+`--dense-calls` also reports the time to the first Timeline frame and the longest gap between UI timer callbacks while preparing the dense task. Compare multiple runs of the same recording and display setup. `--dense-calls` 还会报告密集任务的首帧耗时，以及准备期间 UI 定时器回调的最长间隔；对比时请保持记录和显示设置一致，并重复多次。
+
 `--task-first-switch=PID` 测量第一次切换到指定任务的索引和显示耗时，不含文件打开及首次任务发现。验证稀疏区间之间的等待配对，用 `container(gap_wait=True, sched=True, blocked_reason=True, sched_only=True, sched_scale=1000)` 和 `--wait-details=gapped`；改用 `container(gap_wait=True, sched=True, blocked_reason=True, lost=2)` 和 `--wait-details=gapped-lost`，验证丢失事件打断调用与等待配对。
 
 给上述仅调度样本增加 `sched_noise_pages=13000`，可在前面加入 65 万次无关的调度切换。切换任务时按流复用已解码的连续前缀，并从目标任务首次切出的位置开始处理调度事件；函数事件和丢失标记仍会扫描。切换路由共限 8 MiB，首次切出索引共限 8192 个任务；未确认的区间仍会扫描。
