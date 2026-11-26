@@ -59,6 +59,7 @@
 | `0057-add-keyboard-return-between-trace-details-pages.patch` | 在 Events 和详情区用 `Alt+Left` 触发现有返回操作；打开原始事件后将焦点交给 Events 表格。 |
 | `0058-restore-last-session-from-start-page.patch` | 启动页可恢复上次会话；关闭未打开记录的窗口不会覆盖已有会话。 |
 | `0059-expose-session-extension-state.patch` | 随会话保存和恢复插件状态；先恢复轨道布局，再恢复时间窗口，避免中间布局扩大已保存的范围。 |
+| `0060-restore-session-plots-and-filters-in-one-pass.patch` | 绑定记录前应用已保存的轨道和 Events 筛选；首次绘制准备好轨道后再放置 A/B 的轨道标记。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

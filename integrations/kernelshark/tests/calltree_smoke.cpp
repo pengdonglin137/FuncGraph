@@ -6537,6 +6537,98 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
     qInfo("PASS session restores exact Events and A/B, and bounds-checks legacy marker rows");
 }
 
+void verifySessionProjection(KsMainWindow &window, const QString &file)
+{
+    QTemporaryDir files;
+    require(files.isValid(), "could not create the session test directory");
+    const auto *data = window.traceDataStore();
+    const auto rowsPerStream = data->size();
+    require(rowsPerStream > 1, "session projection needs a trace with several rows");
+    for (int index = 1; index < 3; ++index) {
+        const auto path = files.filePath(QStringLiteral("stream-%1.dat").arg(index));
+        require(QFile::copy(file, path), "could not copy the session fixture");
+        window.appendDataFile(path);
+    }
+    kshark_context *context = nullptr;
+    require(kshark_instance(&context) && context->n_streams == 3 && data->size() == 3 * rowsPerStream,
+            "could not prepare three streams for the session");
+    auto *traceGraph = window.graphPtr();
+    auto *graph = traceGraph->glPtr();
+    const auto *first = data->rows()[0];
+    const int cpu = first->cpu, pid = first->pid;
+    const auto streams = KsUtils::getStreamIdList(context);
+    const int comboCpuStream = first->stream_id;
+    const int comboTaskStream = streams[0] == comboCpuStream ? streams[1] : streams[0];
+    for (int stream : streams) {
+        traceGraph->cpuReDraw(stream, {cpu});
+        traceGraph->taskReDraw(stream, {pid});
+    }
+    traceGraph->comboReDraw(1, {2, comboCpuStream, KSHARK_CPU_DRAW, cpu, comboTaskStream, KSHARK_TASK_DRAW, pid});
+    auto *view = window.viewPtr();
+    char *rawName = kshark_get_event_name(first);
+    const auto type = QString::fromUtf8(rawName);
+    std::free(rawName);
+    require(!type.isEmpty(), "first row did not have a trace event type");
+    view->restoreLocalFilters(cpu, type);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    view->revealRow(0);
+    const auto identity = [](const kshark_entry *entry) {
+        return std::make_tuple(entry->stream_id, entry->ts, entry->offset, entry->cpu, entry->event_id, entry->pid);
+    };
+    const auto markerA = identity(data->rows()[0]), markerB = identity(data->rows()[data->size() - 1]);
+    const auto *histo = graph->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    const auto sessionPath = files.filePath(QStringLiteral("session.json"));
+    KsSession session;
+    session.saveDataStreams(context);
+    session.saveGraphs(context, *traceGraph);
+    session.saveTable(*view);
+    session.saveDualMarker(window.traceMarkers(), data);
+    session.saveVisModel(graph->model()->histo());
+    session.exportToFile(sessionPath);
+    const int filteredCount = view->eventTable()->model()->rowCount();
+    int graphResets = 0, eventResets = 0;
+    QObject observer;
+    QObject::connect(graph->model(), &QAbstractItemModel::modelReset, &observer, [&] { ++graphResets; });
+    QObject::connect(view->eventTable()->model(), &QAbstractItemModel::modelReset, &observer, [&] { ++eventResets; });
+    QVector<double> elapsed;
+    for (int trial = 0; trial < 3; ++trial) {
+        graphResets = eventResets = 0;
+        QElapsedTimer timer;
+        timer.start();
+        window.loadSession(sessionPath);
+        elapsed.append(timer.nsecsElapsed() / 1.e6);
+        require(data->size() == 3 * rowsPerStream && view->localFilters() == qMakePair(cpu, type) &&
+                view->eventTable()->model()->rowCount() == filteredCount, "session restore changed the recorded events or filters");
+        const auto selected = view->selectedRow();
+        require(selected >= 0 && identity(data->rows()[selected]) == markerA, "session restore changed the selected event");
+        const auto rowA = window.traceMarkers()->markerAPos(), rowB = window.traceMarkers()->markerBPos();
+        require(rowA >= 0 && rowB >= 0 && identity(data->rows()[rowA]) == markerA && identity(data->rows()[rowB]) == markerB &&
+                range == std::make_pair(histo->min, histo->max), "session restore changed A/B or the time window");
+        require(graph->_streamPlots.size() == streams.size(), "session restore changed the plotted streams");
+        for (const int stream : streams) {
+            const auto &plots = graph->_streamPlots[stream];
+            require(plots._cpuList == QVector<int>{cpu} && plots._taskList == QVector<int>{pid},
+                    "session restore did not apply exact per-stream plots");
+        }
+        require(graph->_comboPlots.size() == 1 && graph->_comboPlots[0].size() == 2 &&
+                graph->_comboPlots[0][0]._streamId == comboCpuStream && graph->_comboPlots[0][0]._id == cpu &&
+                graph->_comboPlots[0][0]._type == KSHARK_CPU_DRAW &&
+                graph->_comboPlots[0][1]._streamId == comboTaskStream && graph->_comboPlots[0][1]._id == pid &&
+                graph->_comboPlots[0][1]._type == KSHARK_TASK_DRAW,
+                "session restore changed the combo plot");
+        qInfo("Session restore: %.1f ms; %d timeline resets, %d Events resets", elapsed.back(), graphResets, eventResets);
+        require(graphResets <= 5 && eventResets <= 2, "session restore rebuilt intermediate plot or filter states");
+        waitFor([&] {
+            const auto &mark = window.traceMarkers()->markerA()._mark;
+            return mark.cpuIsVisible() && mark.taskIsVisible() && mark.comboIsVisible();
+        }, "restored marker did not reach the CPU, task and combo plots after painting");
+    }
+    std::sort(elapsed.begin(), elapsed.end());
+    qInfo("PASS session projection: %zd rows across three streams, %.1f ms p50", data->size(), elapsed[1]);
+}
+
 void verifySlowTraceLoading(KsMainWindow &window, const QString &file)
 {
     const auto *data = window.traceDataStore();
@@ -6946,6 +7038,11 @@ done
         }
         if (optionArg == "--slow-trace-loading") {
             verifySlowTraceLoading(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+        if (optionArg == "--session-projection") {
+            verifySessionProjection(window, QString::fromLocal8Bit(argv[2]));
             window.close();
             return;
         }

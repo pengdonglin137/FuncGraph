@@ -347,6 +347,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 对下文的 Direct Calls 样本运行 `--funcgraph-session`，或对上面的纯调度样本运行 `--funcgraph-wait-session`，验证跨进程恢复任务轨道、筛选和详情时不改变 Events 选中行、A/B 或时间范围。
 
+`--session-projection` 将同一份记录作为三个流打开，验证会话恢复时保留 CPU、任务和组合轨道，以及 Events 筛选、选中行、A/B 和时间范围。测试会输出恢复耗时，并检查不会逐流重建时间轴或先构建未筛选的 Events 列表。
+
 小记录可用 `--trace-loading` 验证打开、追加、会话恢复、失败保护并输出耗时；百万行以上的记录可用 `--slow-trace-loading` 检查读取时 GUI 定时器仍能运行。
 
 同一份小记录也可用于 `--trace-drop`，验证从启动页拖入、替换当前记录，以及拖入无效文件不影响工作区。
