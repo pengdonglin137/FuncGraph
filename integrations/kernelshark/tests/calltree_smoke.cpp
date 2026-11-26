@@ -7852,6 +7852,12 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
     auto *details = window.findChild<QWidget *>(QStringLiteral("trace-details"));
     require(start && start->isVisible() && open && open->isVisible() && list && menu && details && !details->isVisible(),
             "empty window does not show the trace start page instead of the workspace");
+    window.activateWindow();
+    waitFor([&] { return window.isActiveWindow(); }, "could not activate the start page");
+    if (list->count())
+        require(list->hasFocus() && list->currentRow() == 0, "start page did not focus the newest recording for keyboard use");
+    else
+        require(open->hasFocus(), "empty start page did not focus Open Trace File");
     const auto original = QFileInfo(trace).absoluteFilePath();
     const auto copy = QDir(QString::fromLocal8Bit(qgetenv("KS_USER_CACHE_DIR"))).filePath(QFileInfo(original).fileName());
     const auto paths = [&] {
@@ -7893,6 +7899,16 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
 #endif
     if (mode == QStringLiteral("write")) {
         require(paths().isEmpty(), "new user sees existing history");
+        bool choseFile = false;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+                choseFile = true;
+                chooser->reject();
+            }
+        });
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        require(choseFile && start->isVisible() && open->hasFocus(),
+                "Return on the empty start page did not open the file picker or restore focus after cancel");
         require(QFile::copy(original, copy), "cannot create second trace with identical basename");
         int loads = 0;
         QObject::connect(&window, &KsMainWindow::traceRowsLoading, &window, [&] {
@@ -7964,17 +7980,25 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
         require(paths() == QStringList{original, copy}, "recent paths did not survive restart");
         verifyRecentRow(0, original);
         verifyRecentRow(1, copy);
-        list->setCurrentRow(0);
-        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-        QApplication::sendEvent(list, &enter);
-        require(!start->isVisible() && details->isVisible() && window.windowTitle().contains(original),
-                "Return did not open the selected trace from the start page");
         require(QFile::remove(copy), "failed to prepare a missing recent trace");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Down);
+        require(list->currentRow() == 1 && start->isVisible(), "Down did not browse the history without opening it");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        require(paths() == QStringList{original} && list->hasFocus() && list->currentRow() == 0 && start->isVisible() &&
+                window.statusBar()->currentMessage().contains(copy), "removing a missing recording interrupted keyboard navigation");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        waitFor([&] { return !start->isVisible() && details->isVisible() && window.windowTitle().contains(original); },
+                "Return did not open the focused trace from the start page");
+        require(QFile::copy(original, copy), "failed to recreate the secondary trace");
+        window.loadDataFile(copy);
         menu->actions().at(1)->trigger();
-        QApplication::processEvents();
-        require(paths() == QStringList{original} && window.windowTitle().contains(original) && details->isVisible() &&
-                window.statusBar()->currentMessage().contains(copy),
-                "opening a missing recent path must keep the workspace intact and remove the stale entry");
+        waitFor([&] { return window.windowTitle().contains(original); }, "the Open Recent menu did not reopen a recording");
+        require(QFile::remove(copy), "failed to recreate the missing recent path");
+        menu->actions().at(1)->trigger();
+        waitFor([&] { return paths() == QStringList{original}; }, "the Open Recent menu did not remove a stale entry");
+        require(window.windowTitle().contains(original) && details->isVisible() && window.statusBar()->currentMessage().contains(copy),
+                "opening a missing recent file from the menu replaced the active workspace");
+        qInfo("PASS start page keyboard: focus newest, browse with arrows, skip a missing file, and open with Return");
         const auto withoutSuffix = QDir(QString::fromLocal8Bit(qgetenv("KS_USER_CACHE_DIR")))
                                        .filePath(QStringLiteral("trace recording without suffix"));
         require(QFile::copy(original, withoutSuffix), "failed to prepare a trace without a filename suffix");

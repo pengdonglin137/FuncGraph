@@ -54,11 +54,11 @@ After building, run this once as your desktop user (no `sudo`). Run it again to 
 ./fgreport kernelshark --install-desktop
 ```
 
-- **Reopen a recording:** search for **KernelShark (FuncGraph)** in the application menu. In **Recent traces**, the directory appears beneath the file name; hover for the full path. Double-click a recording, select it and press `Enter`, or use **Open Trace File…** (`Ctrl+O`).
+- **Reopen a recording:** search for **KernelShark (FuncGraph)** in the application menu. The newest entry in **Recent traces** has keyboard focus. Press `Enter` to open it, use `↑` / `↓` to pick another, or double-click any recording. With no history, **Open Trace File…** has focus; `Ctrl+O` always opens the file chooser. The list shows each recording's directory below its name; hover for the full path.
 - **Resume analysis:** on the start page, use **Restore Last Session** or **Open Saved Session…**. On desktops that show app actions, right-click **KernelShark (FuncGraph)** to restore the last session directly.
 - **Open a file you already have:** in the file manager, right-click it and choose **Open With → KernelShark (FuncGraph)**. This needs `update-mime-database` and `update-desktop-database` (`shared-mime-info` and `desktop-file-utils` on Debian/Ubuntu); without them the application menu still works.
 
-- **回看记录**：在应用菜单搜索 **KernelShark (FuncGraph)**。启动页的 **Recent traces** 在文件名下方显示目录，悬停可查看完整路径。双击记录或选中后按 `Enter` 打开；也可以用 **Open Trace File…**（`Ctrl+O`）选文件。
+- **回看记录**：在应用菜单搜索 **KernelShark (FuncGraph)**。启动页默认聚焦 **Recent traces** 的最新记录，按 `Enter` 打开，或用 `↑` / `↓` 选另一条；也可双击。没有历史时焦点在 **Open Trace File…**，也可随时按 `Ctrl+O` 选文件。记录名下方显示目录，悬停可看完整路径。
 - **继续分析**：在启动页点击 **Restore Last Session**，或用 **Open Saved Session…** 选择已保存的会话。如果桌面支持应用快捷操作，右键 **KernelShark (FuncGraph)** 可直接恢复上次会话。
 - **打开手头的文件**：在文件管理器右键选择 **打开方式 → KernelShark (FuncGraph)**。需要 `update-mime-database` 和 `update-desktop-database`（Debian/Ubuntu 上对应 `shared-mime-info` 和 `desktop-file-utils`）；缺少时仍可从应用菜单启动。
 
