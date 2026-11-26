@@ -361,6 +361,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 小记录可用 `--trace-loading` 验证打开、追加、会话恢复、失败保护并输出耗时；百万行以上的记录可用 `--slow-trace-loading` 检查读取时 GUI 定时器仍能运行。
 
+用 `container(args=False, dense_pages=160, dense_cpus=128)` 生成多 CPU 样本，运行 `--cpu-merge=128` 检查同时间戳事件仍按 CPU 编号排列，并测量打开耗时。改用 `dense_pages=2560, dense_cpu_step=16` 和 `--cpu-merge=8`，可覆盖仅少数 CPU 有事件的同等规模记录。
+
 同一份小记录也可用于 `--trace-drop`，验证从启动页拖入、替换当前记录，以及拖入无效文件不影响工作区。
 
 用 `container(repeated_child=True)` 生成未压缩的 v6 样本，搭配仓库构建的 `libtracecmd` 运行 `--trace-loading-truncated`。测试会截短一份拷贝，验证失败的追加保留原记录；打开截断记录也会保留筛选、选中行、A/B 和时间窗。另存 `container(empty_top=True)` 为样本文件名加 `.empty.dat`，可同时验证空记录；另存 `container(instance='fg-test', empty_top=True)` 为样本文件名加 `.named.dat`，可验证事件只在命名缓冲区中的记录仍能正常打开。

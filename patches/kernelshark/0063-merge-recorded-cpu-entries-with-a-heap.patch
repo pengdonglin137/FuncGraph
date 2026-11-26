@@ -1,0 +1,101 @@
+diff --git a/src/libkshark-tepdata.c b/src/libkshark-tepdata.c
+index 4426b96aa3b3..13596b046e16 100644
+--- a/src/libkshark-tepdata.c
++++ b/src/libkshark-tepdata.c
+@@ -439,6 +439,36 @@ static int pick_next_cpu(struct rec_list **rec_list, int n_cpus,
+ 	return next_cpu;
+ }
+ 
++struct cpu_entry_cursor {
++	int64_t timestamp;
++	int cpu;
++};
++
++static bool entry_cursor_before(struct cpu_entry_cursor left,
++				struct cpu_entry_cursor right)
++{
++	return left.timestamp < right.timestamp ||
++	       (left.timestamp == right.timestamp && left.cpu < right.cpu);
++}
++
++static void restore_cpu_heap(struct cpu_entry_cursor *heap, size_t active,
++			     size_t root)
++{
++	struct cpu_entry_cursor head = heap[root];
++
++	while (root < active / 2) {
++		size_t child = 2 * root + 1;
++
++		if (child + 1 < active && entry_cursor_before(heap[child + 1], heap[child]))
++			++child;
++		if (!entry_cursor_before(heap[child], head))
++			break;
++		heap[root] = heap[child];
++		root = child;
++	}
++	heap[root] = head;
++}
++
+ /**
+  * @brief Load the content of the trace data file asociated with a given
+  *	  Data stream into an array of kshark_entries. This function
+@@ -467,26 +497,49 @@ ssize_t tepdata_load_entries(struct kshark_data_stream *stream,
+ 	enum rec_type type = REC_ENTRY;
+ 	struct kshark_entry **rows;
+ 	struct rec_list **rec_list;
++	struct cpu_entry_cursor *heap;
+ 	ssize_t count, total = 0;
++	size_t active = 0;
++	int cpu;
+ 
+ 	total = get_records(kshark_ctx, stream, &rec_list, type);
+ 	if (total < 0)
+ 		goto fail;
+ 
++	heap = calloc(stream->n_cpus, sizeof(*heap));
++	if (!heap)
++		goto fail_free;
+ 	rows = calloc(total, sizeof(struct kshark_entry *));
+-	if (!rows)
++	if (!rows) {
++		free(heap);
+ 		goto fail_free;
++	}
+ 
+-	for (count = 0; count < total; count++) {
+-		int next_cpu;
+-
+-		next_cpu = pick_next_cpu(rec_list, stream->n_cpus, type);
+-
+-		if (next_cpu >= 0) {
+-			rows[count] = &rec_list[next_cpu]->entry;
+-			rec_list[next_cpu] = rec_list[next_cpu]->next;
+-		}
++	for (cpu = 0; cpu < stream->n_cpus; ++cpu) {
++		if (rec_list[cpu])
++			heap[active++] = (struct cpu_entry_cursor){rec_list[cpu]->entry.ts, cpu};
++	}
++	for (size_t parent = active / 2; parent > 0; --parent)
++		restore_cpu_heap(heap, active, parent - 1);
++
++	for (count = 0; active > 1; ++count) {
++		cpu = heap[0].cpu;
++		rows[count] = &rec_list[cpu]->entry;
++		rec_list[cpu] = rec_list[cpu]->next;
++		if (rec_list[cpu])
++			heap[0].timestamp = rec_list[cpu]->entry.ts;
++		else
++			heap[0] = heap[--active];
++		if (active > 1)
++			restore_cpu_heap(heap, active, 0);
++	}
++	if (active) {
++		cpu = heap[0].cpu;
++		for (struct rec_list *record = rec_list[cpu]; record; record = record->next)
++			rows[count++] = &record->entry;
++		rec_list[cpu] = NULL;
+ 	}
++	free(heap);
+ 
+ 	/* There should be no entries left in rec_list. */
+ 	free_rec_list(rec_list, stream->n_cpus, type);

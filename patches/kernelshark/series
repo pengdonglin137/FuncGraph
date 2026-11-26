@@ -60,3 +60,4 @@
 0060-restore-session-plots-and-filters-in-one-pass.patch
 0061-restore-cpu-track-visibility.patch
 0062-notify-plugins-before-appending-trace-rows.patch
+0063-merge-recorded-cpu-entries-with-a-heap.patch

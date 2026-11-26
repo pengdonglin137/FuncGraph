@@ -13,7 +13,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
               entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
-              nested_tied_child=False, stack_frames=0, dense_wait_cpus=2):
+              nested_tied_child=False, stack_frames=0, dense_wait_cpus=2, dense_cpus=1, dense_cpu_step=1):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -96,8 +96,10 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     if instance:
         name = instance.encode() + b'\0'
         buffer_option = packed('HI', 3, len(name) + 8) + packed('Q', 0) + name
-    cpu_count = dense_wait_cpus if dense_wait_pages else 2 if repeated_child else 1
+    cpu_count = dense_wait_cpus if dense_wait_pages else 2 if repeated_child else dense_cpus
     assert 2 <= dense_wait_cpus <= 128 and (dense_wait_pages or dense_wait_cpus == 2)
+    assert 1 <= dense_cpu_step <= dense_cpus <= 128
+    assert dense_cpus == 1 or (dense_pages and not (dense_wait_pages or repeated_child or instance or empty_top))
     metadata = (b'\x17\x08Dtracing6\0' + bytes([int(endian == '>'), width]) + packed('I', 4096) +
                 b'header_page\0' + sized(header) + b'header_event\0' + sized(b'') +
                 packed('I', 2) + sized(entry) + sized(exiting) + systems +
@@ -326,6 +328,10 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     elif dense_wait_pages:
         for cpu in range(1, cpu_count):
             metadata += packed('QQ', offset + cpu * len(page), len(page))
+    elif dense_cpus > 1:
+        for cpu in range(1, cpu_count):
+            metadata += (packed('QQ', offset + cpu // dense_cpu_step * data_size, data_size)
+                         if cpu % dense_cpu_step == 0 else packed('QQ', 0, 0))
     metadata += sized(clock_text)
     result = metadata.ljust(offset, b'\0') + (b'' if empty_top else page.ljust(data_size, b'\0'))
     if repeated_child:
@@ -339,6 +345,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         result += make_page(second_cpu).ljust(4096, b'\0')
     elif dense_wait_pages:
         result = b''.join([result] + [wait_pages(cpu) for cpu in range(1, cpu_count)])
+    elif dense_cpus > 1:
+        result += page.ljust(data_size, b'\0') * (len(range(0, cpu_count, dense_cpu_step)) - 1)
     if instance:
         suboffset = len(result)
         marker = metadata.index(buffer_option) + 6

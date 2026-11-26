@@ -6707,6 +6707,27 @@ void verifySlowTraceLoading(KsMainWindow &window, const QString &file)
           static_cast<long long>(time.elapsed()), ticks, sawProgress ? "shown" : "not needed");
 }
 
+void verifyCpuMerge(const KsDataStore *data, int activeCpus)
+{
+    require(activeCpus >= 1 && data->size() > activeCpus && data->size() % activeCpus == 0,
+            "expected equally sized recordings for all active CPUs");
+    auto **rows = data->rows();
+    std::vector<int> cpus;
+    for (int index = 0; index < activeCpus; ++index) {
+        require(rows[index]->ts == rows[0]->ts && (index == 0 || rows[index - 1]->cpu < rows[index]->cpu),
+                "identical timestamps should merge in CPU order");
+        cpus.push_back(rows[index]->cpu);
+    }
+    for (ssize_t row = 0; row < data->size(); row += activeCpus) {
+        require(row == 0 || rows[row - 1]->ts < rows[row]->ts, "merged CPU groups are not ordered by timestamp");
+        for (int index = 0; index < activeCpus; ++index) {
+            require(rows[row + index]->ts == rows[row]->ts && rows[row + index]->cpu == cpus[index] &&
+                    (row == 0 || rows[row + index - activeCpus]->offset < rows[row + index]->offset),
+                    "CPU merge lost, reordered, or duplicated a recorded event");
+        }
+    }
+}
+
 void verifyRecentTraces(const QString &mode, const QString &trace)
 {
     KsMainWindow window;
@@ -7156,9 +7177,18 @@ done
             return;
         }
         QElapsedTimer loadTimer;
-        if (optionArg == "--dense-local-event-filters")
+        const bool cpuMerge = optionArg.startsWith("--cpu-merge=");
+        if (optionArg == "--dense-local-event-filters" || cpuMerge)
             loadTimer.start();
         window.loadDataFile(QString::fromLocal8Bit(argv[2]));
+        if (cpuMerge) {
+            const double elapsed = loadTimer.nsecsElapsed() / 1.e6;
+            const int activeCpus = optionArg.mid(sizeof("--cpu-merge=") - 1).toInt();
+            verifyCpuMerge(window.traceDataStore(), activeCpus);
+            qInfo("PASS CPU merge: %zd rows on %d active CPUs; %.1f ms to open", window.traceDataStore()->size(), activeCpus, elapsed);
+            window.close();
+            return;
+        }
 #ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
         if (optionArg == "--append-discovery") {
             verifyAppendDiscovery(window, QString::fromLocal8Bit(argv[2]));
