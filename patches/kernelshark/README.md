@@ -63,6 +63,7 @@
 | `0061-restore-cpu-track-visibility.patch` | 恢复会话时保留 CPU 轨道的折叠状态；没有此设置的旧会话默认展开。 |
 | `0062-notify-plugins-before-appending-trace-rows.patch` | 在追加的事件行正式替换视图前通知插件，以便保留原流中的详情和筛选。 |
 | `0063-merge-recorded-cpu-entries-with-a-heap.patch` | 用最小堆合并有事件的 CPU，不再为每条事件扫描所有 CPU；同时间戳按 CPU 编号排列。 |
+| `0064-add-explicit-start-page-and-session-launch.patch` | 允许启动器直接进入启动页或恢复上次会话；没有已保存的会话时留在启动页。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

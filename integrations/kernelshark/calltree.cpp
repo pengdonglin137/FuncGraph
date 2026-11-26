@@ -1817,6 +1817,38 @@ public:
     }
 
 #ifdef KS_HAS_SESSION_EXTENSIONS
+    QJsonValue sessionPreset() const
+    {
+        return QJsonValue::fromVariant(preset->currentData());
+    }
+
+    void restorePreset(const QJsonValue &choice)
+    {
+        if ((!choice.isNull() && !choice.isString()) || qEnvironmentVariableIntValue(noStartupPreset) ||
+            qEnvironmentVariableIntValue(startupPresetOverride))
+            return;
+        const auto previous = preset->currentData();
+        const auto name = choice.toString();
+        {
+            const QSignalBlocker blocker(preset);
+            if (!havePresets && preset->count() > 2)
+                preset->removeItem(2);
+            int index = choice.isNull() ? 0 : preset->findData(name);
+            if (index < 0 && !havePresets) {
+                preset->addItem(name, name);
+                index = preset->count() - 1;
+            }
+            preset->setCurrentIndex(std::max(0, index));
+            if (index < 0)
+                showMissingPreset(name);
+        }
+        window->setProperty(timelinePresetProperty, preset->currentData());
+        if (previous != preset->currentData())
+            refresh();
+        if (!name.isEmpty())
+            loadPresets();
+    }
+
     QString readingPage(bool wait) const
     {
         if (wait)
@@ -2962,6 +2994,11 @@ private:
         worker.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
     }
 
+    void showMissingPreset(const QString &name)
+    {
+        window->statusBar()->showMessage(QStringLiteral("Preset ‘%1’ is unavailable; using the configured default.").arg(name), 8000);
+    }
+
     void readMetadata()
     {
         while (worker.canReadLine()) {
@@ -2977,9 +3014,24 @@ private:
                 havePresets = true;
                 metadataConfig = QFile::encodeName(response.value("config_path").toString());
                 syncMetadataConfig();
-                const QSignalBlocker blocker(preset);
-                for (const auto &item : response.value("presets").toArray())
-                    preset->addItem(item.toString(), item.toString());
+                const auto names = response.value("presets");
+                if (names.isArray()) {
+                    const auto savedName = preset->itemData(2).toString();
+                    const auto available = names.toArray();
+                    if (!savedName.isEmpty() && !available.contains(QJsonValue(savedName))) {
+                        if (preset->currentIndex() == 2) {
+                            preset->setCurrentIndex(0);
+                            showMissingPreset(savedName);
+                        }
+                        preset->removeItem(2);
+                    }
+                    const QSignalBlocker blocker(preset);
+                    for (const auto &item : available) {
+                        const auto name = item.toString();
+                        if (!name.isEmpty() && preset->findData(name) < 0)
+                            preset->addItem(name, name);
+                    }
+                }
                 const auto defaultName = response.value("default").toString();
                 if (!defaultName.isEmpty())
                     preset->setItemText(0, QStringLiteral("Default (%1)").arg(defaultName));
@@ -5041,6 +5093,9 @@ private:
 
     void saveSession(QJsonObject &extensions)
     {
+        const auto extension = QStringLiteral("FuncGraphTimeline");
+        QJsonObject state{{QStringLiteral("version"), 1}, {QStringLiteral("preset"), details->sessionPreset()}};
+        extensions.insert(extension, state);
         const auto workspace = captureWorkspace();
         kshark_context *context = nullptr;
         if (!workspace || !kshark_instance(&context))
@@ -5050,9 +5105,11 @@ private:
         if (!recording || !recording->file)
             return;
         const auto &view = workspace->task;
-        QJsonObject state{{QStringLiteral("version"), 1}, {QStringLiteral("file"), QString::fromLocal8Bit(recording->file)},
-                          {QStringLiteral("buffer"), QString::fromLocal8Bit(recording->name)}, {QStringLiteral("pid"), key.second},
-                          {QStringLiteral("cpu"), view.cpuId}, {QStringLiteral("depth"), view.depthLimit}};
+        state.insert(QStringLiteral("file"), QString::fromLocal8Bit(recording->file));
+        state.insert(QStringLiteral("buffer"), QString::fromLocal8Bit(recording->name));
+        state.insert(QStringLiteral("pid"), key.second);
+        state.insert(QStringLiteral("cpu"), view.cpuId);
+        state.insert(QStringLiteral("depth"), view.depthLimit);
         if (view.scrollOffset)
             state.insert(QStringLiteral("scroll"), *view.scrollOffset);
         if (const auto &inspection = workspace->inspection) {
@@ -5063,7 +5120,7 @@ private:
                     {QStringLiteral("interval"), interval}, {QStringLiteral("wait"), inspection->wait},
                     {QStringLiteral("visible"), inspection->showDetails}, {QStringLiteral("page"), inspection->readingPage}});
         }
-        extensions.insert(QStringLiteral("FuncGraphTimeline"), state);
+        extensions.insert(extension, state);
     }
 
     void restoreSession(const QJsonObject &extensions)
@@ -5072,6 +5129,7 @@ private:
         const auto state = extensions.value(QStringLiteral("FuncGraphTimeline")).toObject();
         if (state.value(QStringLiteral("version")).toInt() != 1 || window->traceDataStore()->size() <= 0)
             return;
+        details->restorePreset(state.value(QStringLiteral("preset")));
         const auto file = state.value(QStringLiteral("file")).toString(), buffer = state.value(QStringLiteral("buffer")).toString();
         const int taskId = state.value(QStringLiteral("pid")).toInt(-1);
         kshark_context *context = nullptr;

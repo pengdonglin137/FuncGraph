@@ -399,7 +399,8 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.program.write_text(
             '#!/usr/bin/env python3\n'
             'import json, os, sys\n'
-            'keys = ("FG_CONFIG", "FG_PRESET", "FUNCGRAPH_KERNELSHARK_NO_PRESET", "FUNCGRAPH_FGREPORT")\n'
+            'keys = ("FG_CONFIG", "FG_PRESET", "FUNCGRAPH_KERNELSHARK_NO_PRESET", "FUNCGRAPH_FGREPORT",\n'
+            '        "FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE")\n'
             'print(json.dumps([sys.argv[1:], {key: os.getenv(key) for key in keys}]))\n',
             encoding='utf-8')
         self.program.chmod(0o755)
@@ -414,6 +415,7 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.config.touch()
         self.env = dict(os.environ, FG_CONFIG=self.config.name, FG_PRESET='from-env')
         self.env.pop('FUNCGRAPH_KERNELSHARK_NO_PRESET', None)
+        self.env.pop('FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE', None)
         self.env.pop('FUNCGRAPH_FGREPORT', None)
         self.data_home = self.home / 'desktop data'
         self.env['XDG_DATA_HOME'] = str(self.data_home)
@@ -449,19 +451,37 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertEqual(env['FG_CONFIG'], str(selected))
         self.assertEqual(env['FG_PRESET'], 'latest')
         self.assertIsNone(env['FUNCGRAPH_KERNELSHARK_NO_PRESET'])
+        self.assertEqual(env['FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE'], '1')
         self.assertEqual(env['FUNCGRAPH_FGREPORT'], str(self.checkout / 'fgreport'))
 
     def test_empty_launch_keeps_environment_and_no_preset_overrides_it(self):
+        (self.home / 'trace.dat').write_bytes(self.trace.read_bytes())
         args, env = self.launched()
-        self.assertEqual(args, [])
+        self.assertEqual(args, ['--start-page'])
         self.assertEqual(env['FG_PRESET'], 'from-env')
         self.assertEqual(env['FG_CONFIG'], str(self.config))
+        self.assertIsNone(env['FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE'])
         self.env['FUNCGRAPH_FGREPORT'] = '/custom/fgreport'
+        self.env['FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE'] = '1'
         args, env = self.launched('-P')
-        self.assertEqual(args, [])
+        self.assertEqual(args, ['--start-page'])
         self.assertIsNone(env['FG_PRESET'])
         self.assertEqual(env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+        self.assertIsNone(env['FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE'])
         self.assertEqual(env['FUNCGRAPH_FGREPORT'], '/custom/fgreport')
+
+    def test_restore_session_is_an_explicit_launch_action(self):
+        (self.home / 'trace.dat').write_bytes(self.trace.read_bytes())
+        args, env = self.launched('--restore-last-session', '--no-preset')
+        self.assertEqual(args, ['-l'])
+        self.assertEqual(env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+        for other, message in [((self.trace.name,), 'does not take a trace file'),
+                               (('--install-desktop',), 'not allowed with argument'),
+                               (('--uninstall-desktop',), 'not allowed with argument')]:
+            with self.subTest(other=other):
+                process = self.run_launch('--restore-last-session', *other)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertIn(message, process.stderr)
 
     def test_invalid_input_gives_actionable_error_without_launching(self):
         text = self.home / 'trace.txt'

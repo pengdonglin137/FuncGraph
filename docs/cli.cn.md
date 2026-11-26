@@ -40,7 +40,7 @@
 | `init -h` / `init --help` | 显示预设编辑选项。 |
 | `presets` | 列出预设，`*` 标出包装器默认选择；无需选项。 |
 
-`fgreport kernelshark [选项] [TRACE.dat]` 启动[可选的 KernelShark 桌面界面](../integrations/kernelshark/README.md)，不生成 HTML。不传路径时，可在界面里选文件；若当前目录有 `trace.dat` 则自动打开。
+`fgreport kernelshark [选项] [TRACE.dat]` 启动[可选的 KernelShark 桌面界面](../integrations/kernelshark/README.md)，不生成 HTML。不传路径时进入启动页。要直接打开当前目录的 `trace.dat`，请显式传入文件名。
 
 | 参数 | 作用 |
 | --- | --- |
@@ -48,6 +48,7 @@
 | `-P` / `--no-preset` | 启动时不选预设；基础配置仍可生效。 |
 | `--config FILE` | 覆盖 `FG_CONFIG` 或默认配置文件。 |
 | `--checkout DIR` | 使用指定 FuncGraph 仓库中已构建的 KernelShark；运行仓库的 `./fgreport` 时可省略。 |
+| `--restore-last-session` | 直接恢复上次工作区；没有保存过会话时进入启动页。不传 trace 路径，不能与桌面入口注册选项同时使用。 |
 | `--install-desktop` | 为当前用户添加或更新应用菜单入口，不传 trace 路径。需要已构建的 KernelShark。有 `update-mime-database` 和 `update-desktop-database` 时，还会按文件头为 trace-cmd 记录注册右键「打开方式」。显式传入的 `--config`、`--preset` 或 `--no-preset` 会写入快捷方式，不保存 shell 环境变量。 |
 | `--uninstall-desktop` | 移除当前用户的应用菜单入口和文件管理器集成，不要求已构建，也不接受 trace、配置或预设选项。 |
 | `-h` / `--help` | 显示启动选项。 |

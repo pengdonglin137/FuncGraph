@@ -211,18 +211,21 @@ def cmd_kernelshark(argv):
     parser = argparse.ArgumentParser(prog='fgreport kernelshark',
                                      description='Open a trace-cmd recording in the bundled KernelShark desktop UI.',
                                      allow_abbrev=False)
-    parser.add_argument('trace', nargs='?', metavar='TRACE.dat', help='omit to use the desktop file picker or local trace.dat')
+    parser.add_argument('trace', nargs='?', metavar='TRACE.dat', help='open this recording; omit to show the start page')
     preset = parser.add_mutually_exclusive_group()
     preset.add_argument('-p', '--preset', metavar='NAME', help='preset to start with (default: $FG_PRESET or configured default)')
     preset.add_argument('-P', '--no-preset', action='store_true', help='start without selecting a preset')
     parser.add_argument('--config', metavar='FILE', help='override $FG_CONFIG or the default configuration file')
     parser.add_argument('--checkout', metavar='DIR', help='use the bundled build in this FuncGraph checkout')
-    desktop = parser.add_mutually_exclusive_group()
-    desktop.add_argument('--install-desktop', action='store_true', help='add application menu and trace file-manager integration')
-    desktop.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration for the current user')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--restore-last-session', action='store_true', help='reopen the last workspace instead of a trace file')
+    action.add_argument('--install-desktop', action='store_true', help='add application menu and trace file-manager integration')
+    action.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration for the current user')
     options = parser.parse_args(argv)
     if (options.install_desktop or options.uninstall_desktop) and options.trace is not None:
         parser.error('Desktop launcher registration does not take a trace file.')
+    if options.restore_last_session and options.trace is not None:
+        parser.error('--restore-last-session does not take a trace file.')
     if options.uninstall_desktop:
         if options.config is not None or options.preset is not None or options.no_preset:
             parser.error('--uninstall-desktop does not take config or preset options.')
@@ -261,10 +264,12 @@ def cmd_kernelshark(argv):
         return kernelshark_desktop_entry(parser, shortcut)
     if options.no_preset:
         env.pop('FG_PRESET', None)
+        env.pop('FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE', None)
         env['FUNCGRAPH_KERNELSHARK_NO_PRESET'] = '1'
     elif options.preset:
         env['FG_PRESET'] = options.preset
         env.pop('FUNCGRAPH_KERNELSHARK_NO_PRESET', None)
+        env['FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE'] = '1'
     env['FUNCGRAPH_FGREPORT'] = env.get('FUNCGRAPH_FGREPORT') or os.path.join(root, 'fgreport')
 
     command = [program]
@@ -280,6 +285,10 @@ def cmd_kernelshark(argv):
         if not is_raw:
             parser.error(f'Not a binary trace-cmd recording: {options.trace}. Use fgreport --open for text traces.')
         command += ['-i', trace]
+    elif options.restore_last_session:
+        command.append('-l')
+    else:
+        command.append('--start-page')
     try:
         os.execve(program, command, env)
     except OSError as error:

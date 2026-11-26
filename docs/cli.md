@@ -40,7 +40,7 @@ Subcommands:
 | `init -h` / `init --help` | Show preset-editing options. |
 | `presets` | List presets; `*` marks the wrapper's default. No options required. |
 
-`fgreport kernelshark [OPTIONS] [TRACE.dat]` opens the [optional native desktop build](../integrations/kernelshark/README.md) without creating an HTML report. Omit the path to use the desktop file picker or open `trace.dat` in the current directory.
+`fgreport kernelshark [OPTIONS] [TRACE.dat]` opens the [optional native desktop build](../integrations/kernelshark/README.md) without creating an HTML report. Omit the path to show the start page. To open `trace.dat` in the current directory directly, pass its name explicitly.
 
 | Argument | Meaning |
 | --- | --- |
@@ -48,6 +48,7 @@ Subcommands:
 | `-P` / `--no-preset` | Start without selecting a preset; base configuration can still apply. |
 | `--config FILE` | Override `FG_CONFIG` or the default configuration file. |
 | `--checkout DIR` | Use the built KernelShark in this FuncGraph checkout; omit when running the checkout's `./fgreport`. |
+| `--restore-last-session` | Reopen the last workspace. If no session was saved, show the start page. Do not pass a trace or combine this with desktop registration. |
 | `--install-desktop` | Add or refresh the application menu entry for the current user; do not pass a trace. Requires a built KernelShark. With `update-mime-database` and `update-desktop-database`, also registers **Open With** for trace-cmd recordings by file signature. Explicit `--config`, `--preset` or `--no-preset` become shortcut options; shell environment overrides are not saved. |
 | `--uninstall-desktop` | Remove the current user's menu entry and trace file-manager integration. Does not require a build and does not accept trace, config or preset options. |
 | `-h` / `--help` | Show launcher options. |

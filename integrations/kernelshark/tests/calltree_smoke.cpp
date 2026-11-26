@@ -13,6 +13,7 @@
 #include <QContextMenuEvent>
 #include <QCursor>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QElapsedTimer>
@@ -58,6 +59,7 @@
 #include <QUrl>
 
 #include "KsMainWindow.hpp"
+#include "../preset.hpp"
 
 class SourceUrlReceiver : public QObject {
     Q_OBJECT
@@ -6752,10 +6754,17 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
     auto *restore = window.findChild<QPushButton *>(QStringLiteral("trace-start-restore"));
     const auto *data = window.traceDataStore();
     require(!data->size(), "start page opened the session automatically");
-    if (mode == QStringLiteral("write"))
+    if (mode == QStringLiteral("write")) {
         require(!restore, "a fresh start offers to restore a nonexistent session");
-    else
+#ifdef KS_HAS_STARTUP_MODES
+        window.restoreLastSession();
+        require(start->isVisible() && !data->size() && !QApplication::activeModalWidget() &&
+                window.statusBar()->currentMessage().contains(QStringLiteral("No saved session")),
+                "launching without a saved session should leave the start page usable");
+#endif
+    } else {
         require(restore && restore->isVisible() && restore->isEnabled(), "saved session has no start page restore action");
+    }
 #endif
     if (mode == QStringLiteral("write")) {
         require(paths().isEmpty(), "new user sees existing history");
@@ -6783,8 +6792,13 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
         require(view->selectedRow() == 0, "could not prepare a selected row for the session");
     } else if (mode == QStringLiteral("blank-exit")) {
         require(paths() == QStringList{original, copy}, "blank window did not keep recent traces");
-    } else if (mode == QStringLiteral("restore")) {
-        QTest::mouseClick(restore, Qt::LeftButton);
+    } else if (mode == QStringLiteral("restore") || mode == QStringLiteral("direct-restore")) {
+#ifdef KS_HAS_STARTUP_MODES
+        if (mode == QStringLiteral("direct-restore"))
+            window.restoreLastSession();
+        else
+#endif
+            QTest::mouseClick(restore, Qt::LeftButton);
         require(!start->isVisible() && details->isVisible() && data->size() >= 2,
                 "restoring from the start page did not reopen the saved trace");
         const auto *view = window.viewPtr();
@@ -6793,7 +6807,8 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
                 markers->markerAPos() == 0 && markers->markerBPos() == data->size() - 1,
                 "closing a blank window or restoring from the start page lost the saved markers, filter, or selection");
         require(paths() == QStringList{original, copy}, "restoring the session changed the recent traces list");
-        qInfo("PASS start page session: no automatic restore, blank exit preserves session, one-click restore keeps Events and A/B");
+        qInfo("PASS start page session (%s): no automatic restore, blank exit preserves session, restore keeps Events and A/B",
+              qPrintable(mode));
 #endif
     } else if (mode == QStringLiteral("read-clear")) {
         require(paths() == QStringList{original, copy}, "recent paths did not survive restart");
@@ -6847,6 +6862,12 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     const auto *data = window.traceDataStore();
     const bool append = mode.endsWith(QStringLiteral("-append"));
     const bool wait = mode.endsWith(QStringLiteral("-wait-session")) || mode.endsWith(QStringLiteral("-wait-append"));
+    const auto presetCase = qEnvironmentVariable("FG_TEST_SESSION_PRESET");
+    const bool testSessionPreset = !wait && !append && !presetCase.isEmpty();
+    auto *preset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
+    auto *source = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-source"));
+    auto *summary = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-text"));
+    require(!testSessionPreset || (preset && source && summary), "missing preset picker or metadata pane");
     auto *readingTabs = window.findChild<QTabWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-summary-tabs"
                                                                              : "funcgraph-function-details-overview-tabs"));
     auto *readingPage = window.findChild<QWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-details-events"
@@ -6871,6 +6892,15 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
         waitFor([&] { return readingTabs->indexOf(readingPage) >= 0; }, "inspection did not enter the compact layout");
         readingTabs->setCurrentWidget(readingPage);
         require(readingPage->isVisible(), "failed to select a detail subpage before saving");
+        if (testSessionPreset) {
+            waitFor([&] { return preset->findData(QStringLiteral("beta")) >= 0; }, "preset list did not load before saving");
+            preset->setCurrentIndex(presetCase == QStringLiteral("none") ? 1 : presetCase == QStringLiteral("default") ? 0 :
+                                    preset->findData(QStringLiteral("beta")));
+            if (preset->currentIndex() >= 2) {
+                waitFor([&] { return source->toPlainText().contains(QStringLiteral("beta.c:42")); },
+                        "could not prepare the selected kernel preset before saving");
+            }
+        }
         if (append) {
             const auto *event = data->rows()[eventRow];
             const auto *inspected = data->rows()[inspectionRow];
@@ -6964,6 +6994,40 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             qWarning().noquote() << "Expected saved time range" << expectedRange << "native restored" << nativeRange
                                  << "then indexed" << actualRange << "bins" << histo->n_bins << "window width" << window.width();
         require(actualRange == expectedRange, "restoring the FuncGraph inspection changed the saved time range");
+        if (testSessionPreset) {
+            const bool named = presetCase == QStringLiteral("named");
+            const bool none = presetCase == QStringLiteral("none") || presetCase == QStringLiteral("launch-none");
+            const QVariant expectedPreset = named ? QVariant(QStringLiteral("beta")) : none ? QVariant(QStringLiteral("")) : QVariant();
+            waitFor([&] {
+                if (preset->currentData() != expectedPreset)
+                    return false;
+                if (none)
+                    return summary->toPlainText().contains(QStringLiteral("No source or prototype"));
+                if (named)
+                    return source->toPlainText().contains(QStringLiteral("beta.c:42")) &&
+                           summary->toPlainText().contains(QStringLiteral("int child(int fd)"));
+                return source->toPlainText().contains(QStringLiteral("alpha.c:8"));
+            }, "session did not restore the expected preset and metadata");
+            auto *analyze = [&]() -> QAction * {
+                for (auto *action : window.findChildren<QAction *>())
+                    if (action->text() == QStringLiteral("Analyze with FuncGraph"))
+                        return action;
+                return nullptr;
+            }();
+            require(analyze && analyze->isEnabled(), "missing HTML report action");
+            bool checked = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                auto *reportPreset = dialog ? dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-preset")) : nullptr;
+                require(reportPreset && reportPreset->currentData() == expectedPreset,
+                        "HTML report did not inherit the restored Timeline preset");
+                checked = true;
+                dialog->reject();
+            });
+            analyze->trigger();
+            require(checked, "HTML report dialog did not open");
+            qInfo().noquote() << "PASS restored Timeline and HTML preset:" << presetCase;
+        }
         qInfo("PASS FuncGraph session: early resave preserves task, CPU/depth, exact %s and detail subpage without moving Events, A/B or time",
               wait ? "wait" : "call");
     }
@@ -7069,7 +7133,8 @@ int main(int argc, char **argv)
         qputenv("KS_USER_CACHE_DIR", recentDir);
     }
     const bool testPreset = QByteArray(argv[3]) == "--function-details=preset";
-    if (testPreset) {
+    const bool testSessionPreset = recentChild && optionArg.endsWith("-funcgraph-session");
+    if (testPreset || testSessionPreset) {
         const auto configPath = settings.filePath(QStringLiteral("metadata-config"));
         QFile config(configPath);
         require(config.open(QIODevice::WriteOnly) && config.write("initial\n") == 8, "failed to create fixture config");
@@ -7083,7 +7148,12 @@ while IFS= read -r request; do
     id=${request#*\"id\":}
     id=${id%%,*}
     case "$request" in
-        *'"op":"presets"'*) printf '{"id":0,"presets":["alpha","slow","beta","blocked"],"default":"alpha","config_path":"%s"}\n' "$FG_CONFIG" ;;
+        *'"op":"presets"'*)
+            names='"alpha","slow","beta","blocked"'
+            if [ "$FG_TEST_SESSION_PRESET" = missing ] && [ "$FG_TEST_SESSION_PHASE" != write ]; then
+                names='"alpha"'
+            fi
+            printf '{"id":0,"presets":[%s],"default":"alpha","config_path":"%s"}\n' "$names" "$FG_CONFIG" ;;
         *'"preset":"slow"'*) sleep 0.1; printf '{"id":%s,"source":[{"location":"child at slow.c:8","line":8,"url":"https://github.com/torvalds/linux/blob/v6.18/slow.c#L8"}]}\n' "$id" ;;
         *'"preset":"beta"'*)
             IFS= read -r config < "$FG_CONFIG"
@@ -7104,7 +7174,14 @@ done
         require(helper.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner),
                 "failed to make fixture metadata helper executable");
         qputenv("FUNCGRAPH_FGREPORT", helperPath.toLocal8Bit());
-        qunsetenv("FUNCGRAPH_KERNELSHARK_NO_PRESET");
+        qunsetenv(noStartupPreset);
+        qunsetenv(startupPresetOverride);
+        if (testSessionPreset && qgetenv("FG_TEST_SESSION_PHASE") == "restore") {
+            if (qgetenv("FG_TEST_SESSION_PRESET") == "launch-none")
+                qputenv(noStartupPreset, "1");
+            else if (qgetenv("FG_TEST_SESSION_PRESET") == "launch-named")
+                qputenv(startupPresetOverride, "1");
+        }
     }
     SmokeApplication app(argc, argv);
 #ifdef KS_HAS_SESSION_EXTENSIONS
@@ -7134,17 +7211,30 @@ done
 #ifdef KS_HAS_START_PAGE_SESSION_RESTORE
                           QStringLiteral("blank-exit"), QStringLiteral("restore"),
 #endif
+#ifdef KS_HAS_STARTUP_MODES
+                          QStringLiteral("direct-restore"),
+#endif
                           QStringLiteral("read-clear"), QStringLiteral("empty")};
-        for (const auto &mode : modes) {
-            QProcess child;
-            auto env = QProcessEnvironment::systemEnvironment();
-            env.insert(QStringLiteral("FG_TEST_RECENT_ROOT"), settings.path());
-            child.setProcessEnvironment(env);
-            child.setProcessChannelMode(QProcess::ForwardedChannels);
-            child.start(app.applicationFilePath(), {QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]),
-                QStringLiteral("--recent-traces=") + mode});
-            require(child.waitForStarted(5000) && child.waitForFinished(15000) &&
-                    child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, "recent trace subprocess failed");
+        const auto presetCases = optionArg == "--funcgraph-session"
+            ? QStringList{QStringLiteral("named"), QStringLiteral("none"), QStringLiteral("default"), QStringLiteral("missing"),
+                          QStringLiteral("launch-none"), QStringLiteral("launch-named")}
+            : QStringList{QString()};
+        for (const auto &presetCase : presetCases) {
+            QTemporaryDir state;
+            require(state.isValid(), "failed to create isolated session state");
+            for (const auto &mode : modes) {
+                QProcess child;
+                auto env = QProcessEnvironment::systemEnvironment();
+                env.insert(QStringLiteral("FG_TEST_RECENT_ROOT"), state.path());
+                env.insert(QStringLiteral("FG_TEST_SESSION_PRESET"), presetCase);
+                env.insert(QStringLiteral("FG_TEST_SESSION_PHASE"), mode.section(QLatin1Char('-'), 0, 0));
+                child.setProcessEnvironment(env);
+                child.setProcessChannelMode(QProcess::ForwardedChannels);
+                child.start(app.applicationFilePath(), {QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]),
+                    QStringLiteral("--recent-traces=") + mode});
+                require(child.waitForStarted(5000) && child.waitForFinished(15000) &&
+                        child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, "recent trace subprocess failed");
+            }
         }
         return 0;
     }

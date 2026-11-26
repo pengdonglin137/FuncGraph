@@ -1,0 +1,115 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index 6b7d9b97e09d..2d06d1542ca2 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -678,7 +678,7 @@ void KsMainWindow::_createActions()
+ 
+ 	_restoreSessionAction.setIcon(QIcon::fromTheme("document-open-recent"));
+ 	connect(&_restoreSessionAction,	&QAction::triggered,
+-		this,			&KsMainWindow::_restoreSession);
++		this,			&KsMainWindow::restoreLastSession);
+ 
+ 	_importSessionAction.setIcon(QIcon::fromTheme("document-send"));
+ 	_importSessionAction.setStatusTip("Load a session");
+@@ -1102,9 +1102,15 @@ QString KsMainWindow::lastSessionFile()
+ 	return file;
+ }
+ 
+-void KsMainWindow::_restoreSession()
++void KsMainWindow::restoreLastSession()
+ {
+-	loadSession(lastSessionFile());
++	const QFileInfo session(lastSessionFile());
++	if (!session.isFile() || !session.isReadable()) {
++		statusBar()->showMessage(tr("No saved session to restore. Open a trace to get started."), 10000);
++		return;
++	}
++
++	loadSession(session.filePath());
+ }
+ 
+ void KsMainWindow::_importSession()
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+index db82be144f56..6ea01940f284 100644
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -48,6 +48,8 @@ public:
+ 
+ 	void loadSession(const QString &fileName);
+ 
++	void restoreLastSession();
++
+ 	QString lastSessionFile();
+ 
+ 	/**
+@@ -143,6 +145,7 @@ public:
+ #define KS_HAS_START_PAGE_SESSION_RESTORE 1
+ #define KS_HAS_SESSION_EXTENSIONS 1
+ #define KS_HAS_TRACE_APPEND_NOTIFICATION 1
++#define KS_HAS_STARTUP_MODES 1
+ 
+ signals:
+ 	void traceSessionSaving(QJsonObject &extensions);
+@@ -287,8 +290,6 @@ private:
+ 
+ 	void _append();
+ 
+-	void _restoreSession();
+-
+ 	void _importSession();
+ 
+ 	void _exportSession();
+diff --git a/src/kernelshark.cpp b/src/kernelshark.cpp
+index 3b745078ca08..d966c2f28b28 100644
+--- a/src/kernelshark.cpp
++++ b/src/kernelshark.cpp
+@@ -35,13 +35,16 @@ void usage(const char *prog)
+ 	puts(" --cpu	show plots for CPU cores, default is \"show all\"");
+ 	puts(" --pid	show plots for tasks (by PID), default is \"do not show\"");
+ 	puts(" --task	show plots for tasks (by name), default is \"do not show\"");
++	puts(" --start-page\tshow the start page instead of opening a local trace.dat");
+ 	puts("\n example:");
+ 	puts("  kernelshark -i mytrace.dat --cpu 1,4-7 --pid 11 -p path/to/my/plugin/myplugin.so\n");
+ }
+ 
+ #define KS_LONG_OPTS 0
++#define KS_START_PAGE 1000
+ static option longOptions[] = {
+ 	{"help", no_argument, nullptr, 'h'},
++	{"start-page", no_argument, nullptr, KS_START_PAGE},
+ 	{"pid", required_argument, nullptr, KS_LONG_OPTS},
+ 	{"cpu", required_argument, nullptr, KS_LONG_OPTS},
+ 	{"task", required_argument, nullptr, KS_LONG_OPTS},
+@@ -52,6 +55,7 @@ int main(int argc, char **argv)
+ {
+ 	QVector<int> cpuPlots, taskPlots;
+ 	bool fromSession = false;
++	bool startPage = false;
+ 	int optionIndex = 0;
+ 	QString taskList;
+ 	int c;
+@@ -113,10 +117,14 @@ int main(int argc, char **argv)
+ 			break;
+ 
+ 		case 'l':
+-			ks.loadSession(ks.lastSessionFile());
++			ks.restoreLastSession();
+ 			fromSession = true;
+ 			break;
+ 
++		case KS_START_PAGE:
++			startPage = true;
++			break;
++
+ 		default:
+ 			break;
+ 		}
+@@ -129,7 +137,7 @@ int main(int argc, char **argv)
+ 			prior_input_file = argv[optind];
+ 		}
+ 
+-		if (!prior_input_file) {
++		if (!prior_input_file && !startPage) {
+ 			struct stat st;
+ 			if (stat(default_input_file, &st) == 0)
+ 				prior_input_file = default_input_file;

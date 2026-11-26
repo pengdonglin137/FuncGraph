@@ -423,7 +423,14 @@ void loadReportPresets(QDialog &dialog, QComboBox *picker, const QString &progra
             return;
         }
         const QSignalBlocker blocker(picker);
-        for (const auto &item : names.toArray()) {
+        const auto available = names.toArray();
+        const auto inherited = picker->itemData(2).toString();
+        if (!inherited.isEmpty() && !available.contains(QJsonValue(inherited))) {
+            if (picker->currentIndex() == 2)
+                picker->setCurrentIndex(0);
+            picker->removeItem(2);
+        }
+        for (const auto &item : available) {
             const auto name = item.toString();
             if (!name.isEmpty() && picker->findData(name) < 0)
                 picker->addItem(name, name);
@@ -629,7 +636,11 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
     if (!selection.toString().isEmpty()) {
         preset->addItem(selection.toString(), selection);
         preset->setCurrentIndex(2);
-    } else if (selection.isValid() || qEnvironmentVariableIntValue(noStartupPreset)) {
+    } else if (selection.isValid()
+#ifndef KS_HAS_TRACE_DETAILS
+               || qEnvironmentVariableIntValue(noStartupPreset)
+#endif
+    ) {
         preset->setCurrentIndex(1);
     }
     auto *presetLabel = new QLabel(QStringLiteral("&Preset:"), &dialog);

@@ -14,11 +14,12 @@ After the [one-time build](#build-the-bundled-ui--构建仓库自带的界面), 
 ./fgreport kernelshark /path/to/trace.dat
 ./fgreport kernelshark -p my-kernel /path/to/trace.dat
 ./fgreport kernelshark
+./fgreport kernelshark --restore-last-session
 ```
 
-This opens the native UI without generating HTML or requiring `sudo`. With no path, KernelShark loads a local `trace.dat` if present; otherwise use **File → Open Trace File** (`Ctrl+O`). From another directory, call the checkout's `fgreport` by its absolute path, or use `fgreport kernelshark --checkout /path/to/FuncGraph` with an installed `fgreport`. The old `bash integrations/kernelshark/run.sh` entry still works.
+This opens the native UI without generating HTML or requiring `sudo`. With no path, the start page lets you choose a recent recording, open a file (`Ctrl+O`), or restore a session. To open a local recording directly, pass `trace.dat` explicitly. Use `--restore-last-session` to skip the start page and reopen the workspace; if there is no saved session, the start page stays open. From another directory, call the checkout's `fgreport` by its absolute path, or use `fgreport kernelshark --checkout /path/to/FuncGraph` with an installed `fgreport`. The old `bash integrations/kernelshark/run.sh` entry still works.
 
-启动不生成 HTML，也不需要 `sudo`。不传文件时，优先打开当前目录的 `trace.dat`；没有则可用 **File → Open Trace File**（`Ctrl+O`）选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
+启动不生成 HTML，也不需要 `sudo`。不传文件时进入启动页，可选最近的记录、按 `Ctrl+O` 打开文件，或恢复上次会话。要直接打开当前目录的文件，请显式传入 `trace.dat`。想跳过启动页直接恢复工作区，传 `--restore-last-session`；没有保存过会话时仍可从启动页选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
 
 ### Application menu / 应用菜单
 
@@ -283,6 +284,10 @@ The picker updates source locations (function and recorded return site), the BTF
 
 **Configured default** follows `FG_PRESET` or the `[fgreport]` default. **No preset** (or `run.sh --no-preset`) skips the named preset but still uses `[default]`. To use a different config file, pass `run.sh --config FILE`. **Configured default** 遵循 `FG_PRESET` 或 `[fgreport]` 默认值；**No preset**（或 `run.sh --no-preset`）只跳过命名预设，仍读取 `[default]`。如需指定其他配置文件，使用 `run.sh --config FILE`。
 
+Restoring a session also restores its Timeline preset choice, including **Configured default** and **No preset**. If the named preset is missing from the current config, KernelShark falls back to **Configured default** and shows a notice. Explicit launch flags `--preset NAME` and `--no-preset` take precedence over the session; older sessions without a saved choice leave the current preset unchanged.
+
+恢复会话时也会恢复 Timeline 的预设选择，包括 **Configured default** 和 **No preset**。如果当前配置中已没有原先选中的命名预设，会回退到 **Configured default** 并提示。启动时显式传入的 `--preset NAME` 和 `--no-preset` 优先于会话；未保存预设的旧会话不改变当前选择。
+
 ### Timeline Shortcuts / 时间轴快捷键
 
 The shortcuts work in the graph and after selecting a row in **Events**, even with no expanded FuncGraph track. In **Events**, the arrow keys and `Home` still navigate the event list (use `A`/`D` and `0` for the timeline). Search fields and menus keep their normal keyboard behavior.
@@ -351,7 +356,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 将最后一个参数换成 `--recent-traces`，可用同一份有效记录验证启动页、键盘打开、跨进程历史记录、失效路径和清空历史。还会关闭一个空窗口，再从启动页恢复上次会话，检查 Events 筛选、选中行和 A/B 标记。
 
-对下文的 Direct Calls 样本运行 `--funcgraph-session`，或对上面的纯调度样本运行 `--funcgraph-wait-session`，验证跨进程恢复 CPU 折叠、任务轨道、筛选和详情时不改变 Events 选中行、A/B 或时间范围。测试还会在 FuncGraph 完成索引前关闭窗口，再次启动并检查详情。
+对下文的 Direct Calls 样本运行 `--funcgraph-session`，或对上面的纯调度样本运行 `--funcgraph-wait-session`，验证跨进程恢复 CPU 折叠、任务轨道、筛选和详情时不改变 Events 选中行、A/B 或时间范围。测试还会在 FuncGraph 完成索引前关闭窗口，再次启动并检查详情。函数样本同时覆盖预设恢复、缺失预设回退、启动选项优先级和 HTML 报告继承。
 
 `--funcgraph-append` 和 `--funcgraph-wait-append` 使用相同的样本追加相同时间戳的第二条流，检查详情链接是否仍指向原流中的调用入口或唤醒事件。
 

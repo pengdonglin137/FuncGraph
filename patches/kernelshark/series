@@ -61,3 +61,4 @@
 0061-restore-cpu-track-visibility.patch
 0062-notify-plugins-before-appending-trace-rows.patch
 0063-merge-recorded-cpu-entries-with-a-heap.patch
+0064-add-explicit-start-page-and-session-launch.patch
