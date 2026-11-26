@@ -3741,6 +3741,7 @@ public:
             timelineViewport = scroll->viewport();
             timelineViewport->installEventFilter(this);
             connect(timelineScroll, &QScrollBar::valueChanged, this, [this] {
+                ++interactionRevision;
                 dismissTimelineMenus();
                 refreshVisibleTracks();
             });
@@ -5956,6 +5957,26 @@ private:
         return band.intersected(QRect(0, viewportTop(), band.width(), timelineViewport->height()));
     }
 
+    ssize_t rasterSelection() const
+    {
+        const auto *data = window->traceDataStore();
+        if (selected < 0 || selected >= data->size())
+            return -1;
+        const auto *entry = data->rows()[selected];
+        if (entry->stream_id != stream || entry->event_id < 0)
+            return -1;
+        if (entry->pid == pid) {
+            const auto events = calls.streams.constFind(stream);
+            if (events != calls.streams.cend() && (entry->event_id == events->entry ||
+                    entry->event_id == events->retaddrEntry || entry->event_id == events->exit))
+                return selected;
+        }
+        const auto wait = std::lower_bound(waits.spans.cbegin(), waits.spans.cend(), selected,
+            [](const Wait &span, ssize_t row) { return span.in < row; });
+        return wait != waits.spans.cend() && (selected == wait->out || selected == wait->in ||
+                selected == wait->reason || selected == wait->wake) ? selected : -1;
+    }
+
     void paint(QPainter *painter, const QRect &plot)
     {
         const auto *histo = graph->model()->histo();
@@ -5977,7 +5998,7 @@ private:
             return;
         }
         const auto ratio = painter->device()->devicePixelRatioF();
-        const RasterKey key{plot, histo->min, histo->max, histo->bin_size, selected, color->currentIndex(),
+        const RasterKey key{plot, histo->min, histo->max, histo->bin_size, rasterSelection(), color->currentIndex(),
                             rescheduleMarkers->isChecked(), ratio, painter->font(), painter->renderHints()};
         if (rasterFrame && paintedTrackBand.contains(visible) && rasterFrame->key == key) {
             painter->drawImage(QPointF(0, rasterFrame->top), rasterFrame->image);
@@ -6564,10 +6585,10 @@ private:
         sliceMenu->clear();
         auto heading = sliceMenu->fontMetrics().elidedText(title, Qt::ElideRight, 320);
         sliceMenu->addSection(heading.replace(QLatin1Char('&'), QStringLiteral("&&")))->setToolTip(title);
-        const auto addAction = [this, revision = interactionRevision, top = viewportTop()]
+        const auto addAction = [this, revision = interactionRevision]
                                (QMenu *menu, const QString &text, auto action) {
-            menu->addAction(text, this, [this, revision, top, action] {
-                if (enabled && indexed && !loading && revision == interactionRevision && top == viewportTop())
+            menu->addAction(text, this, [this, revision, action] {
+                if (enabled && indexed && !loading && revision == interactionRevision)
                     action();
             });
         };
@@ -7403,7 +7424,6 @@ private:
         } else if (event->type() == QEvent::MouseButtonPress) {
             press = static_cast<QMouseEvent *>(event)->pos();
             pressRevision = interactionRevision;
-            pressViewportTop = viewportTop();
         } else if (event->type() == QEvent::MouseButtonDblClick) {
             const auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() != Qt::LeftButton || !graph->taskExtensionRect().contains(mouse->pos()))
@@ -7415,7 +7435,6 @@ private:
         } else if (event->type() == QEvent::MouseButtonRelease) {
             auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() != Qt::LeftButton || pressRevision != interactionRevision ||
-                pressViewportTop != viewportTop() ||
                 (press - mouse->pos()).manhattanLength() >= 4)
                 return false;
             const auto *shape = hit(mouse->pos());
@@ -7428,24 +7447,23 @@ private:
             if (group || waitGroup) {
                 const auto plot = graph->taskExtensionRect();
                 const int bin = mouse->pos().x() - plot.left();
-                const int top = viewportTop();
                 if (canZoomGroup(*shape)) {
-                    QTimer::singleShot(0, this, [this, bin, top, revision] {
-                        if (enabled && indexed && !loading && revision == interactionRevision && top == viewportTop())
+                    QTimer::singleShot(0, this, [this, bin, revision] {
+                        if (enabled && indexed && !loading && revision == interactionRevision)
                             graph->model()->zoomIn(0.6, bin);
                     });
                 } else if (group) {
                     const auto *lane = hitLanes[(mouse->pos().y() - plot.top()) / laneHeight - firstHitLane].calls;
                     const auto anchor = graph->mapToGlobal(shape->rect.bottomLeft() + QPoint(0, 1));
-                    QTimer::singleShot(0, this, [this, lane, group = *group, anchor, top, revision] {
-                        if (lane && enabled && indexed && !loading && revision == interactionRevision && top == viewportTop())
+                    QTimer::singleShot(0, this, [this, lane, group = *group, anchor, revision] {
+                        if (lane && enabled && indexed && !loading && revision == interactionRevision)
                             showGroup(*lane, group, anchor, revision);
                     });
                 } else {
                     const int column = shape->rect.left();
                     const auto anchor = graph->mapToGlobal(shape->rect.bottomLeft() + QPoint(0, 1));
-                    QTimer::singleShot(0, this, [this, group = *waitGroup, column, anchor, top, revision] {
-                        if (enabled && indexed && !loading && revision == interactionRevision && top == viewportTop())
+                    QTimer::singleShot(0, this, [this, group = *waitGroup, column, anchor, revision] {
+                        if (enabled && indexed && !loading && revision == interactionRevision)
                             showWaitGroup(group, column, anchor, revision);
                     });
                 }
@@ -7595,7 +7613,6 @@ private:
     std::vector<HitLane> hitLanes;
     int firstHitLane = 0;
     quint64 interactionRevision = 0, pressRevision = 0;
-    int pressViewportTop = 0;
 };
 
 const Scan *indexedTaskCalls(KsMainWindow *window, int stream, int pid)

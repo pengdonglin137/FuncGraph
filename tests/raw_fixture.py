@@ -224,12 +224,14 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     if dense_pages:
         assert not (instance or empty_top or warmup_pages or repeated_child)
         assert not dense_tree or (dense_pages >= 2 and not dense_interleaved and not dense_sparse)
-        assert not dense_depth or (1 <= dense_depth <= 48 and not (dense_tree or dense_interleaved or dense_sparse))
+        assert not dense_depth or (1 <= dense_depth <= 48 and not (dense_tree or dense_sparse))
         records = []
         if dense_depth:
             for depth in range(dense_depth):
                 start, end = depth * 16, (95 - depth) * 16
                 records.extend([(start, entry_data(0x1100, depth)), (end, exit_data(0x1100, depth, start, end, 0))])
+            if dense_interleaved:
+                records.extend([(4, entry_data(0x1200, 0, pid=7)), (12, exit_data(0x1200, 0, 4, 12, 0, pid=7))])
             records.sort(key=lambda item: item[0])
         else:
             for index in range(48):

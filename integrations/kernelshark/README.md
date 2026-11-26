@@ -507,7 +507,9 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 在生成命令中加入 `dense_interleaved=True` 可复测两个任务交错时的索引速度。同一测试还会验证聚合计数只包含所选任务，以及点击切片能打开准确的原始记录。 Add `dense_interleaved=True` to benchmark two interleaved tasks. The same check verifies per-task group counts and exact event selection on a slice click.
 
-用 `--deep-paint` 测量 48 层密集轨道的同视口重绘，以及平移或缩放后的首帧。报告将时间模型更新与绘制、`grabFramebuffer()` 读回分开计时；设 `FG_DEEP_PAINT_NATIVE_ONLY=1` 可在计时样本中跳过 FuncGraph 图层，作为原生轨道对照。测试还验证重复重绘像素一致、滚动后能点击新露出的轨道、按住鼠标滚动时不会误触发缩放。 Use `--deep-paint` to measure repeated redraws and the first frame after a pan or zoom. It reports model update and paint plus framebuffer readback separately. Set `FG_DEEP_PAINT_NATIVE_ONLY=1` to omit the FuncGraph overlay during timed samples only.
+用 `--deep-paint` 测量 48 层密集轨道的同视口重绘，以及平移或缩放后的首帧。报告将时间模型更新与绘制、`grabFramebuffer()` 读回分开计时；设 `FG_DEEP_PAINT_NATIVE_ONLY=1` 可在计时样本中跳过 FuncGraph 图层，作为原生轨道对照。测试还验证滚动后能命中新露出的轨道，且按住鼠标滚动或在点击尚未执行时滚动，都不会误触发缩放。 Use `--deep-paint` to measure repeated redraws and the first frame after a pan or zoom. It reports model update and paint plus framebuffer readback separately. Set `FG_DEEP_PAINT_NATIVE_ONLY=1` to omit the FuncGraph overlay during timed samples only. The test also checks that scrolling exposes usable hit targets and cancels clicks in progress or queued before zooming.
+
+在 48 层样本中加入 `dense_interleaved=True`，用 `--peer-event-paint` 测量固定时间窗内切换无关任务事件的首帧。测试验证 Events 仍选中准确的行、相关调用的高亮能正常出现和清除、A/B 不变。 Add `dense_interleaved=True` to the 48-level fixture and run `--peer-event-paint` to measure switching between unrelated events at a fixed time range. The test checks exact Events selection, call highlighting, and unchanged A/B markers.
 
 可设 `FG_DEEP_PAINT_FRAME=/path/to/frame.png` 导出同一视口的首帧，逐像素比较不同版本的绘制结果。
 

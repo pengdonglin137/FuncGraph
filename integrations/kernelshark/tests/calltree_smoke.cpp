@@ -2584,7 +2584,7 @@ void verifyTallTimeline(KsMainWindow &window)
     qInfo("PASS tall timeline: 1024 levels, viewport-sized framebuffer, exact slice and native event hits, ruler and A/B");
 }
 
-void verifyDeepPaint(KsMainWindow &window)
+void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
 {
     const auto *data = window.traceDataStore();
     require(data->size() > 200000, "deep paint benchmark requires a dense trace");
@@ -2609,7 +2609,7 @@ void verifyDeepPaint(KsMainWindow &window)
     const bool nativeOnly = qEnvironmentVariableIntValue("FG_DEEP_PAINT_NATIVE_ONLY") != 0;
     if (nativeOnly)
         qInfo("Deep frame benchmark: native plots only during timed samples");
-    const auto measure = [&](const char *position, const std::function<void(int)> &changeViewport = {}) {
+    const auto measure = [&](const char *position, const std::function<void(int)> &change = {}, bool changesTime = true) {
         constexpr int samples = 15;
         std::array<qint64, samples> times;
         std::array<qint64, samples> updateTimes, paintTimes;
@@ -2623,8 +2623,8 @@ void verifyDeepPaint(KsMainWindow &window)
         for (int sample = 0; sample < samples; ++sample) {
             const auto range = std::make_pair(histo->min, histo->max);
             timer.start();
-            if (changeViewport)
-                changeViewport(sample);
+            if (change)
+                change(sample);
             updateTimes[sample] = timer.nsecsElapsed();
             const auto capture = [&] {
                 if (nativeOnly) {
@@ -2636,12 +2636,12 @@ void verifyDeepPaint(KsMainWindow &window)
             require(!capture().isNull(), "could not capture the dense timeline framebuffer");
             times[sample] = timer.nsecsElapsed();
             paintTimes[sample] = times[sample] - updateTimes[sample];
-            require(!changeViewport || range != std::make_pair(histo->min, histo->max),
-                    "dynamic paint sample did not change the viewport");
+            require(!change || (range != std::make_pair(histo->min, histo->max)) == changesTime,
+                    "dynamic paint sample changed the viewport unexpectedly or did not change it when expected");
         }
         std::sort(times.begin(), times.end());
         qInfo("Deep frame %s: p50 %.3f ms, p90 %.3f ms", position, times[samples / 2] / 1e6, times[samples * 9 / 10] / 1e6);
-        if (changeViewport) {
+        if (change) {
             std::sort(updateTimes.begin(), updateTimes.end());
             std::sort(paintTimes.begin(), paintTimes.end());
             qInfo("Deep frame %s breakdown: update p50 %.3f ms, paint and readback p50 %.3f ms", position,
@@ -2649,6 +2649,26 @@ void verifyDeepPaint(KsMainWindow &window)
         }
     };
     measure("top");
+    if (peerSelection) {
+        require(rows[1]->pid != rows[0]->pid && rows[2]->pid == rows[1]->pid, "expected paired events from the other task");
+        window.revealTraceRow(1);
+        const auto peerFrame = graph->grabFramebuffer();
+        window.revealTraceRow(0);
+        require(graph->grabFramebuffer() != peerFrame, "a selected call did not update the visible slice highlight");
+        window.revealTraceRow(2);
+        require(graph->grabFramebuffer() == peerFrame, "an unrelated event kept a stale slice highlight");
+        const auto markers = std::make_pair(window.traceMarkers()->markerAPos(), window.traceMarkers()->markerBPos());
+        measure("peer event", [&](int sample) {
+            const auto row = ssize_t(1 + sample % 2);
+            window.revealTraceRow(row);
+            require(window.viewPtr()->selectedRow() == row, "the peer event was not selected in Events");
+        }, false);
+        require(graph->grabFramebuffer() == peerFrame && markers ==
+                std::make_pair(window.traceMarkers()->markerAPos(), window.traceMarkers()->markerBPos()),
+                "switching peer events changed the Timeline image or A/B markers");
+        qInfo("PASS dense peer selection: Events selection and call highlight remain exact on a fixed viewport");
+        return;
+    }
     const auto inset = (end - start) / 8;
     require(graph->zoomToTimeRange(start + inset, end - inset), "could not initialize the pan benchmark window");
     measure("pan", [&](int sample) {
@@ -2665,10 +2685,15 @@ void verifyDeepPaint(KsMainWindow &window)
             model->zoomIn(.20, histo->n_bins / 2);
     });
     require(graph->zoomToTimeRange(start, end), "could not restore the full viewport after the benchmark");
-    const auto groupAt = [&](int ypos) {
+    const auto groupAt = [&](int lane) {
+        const auto currentPlot = graph->taskExtensionRect();
+        const int ypos = currentPlot.top() + lane * rowHeight + rowHeight / 2;
+        const QPoint center(currentPlot.center().x(), ypos);
+        if (!graph->rect().contains(center) || !scroll->viewport()->rect().contains(graph->mapTo(scroll->viewport(), center)))
+            return QPoint();
         const auto frame = graph->grabFramebuffer();
         const auto ratio = graph->devicePixelRatioF();
-        for (int xpos = plot.center().x(); xpos < plot.right(); ++xpos)
+        for (int xpos = center.x(); xpos < currentPlot.right(); ++xpos)
             if (frame.pixelColor(int((xpos + .5) * ratio), int((ypos + .5) * ratio)) == QColor(0x73, 0x73, 0x73))
                 return QPoint(xpos, ypos);
         return QPoint();
@@ -2680,29 +2705,41 @@ void verifyDeepPaint(KsMainWindow &window)
         QHelpEvent hover(QEvent::ToolTip, point, graph->mapToGlobal(point));
         return QApplication::sendEvent(graph, &hover) && QToolTip::text().contains(QStringLiteral("click to zoom in"));
     };
-    const QPoint bottom(plot.center().x(), plot.top() + 48 * rowHeight + rowHeight / 2);
     bar->setValue(bar->maximum());
-    waitFor([&] { return tooltipAt(bottom); }, "the deepest lane was not hit-testable after scrolling");
+    waitFor([&] {
+        const auto bottom = groupAt(48);
+        return !bottom.isNull() && tooltipAt(bottom);
+    }, "the deepest visible lane did not paint a hit-testable group after scrolling");
     measure("bottom");
-    bar->setValue(std::max(0, plot.top() - 1));
+    const int canvasTop = graph->mapTo(scroll->widget(), graph->taskExtensionRect().topLeft()).y();
+    bar->setValue(std::max(0, canvasTop - 1));
     QApplication::processEvents();
-    const auto top = groupAt(plot.top() + rowHeight + rowHeight / 2);
+    const auto top = groupAt(1);
     require(!top.isNull() && tooltipAt(top), "the top lane did not recover its hit targets after scrolling back");
     const auto span = histo->max - histo->min;
     const auto position = bar->value();
+    const auto cursor = graph->mapTo(scroll->viewport(), top);
     mouse(graph, QEvent::MouseButtonPress, top);
     bar->setValue(position + 1);
     require(bar->value() == position + 1, "could not scroll a pixel during a press");
-    const auto shifted = top + QPoint(0, 1);
+    const auto shifted = graph->mapFrom(scroll->viewport(), cursor);
     require(tooltipAt(shifted), "the one-pixel scroll left the dense hit target");
     mouse(graph, QEvent::MouseButtonRelease, shifted);
     QApplication::processEvents();
     require(histo->max - histo->min == span, "scrolling during a press unexpectedly zoomed the dense group");
     mouse(graph, QEvent::MouseButtonPress, shifted);
     mouse(graph, QEvent::MouseButtonRelease, shifted);
+    bar->setValue(position + 2);
+    require(bar->value() == position + 2, "could not scroll before the queued click executes");
+    QApplication::processEvents();
+    require(histo->max - histo->min == span, "a queued dense-group zoom survived scrolling");
+    const auto settled = groupAt(1);
+    require(!settled.isNull() && tooltipAt(settled), "scrolling invalidation left the group without a hit target");
+    mouse(graph, QEvent::MouseButtonPress, settled);
+    mouse(graph, QEvent::MouseButtonRelease, settled);
     waitFor([&] { return histo->max - histo->min < span; }, "the dense group was not clickable after scrolling");
     QToolTip::hideText();
-    qInfo("PASS deep timeline paint: 48 dense lanes, hit targets after scrolling, and scroll cancellation during a press");
+    qInfo("PASS deep timeline paint: 48 dense lanes, exact scrolled hit targets, and cancellation of stale clicks");
 }
 
 void verifyDenseTree(KsMainWindow &window)
@@ -8064,8 +8101,8 @@ done
             return;
         }
 #endif
-        if (option == QStringLiteral("--deep-paint")) {
-            verifyDeepPaint(window);
+        if (option == QStringLiteral("--deep-paint") || option == QStringLiteral("--peer-event-paint")) {
+            verifyDeepPaint(window, option == QStringLiteral("--peer-event-paint"));
             window.close();
             return;
         }
