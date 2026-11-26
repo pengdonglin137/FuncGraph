@@ -318,7 +318,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
 
         page = wait_pages(0)
     offset = (len(metadata) + 16 * cpu_count + 8 + len(clock_text) + 4095) // 4096 * 4096
-    metadata += packed('QQ', 0 if empty_top else offset, 0 if empty_top else (len(page) + 4095) // 4096 * 4096)
+    data_size = (len(page) + 4095) // 4096 * 4096
+    metadata += packed('QQ', 0 if empty_top else offset, 0 if empty_top else data_size)
     if repeated_child:
         assert not instance and not empty_top and not warmup_pages
         metadata += packed('QQ', offset + 4096, 4096)
@@ -326,7 +327,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         for cpu in range(1, cpu_count):
             metadata += packed('QQ', offset + cpu * len(page), len(page))
     metadata += sized(clock_text)
-    result = metadata.ljust(offset, b'\0') + (b'' if empty_top else page.ljust(4096, b'\0'))
+    result = metadata.ljust(offset, b'\0') + (b'' if empty_top else page.ljust(data_size, b'\0'))
     if repeated_child:
         second_cpu = [(90000, entry_data(0x1100, 1))]
         for depth in range(2, 31):

@@ -42,3 +42,5 @@
 0042-recognize-trace-cmd-files-by-signature.patch
 0043-extend-events-toolbar.patch
 0044-build-events-catalog-with-trace-data.patch
+0045-stage-trace-open-before-replacing-workspace.patch
+0046-preserve-workspace-when-appending-traces.patch
