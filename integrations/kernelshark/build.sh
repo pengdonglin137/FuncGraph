@@ -43,7 +43,11 @@ if [[ $action == check ]]; then
 fi
 
 workspace="$root/build/kernelshark-upstream"
-digest=$({ printf '%s\n' "$base"; for patch in "${series[@]}"; do sha256sum "$patch"; done; } | sha256sum)
+digest=$({
+    printf '%s\n' "$base"
+    for patch in "${series[@]}"; do sha256sum "$patch"; done
+    pkg-config --cflags --libs libtracecmd libtracefs libtraceevent 2>/dev/null || true
+} | sha256sum)
 build="$workspace/${digest%% *}"
 source="$build/source"
 mkdir -p "$source"

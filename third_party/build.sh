@@ -28,15 +28,25 @@ if ! printf '#include <linux/btf.h>\nint main(void) { return sizeof(struct btf_e
 fi
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+trace_source=$(mktemp -d "${TMPDIR:-/tmp}/funcgraph-trace-cmd.XXXXXX")
+trap 'rm -rf -- "$trace_source"' EXIT
+trace_git=$(git -C "$root/trace-cmd" rev-parse --absolute-git-dir)
+git -C "$root/trace-cmd" archive HEAD | tar -x -C "$trace_source"
+git --git-dir="$trace_git" --work-tree="$trace_source" -C "$trace_source" apply \
+    "$root/../patches/trace-cmd/0001-initialize-file-cpu-cleanup-state.patch"
 for library in libtraceevent libtracefs trace-cmd; do
+    source_dir="$root/$library"
+    if [[ $library == trace-cmd ]]; then
+        source_dir=$trace_source
+    fi
     pkgconfig_template="${library/trace-cmd/libtracecmd}.pc.template"
-    make -C "$root/$library" -j"${JOBS:-2}" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
+    make -C "$source_dir" -j"${JOBS:-2}" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
         pkgconfig_dir="$prefix/lib/pkgconfig" NO_PYTHON=1 libs
-    make -C "$root/$library" -W "$pkgconfig_template" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
+    make -C "$source_dir" -W "$pkgconfig_template" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
         pkgconfig_dir="$prefix/lib/pkgconfig" NO_PYTHON=1 DESTDIR=/ install_libs
 done
 if [[ ${2:-} == --with-trace-cmd ]]; then
-    make -C "$root/trace-cmd" -j"${JOBS:-2}" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
+    make -C "$trace_source" -j"${JOBS:-2}" prefix="$prefix" libdir_relative=lib libdir="$prefix/lib" \
         pkgconfig_dir="$prefix/lib/pkgconfig" NO_PYTHON=1 DESTDIR=/ install_cmd
     printf 'Recorder: %s/bin/trace-cmd\n' "$prefix"
 fi

@@ -31,12 +31,19 @@ class RawLibraryBuildTest(unittest.TestCase):
         self.build = self.root / 'build.sh'
         shutil.copyfile(Path(helpers.ROOT) / 'third_party' / 'build.sh', self.build)
         shutil.copyfile(Path(helpers.ROOT) / 'third_party' / 'check_pins.py', self.root / 'check_pins.py')
+        patches = project / 'patches' / 'trace-cmd'
+        patches.mkdir(parents=True)
+        (patches / '0001-initialize-file-cpu-cleanup-state.patch').write_text(
+            'diff --git a/trace-input.c b/trace-input.c\n--- a/trace-input.c\n+++ b/trace-input.c\n'
+            '@@ -1 +1 @@\n-stock\n+fixed\n')
         subprocess.run(['git', 'init', '-q', str(project)], check=True)
         pins = {}
         for library in ['libtraceevent', 'libtracefs', 'trace-cmd']:
             (self.root / library).mkdir()
             (self.root / library / 'Makefile').touch()
             repository = self.root / library
+            if library == 'trace-cmd':
+                (repository / 'trace-input.c').write_text('stock\n')
             subprocess.run(['git', 'init', '-q', str(repository)], check=True)
             subprocess.run(['git', '-C', str(repository), 'add', '.'], check=True)
             subprocess.run(['git', '-C', str(repository), '-c', 'user.name=Test', '-c',
@@ -56,7 +63,10 @@ if pathlib.Path(sys.argv[0]).name == 'cc':
     sys.exit(int(os.environ.get('FAIL_HEADERS', '0')))
 settings = dict(argument.split('=', 1) for argument in sys.argv[1:] if '=' in argument)
 actual = settings['libdir']
-metadata = actual if pathlib.Path(sys.argv[2]).name == 'trace-cmd' else settings['prefix'] + '/' + settings.get('libdir_relative', 'lib64')
+source = pathlib.Path(sys.argv[2]) / 'trace-input.c'
+if source.exists() and source.read_text() != 'fixed\\n':
+    sys.exit('trace-cmd patch was not applied')
+metadata = actual if source.exists() else settings['prefix'] + '/' + settings.get('libdir_relative', 'lib64')
 if actual != metadata:
     sys.exit('pkg-config library directory does not match installed libraries')
 '''
@@ -82,7 +92,13 @@ if actual != metadata:
         self.assertEqual(calls[0], ['cc', ['-I/custom/uapi', '-x', 'c', '-', '-fsyntax-only']])
         for index, (name, arguments) in enumerate(calls[1:]):
             self.assertEqual(name, 'make')
-            self.assertEqual(arguments[:2], ['-C', str(self.root / ['libtraceevent', 'libtracefs', 'trace-cmd'][index // 2])])
+            self.assertEqual(arguments[0], '-C')
+            if index < 4:
+                self.assertEqual(arguments[1], str(self.root / ['libtraceevent', 'libtracefs'][index // 2]))
+            else:
+                self.assertEqual(arguments[1], calls[-1][1][1])
+                self.assertNotEqual(arguments[1], str(self.root / 'trace-cmd'))
+                self.assertFalse(Path(arguments[1]).exists())
             self.assertIn('prefix=' + str(self.root / 'raw prefix'), arguments)
             self.assertIn('libdir=' + str(self.root / 'raw prefix' / 'lib'), arguments)
             self.assertIn('libdir_relative=lib', arguments)
@@ -92,6 +108,7 @@ if actual != metadata:
             self.assertIn('DESTDIR=/' if index % 2 else '-j3', arguments)
             if index % 2:
                 self.assertEqual(arguments[2:4], ['-W', ['libtraceevent', 'libtracefs', 'libtracecmd'][index // 2] + '.pc.template'])
+        self.assertEqual((self.root / 'trace-cmd' / 'trace-input.c').read_text(), 'stock\n')
 
     def test_old_headers_fail_before_building_or_installing(self):
         result = self.run_build(FAIL_HEADERS='1')
@@ -105,7 +122,7 @@ if actual != metadata:
         self.assertIn('/bin/trace-cmd', result.stdout)
         name, arguments = self.calls()[-1]
         self.assertEqual(name, 'make')
-        self.assertEqual(arguments[:2], ['-C', str(self.root / 'trace-cmd')])
+        self.assertEqual(arguments[:2], self.calls()[-2][1][:2])
         self.assertEqual(arguments[-1], 'install_cmd')
 
     def test_dependency_drift_fails_before_compilation(self):

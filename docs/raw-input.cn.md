@@ -98,6 +98,8 @@ pkg-config --modversion libtracecmd libtraceevent libtracefs
 | `third_party/libtracefs` | 1.8.3 | `6fad6a14ba0d4c4b437d9e4eed7098d4bb07b4fc` |
 | `third_party/trace-cmd` | trace-cmd 3.4 / libtracecmd 1.5.5 | `3ce20923b3efa60d417da7acc8a327615fbd1419` |
 
+构建私有库时会在 trace-cmd 源码副本上应用[读取失败清理补丁](../patches/trace-cmd/0001-initialize-file-cpu-cleanup-state.patch)，不会修改子模块。
+
 各库保留自身 `LICENSES`、`COPYING` 或 `COPYING.LIB` 中的许可。Python 发布包不内置这些库。文本用户不必初始化子模块；通过 sdist 安装后若想构建这些依赖，需要另取 Git checkout，sdist 不包含子模块源码。
 
 这三个库与 uftrace 的完整 commit SHA 统一记录在

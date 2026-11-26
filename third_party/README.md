@@ -36,6 +36,8 @@ The uftrace integration applies the maintained patch series on top of its locked
 base without modifying the original submodule checkout. See
 [maintained patches](../patches/uftrace/README.md).
 
+`third_party/build.sh` also applies the [trace-cmd cleanup patch](../patches/trace-cmd/0001-initialize-file-cpu-cleanup-state.patch) to a temporary copy of the locked sources. This prevents an invalid CPU data range from crashing the pinned decoder while it reports a read failure. The submodule and existing system libraries remain unchanged.
+
 ## 中文说明
 
 上表的完整 commit SHA 与 Git 子模块的 gitlink 一一对应，保持当前正在使用的

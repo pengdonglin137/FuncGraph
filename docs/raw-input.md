@@ -102,6 +102,8 @@ The repository pins unmodified official upstream sources:
 | `third_party/libtracefs` | 1.8.3 | `6fad6a14ba0d4c4b437d9e4eed7098d4bb07b4fc` |
 | `third_party/trace-cmd` | trace-cmd 3.4 / libtracecmd 1.5.5 | `3ce20923b3efa60d417da7acc8a327615fbd1419` |
 
+The private build applies a [read-failure cleanup patch](../patches/trace-cmd/0001-initialize-file-cpu-cleanup-state.patch) to a temporary copy of trace-cmd; the submodule stays unchanged.
+
 Each retains its own upstream licensing in `LICENSES`, `COPYING` or `COPYING.LIB`. The Python distributions do not vendor these libraries. Their submodules are a reproducible build option, not a requirement to initialize the repository for text reports. Download a Git checkout to use this option; a Python sdist does not contain the submodule sources.
 
 All four native dependency commits, including uftrace, are recorded in

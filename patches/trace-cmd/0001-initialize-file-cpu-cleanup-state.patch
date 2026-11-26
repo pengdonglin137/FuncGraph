@@ -1,0 +1,49 @@
+diff --git a/lib/trace-cmd/trace-input.c b/lib/trace-cmd/trace-input.c
+index 0fa9d9564bd7..8f3d7dd31355 100644
+--- a/lib/trace-cmd/trace-input.c
++++ b/lib/trace-cmd/trace-input.c
+@@ -4461,6 +4461,22 @@ int init_latency_data(struct tracecmd_input *handle)
+ 	return 0;
+ }
+ 
++static int allocate_file_cpu_data(struct tracecmd_input *handle)
++{
++	int cpu;
++
++	handle->cpu_data = calloc(handle->cpus, sizeof(*handle->cpu_data));
++	if (!handle->cpu_data)
++		return -1;
++
++	for (cpu = 0; cpu < handle->cpus; cpu++) {
++		handle->cpu_data[cpu].compress.fd = -1;
++		list_head_init(&handle->cpu_data[cpu].page_maps);
++	}
++
++	return 0;
++}
++
+ static int init_buffer_cpu_data(struct tracecmd_input *handle, struct input_buffer_instance *buffer)
+ {
+ 	unsigned long long offset;
+@@ -4486,8 +4502,7 @@ static int init_buffer_cpu_data(struct tracecmd_input *handle, struct input_buff
+ 	if (handle->max_cpu < handle->cpus)
+ 		handle->max_cpu = handle->cpus;
+ 
+-	handle->cpu_data = calloc(handle->cpus, sizeof(*handle->cpu_data));
+-	if (!handle->cpu_data)
++	if (allocate_file_cpu_data(handle) < 0)
+ 		return -1;
+ 
+ 	for (cpu = 0; cpu < handle->cpus; cpu++) {
+@@ -4527,10 +4542,8 @@ static int read_cpu_data(struct tracecmd_input *handle)
+ 
+ 	cpus = handle->cpus;
+ 
+-	handle->cpu_data = malloc(sizeof(*handle->cpu_data) * handle->cpus);
+-	if (!handle->cpu_data)
++	if (allocate_file_cpu_data(handle) < 0)
+ 		return -1;
+-	memset(handle->cpu_data, 0, sizeof(*handle->cpu_data) * handle->cpus);
+ 
+ 	for (cpu = 0; cpu < handle->cpus; cpu++) {
+ 		unsigned long long offset;
