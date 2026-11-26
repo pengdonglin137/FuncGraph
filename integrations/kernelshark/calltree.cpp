@@ -1052,15 +1052,45 @@ struct SwitchRoute {
     bool switchesOut(int pid) const { return previous == pid && next != pid; }
 };
 
+struct SwitchPosition {
+    ssize_t row = 0;
+    size_t ordinal = 0;
+};
+
+struct SwitchPrefix {
+    std::deque<SwitchRoute> routes;
+    QHash<int, SwitchPosition> firstOut;
+    ssize_t afterRow = 0;
+    bool allTasksTracked = true;
+};
+
 struct SwitchRouting {
     static constexpr size_t maxRoutes = (8 * 1024 * 1024) / sizeof(SwitchRoute);
-    std::map<int, std::deque<SwitchRoute>> prefixes;
-    size_t count = 0;
+    static constexpr size_t maxTasks = 8192;
+    std::map<int, SwitchPrefix> prefixes;
+    size_t count = 0, taskCount = 0;
+
+    void append(SwitchPrefix &prefix, SwitchRoute route, ssize_t row)
+    {
+        if (prefix.allTasksTracked && route.previous > 0 && route.next != route.previous &&
+            !prefix.firstOut.contains(route.previous)) {
+            if (taskCount < maxTasks) {
+                prefix.firstOut.insert(route.previous, {row, prefix.routes.size()});
+                ++taskCount;
+            } else {
+                prefix.allTasksTracked = false;
+            }
+        }
+        prefix.routes.push_back(route);
+        prefix.afterRow = row + 1;
+        ++count;
+    }
 };
 
 class WaitScanner {
 public:
-    WaitScanner(int streamId, SwitchRouting &routing);
+    WaitScanner(int streamId, int pid, SwitchRouting &routing);
+    ssize_t firstScheduledRow() const { return firstRow; }
     void read(kshark_entry **rows, ssize_t row, int pid);
     WaitIndex finish() { result.partial |= waiting.out >= 0; return std::move(result); }
 
@@ -1069,7 +1099,8 @@ private:
     void readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_record *record, size_t ordinal, const SwitchRoute *known);
 
     SwitchRouting &routing;
-    std::deque<SwitchRoute> &routes;
+    SwitchPrefix &prefix;
+    ssize_t firstRow = 0;
     size_t nextSwitchOrdinal = 0;
     StreamEvents stream;
     SchedulingEvents events;
@@ -1079,9 +1110,17 @@ private:
     Wait waiting;
 };
 
-WaitScanner::WaitScanner(int streamId, SwitchRouting &routing)
-    : routing(routing), routes(routing.prefixes[streamId])
+WaitScanner::WaitScanner(int streamId, int pid, SwitchRouting &routing)
+    : routing(routing), prefix(routing.prefixes[streamId])
 {
+    const auto first = prefix.firstOut.constFind(pid);
+    if (first != prefix.firstOut.cend()) {
+        firstRow = first->row;
+        nextSwitchOrdinal = first->ordinal;
+    } else if (prefix.allTasksTracked) {
+        firstRow = prefix.afterRow;
+        nextSwitchOrdinal = prefix.routes.size();
+    }
     kshark_context *context = nullptr;
     if (!kshark_instance(&context))
         return;
@@ -1123,10 +1162,8 @@ void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_reco
         };
         route.previous = taskId(previous);
         route.next = taskId(next);
-        if (ordinal == routes.size() && routing.count < SwitchRouting::maxRoutes) {
-            routes.push_back(route);
-            ++routing.count;
-        }
+        if (ordinal == prefix.routes.size() && routing.count < SwitchRouting::maxRoutes)
+            routing.append(prefix, route, row);
     }
     if (!route.switchesOut(pid)) {
         if (route.next == pid)
@@ -1161,8 +1198,11 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
         waiting = {};
         return;
     }
+    if (row < firstRow)
+        return;
     if (id != events.sw && (waiting.out < 0 || !events.canAffectWait(id)))
         return;
+    const auto &routes = prefix.routes;
     const auto ordinal = id == events.sw ? nextSwitchOrdinal++ : routes.size();
     const auto *route = ordinal < routes.size() ? &routes[ordinal] : nullptr;
     if (route && !route->switchesOut(pid)) {
@@ -4148,18 +4188,20 @@ private:
             }
         }
 
-        void appendTo(std::vector<RowRange> &all) const
+        void appendTo(std::vector<RowRange> &all, ssize_t start = 0) const
         {
-            if (first.end)
-                all.push_back(first);
-            all.insert(all.end(), extra.cbegin(), extra.cend());
+            if (first.end > start)
+                all.push_back({std::max(first.begin, start), first.end});
+            for (const auto range : extra)
+                if (range.end > start)
+                    all.push_back({std::max(range.begin, start), range.end});
         }
     };
 
     struct CatalogStream {
         StreamEvents events;
         SchedulingEvents sched;
-        CandidateRows shared;
+        CandidateRows shared, losses;
     };
 
     struct TaskEntry {
@@ -5096,14 +5138,16 @@ private:
                 auto found = catalogStreams.find(streamId);
                 if (found == catalogStreams.end() && context) {
                     auto events = streamEvents(context, streamId);
-                    found = catalogStreams.emplace(streamId, CatalogStream{events, schedulingEvents(events.tep), {}}).first;
+                    found = catalogStreams.emplace(streamId, CatalogStream{events, schedulingEvents(events.tep), {}, {}}).first;
                 }
                 slot = {streamId, found == catalogStreams.end() ? nullptr : &found->second};
             }
             cursor.lastStream = slot;
         }
         auto *stream = cursor.lastStream.value;
-        if (stream && (id == KS_EVENT_OVERFLOW || stream->sched.canAffectWait(id)))
+        if (stream && id == KS_EVENT_OVERFLOW)
+            stream->losses.add(row, extraRangeCount);
+        else if (stream && stream->sched.canAffectWait(id))
             stream->shared.add(row, extraRangeCount);
         if (taskId <= 0 || id < 0)
             return;
@@ -5570,7 +5614,8 @@ private:
             indexRanges.push_back({0, window->traceDataStore()->size()});
         } else {
             taskRows[taskIndex].appendTo(indexRanges);
-            info->second.shared.appendTo(indexRanges);
+            info->second.losses.appendTo(indexRanges);
+            info->second.shared.appendTo(indexRanges, waitScanner->firstScheduledRow());
             std::sort(indexRanges.begin(), indexRanges.end(), [](const RowRange &left, const RowRange &right) {
                 return left.begin < right.begin;
             });
@@ -5630,7 +5675,7 @@ private:
             return;
         }
         callScanner.emplace(stream, pid);
-        waitScanner.emplace(stream, switchRouting);
+        waitScanner.emplace(stream, pid, switchRouting);
         planTaskScan(task->currentIndex());
         sliceIndex = waitIndex = 0;
         partialCalls = false;

@@ -6373,7 +6373,8 @@ void verifyWaitPixel(KsMainWindow &window)
           tied ? " and keyboard selection for tied phases" : "");
 }
 
-void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false, bool lost = false)
+void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false,
+                       bool lost = false, bool prefixLoss = false)
 {
     auto *data = window.traceDataStore();
     auto *graph = window.graphPtr()->glPtr();
@@ -6402,8 +6403,13 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
         }
         require(out >= 0 && picked - out > 256 && wake > picked && in - wake > 256 && rows[picked]->pid != 42,
                 "fixture must separate scheduling ranges with unrelated rows and a cross-task blocked reason");
-        require(lost ? wake < overflow && overflow < in && rows[overflow]->stream_id == rows[out]->stream_id : overflow < 0,
-                "fixture loss must occur on the same stream between wake and switch-in");
+        if (lost || prefixLoss) {
+            require(overflow >= 0 && rows[overflow]->stream_id == rows[out]->stream_id &&
+                    (prefixLoss ? overflow < out : wake < overflow && overflow < in),
+                    "fixture loss must occur at the expected position on the wait stream");
+        } else {
+            require(overflow < 0, "unexpected loss in the gapped wait fixture");
+        }
     } else {
         require(data->size() == (hasReason ? 4 : 3), "expected the scheduling-only wait fixture");
     }
@@ -6429,6 +6435,11 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
         return;
     }
     expandTask(window, rows[out]->stream_id, int(target));
+    if (prefixLoss) {
+        const auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-status"));
+        require(status && status->text().contains(QStringLiteral("partial data")),
+                "skipping the cached switch prefix lost the earlier overflow warning");
+    }
     auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
     auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
     auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
@@ -7856,10 +7867,12 @@ done
         }
         if (option.startsWith(QStringLiteral("--wait-details="))) {
             const auto evidence = option.mid(option.indexOf(QLatin1Char('=')) + 1);
-            const bool gapped = evidence == QStringLiteral("gapped") || evidence == QStringLiteral("gapped-lost");
+            const bool lost = evidence == QStringLiteral("gapped-lost");
+            const bool prefixLoss = evidence == QStringLiteral("gapped-prefix-loss");
+            const bool gapped = evidence == QStringLiteral("gapped") || lost || prefixLoss;
             require(gapped || evidence == QStringLiteral("recorded") || evidence == QStringLiteral("missing"),
-                    "wait-details expects recorded, missing, gapped or gapped-lost");
-            verifyWaitDetails(window, evidence != QStringLiteral("missing"), gapped, evidence == QStringLiteral("gapped-lost"));
+                    "wait-details expects recorded, missing, gapped, gapped-lost or gapped-prefix-loss");
+            verifyWaitDetails(window, evidence != QStringLiteral("missing"), gapped, lost, prefixLoss);
             window.close();
             return;
         }

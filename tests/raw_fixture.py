@@ -10,7 +10,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               instance=None, empty_top=False, warmup_pages=0, repeated_child=False, dense_pages=0,
               sched_only=False, sched_scale=1, interleaved_task=False, extra_graph_tasks=0,
               dense_interleaved=False, dense_sparse=False, dense_tree=False, dense_depth=0,
-              child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
+              child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0, sched_noise_lost=0,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
               entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
               nested_tied_child=False, stack_frames=0, dense_wait_cpus=2, dense_cpus=1, dense_cpu_step=1,
@@ -307,7 +307,9 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         template = make_page(noise).ljust(4096, b'\0')[8:]
         step = switch_count * 16
         start = base - sched_noise_pages * step
-        page = b''.join(packed('Q', start + index * step) + template for index in range(sched_noise_pages)) + page
+        first = make_page(noise, sched_noise_lost).ljust(4096, b'\0')[8:] if sched_noise_lost else template
+        page = (packed('Q', start) + first + b''.join(packed('Q', start + index * step) + template
+                                                     for index in range(1, sched_noise_pages)) + page)
     if dense_wait_pages:
         assert sched and sched_only and not (dense_pages or warmup_pages or repeated_child or instance or empty_top
                                              or gap_wait or sched_noise_pages)

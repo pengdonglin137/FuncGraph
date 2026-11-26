@@ -589,9 +589,11 @@ For a real recording, use `--task-revisit=PID` with a function-graph task that f
 
 `--task-first-switch=PID` 测量第一次切换到指定任务的索引和显示耗时，不含文件打开及首次任务发现。验证稀疏区间之间的等待配对，用 `container(gap_wait=True, sched=True, blocked_reason=True, sched_only=True, sched_scale=1000)` 和 `--wait-details=gapped`；改用 `container(gap_wait=True, sched=True, blocked_reason=True, lost=2)` 和 `--wait-details=gapped-lost`，验证丢失事件打断调用与等待配对。
 
-给上述仅调度样本增加 `sched_noise_pages=13000`，可在前面加入 65 万次无关的调度切换。每次切换任务时都会按顺序经过该流的全部 `sched_switch` 事件，因此可以按流复用紧凑的路由缓存，只保存已成功解码的连续前缀。缓存的条目数据共限 8 MiB；超过容量或解码失败后的事件仍从记录读取。
+给上述仅调度样本增加 `sched_noise_pages=13000`，可在前面加入 65 万次无关的调度切换。切换任务时按流复用已解码的连续前缀，并从目标任务首次切出的位置开始处理调度事件；函数事件和丢失标记仍会扫描。切换路由共限 8 MiB，首次切出索引共限 8192 个任务；未确认的区间仍会扫描。
 
-用 `--task-first-switch=42` 测量切换耗时；再用 `--wait-details=gapped` 确认末尾的阻塞和唤醒事件仍精确配对。将 `sched_noise_pages` 增至 `22500`（112.5 万次切换）复测，覆盖缓存装不下的尾部。 Add `sched_noise_pages=13000` to benchmark a warmed switch-routing cache, or `22500` to exceed it. `--task-first-switch=42` times the new task index; `--wait-details=gapped` verifies the exact wait endpoints after the noise in either case.
+用 `--task-first-switch=42` 测量切换耗时；再用 `--wait-details=gapped` 确认末尾的阻塞和唤醒事件仍精确配对。将 `sched_noise_pages` 增至 `22500`（112.5 万次切换）复测，覆盖缓存装不下的尾部。加上 `sched_noise_lost=2` 并用 `--wait-details=gapped-prefix-loss` 验证：即使跳过已确认无关的调度切换，丢失标记仍会触发 **partial data**。
+
+Add `sched_noise_pages=13000` to benchmark skipping the verified switch prefix, or `22500` to exceed the routing cache. `--task-first-switch=42` times the new task index; `--wait-details=gapped` verifies the exact wait endpoints after the noise. Add `sched_noise_lost=2` and use `--wait-details=gapped-prefix-loss` to check that loss is still reported when the prefix is skipped.
 
 Test discovery and rendering beyond the former two-million-row cutoff / 验证能定位并渲染原来 200 万条限制之后的任务：
 
