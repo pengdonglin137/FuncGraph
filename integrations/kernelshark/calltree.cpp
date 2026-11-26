@@ -3868,6 +3868,8 @@ public:
 #endif
 #endif
         auto followMarker = [this] {
+            if (markingSliceInterval)
+                return;
             picked.reset();
             auto *markers = this->window->traceMarkers();
             selected = markers->getState() == DualMarkerState::A ? markers->markerAPos() : markers->markerBPos();
@@ -6771,6 +6773,20 @@ private:
     }
 
 #ifdef KS_HAS_TRACE_DETAILS
+    void markSliceInterval(ssize_t first, ssize_t last)
+    {
+        const auto *data = window->traceDataStore();
+        if (first < 0 || first >= data->size() || last < 0 || last >= data->size())
+            return;
+        const QScopedValueRollback<bool> preserveInspection(markingSliceInterval, true);
+        auto *markers = window->traceMarkers();
+        auto *histo = graph->model()->histo();
+        markers->markerA().set(*data, histo, first, data->rows()[first]->stream_id);
+        markers->markerB().set(*data, histo, last, data->rows()[last]->stream_id);
+        markers->updateMarkers(*data, graph);
+        graph->update();
+    }
+
     void showSliceMenu(const Hit &shape, const QPoint &anchor)
     {
         const auto *call = std::get_if<CallHit>(&shape.detail);
@@ -6808,6 +6824,11 @@ private:
         addAction(sliceMenu, QStringLiteral("Fit this interval"), [this, range] {
             if (fitInterval(range))
                 graph->setFocus(Qt::OtherFocusReason);
+        });
+        const auto first = call ? call->slice->entry : waitHit->woken ? wait->wake : wait->out;
+        const auto last = call ? call->slice->end : waitHit->woken || wait->wake < 0 ? wait->in : wait->wake;
+        addAction(sliceMenu, QStringLiteral("Set A/B to this interval"), [this, first, last] {
+            markSliceInterval(first, last);
         });
         auto *events = sliceMenu->addMenu(QStringLiteral("Original events"));
         const auto addEvent = [&](const QString &label, ssize_t eventRow) {
@@ -7768,6 +7789,7 @@ private:
     FunctionDetails *details;
 #endif
     bool enabled = false, loading = false, indexed = false;
+    bool markingSliceInterval = false;
 #ifdef KS_HAS_TRACE_DETAILS
     std::optional<EventInspection> pendingEvent;
 #endif

@@ -202,6 +202,10 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 
 Right-click an individual slice to explicitly open **Selection Details**, fit the interval, or jump to a recorded event via **Original events**. Function slices also let you copy the full name. Opening the menu does not select the slice or move A/B markers.
 
+要测量一段区间，右击切片并选择 **Set A/B to this interval**。函数使用入口和返回事件；等待使用所点阶段的端点（切出到唤醒，或唤醒到切入）。没有唤醒事件时，使用切出和切入。即使端点不全在屏幕内，也会设置到原始事件，不改变视口或当前选中事件。之后可用 **Find → Between A/B** 在这段时间内查找。
+
+To measure an interval, right-click its slice and choose **Set A/B to this interval**. Calls use their recorded entry and return events. Waits use the endpoints of the clicked phase: switch-out to wake, or wake to switch-in. Without a wake event, the endpoints are switch-out and switch-in. Off-screen endpoints still work, without moving the viewport or selected event. Use **Find → Between A/B** to search that interval.
+
 If a filter hides the requested original row, **Events** previews the exact row and shows which filters hide it. Click **Show in Events** to clear only the blocking CPU or event-type dropdowns; the button is not shown if a native filter also hides the row. The preview itself never changes filters or A/B. If the row becomes visible again, Events selects it unless you dismissed the preview or chose another row.
 
 原始事件被筛选隐藏时，**Events** 会预览准确的原始行并说明原因。点击 **Show in Events** 只清除挡住该行的 CPU 或事件类型下拉筛选；若还有原生筛选挡住该行，则不显示该按钮。打开预览不会改动筛选或 A/B；行恢复可见后会自动选回，关闭预览或选择其他行则取消这次跳转。

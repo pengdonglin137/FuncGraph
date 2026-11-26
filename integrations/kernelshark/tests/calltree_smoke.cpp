@@ -664,13 +664,29 @@ void verifyZoomPrecision(KsMainWindow &window, bool compilerSuffix)
             markers->markerBPos() == markerB, "right-click return navigation picked the wrong event or moved A/B");
     menu = openSliceMenu(graph, callPoint());
     auto *staleAction = sliceMenuAction(menu, QStringLiteral("Show Selection Details"));
-    require(staleAction, "slice menu action missing");
+    auto *staleMarkerAction = sliceMenuAction(menu, QStringLiteral("Set A/B to this interval"));
+    require(staleAction && staleMarkerAction, "slice menu action missing");
     showRange(graph, rows[0]->ts + 10000, rows[0]->ts + 10000 + bins);
     require(!menu->isVisible(), "the slice menu stayed open after the viewport changed");
     staleAction->trigger();
-    require(window.viewPtr()->isVisible() && revealed == 2, "the old menu acted on a slice after the viewport changed");
+    staleMarkerAction->trigger();
+    require(window.viewPtr()->isVisible() && revealed == 2 && markers->markerAPos() == markerA && markers->markerBPos() == markerB,
+            "the old menu acted on a slice after the viewport changed");
+    showRange(graph, start + 1, start + 1 + bins);
+    const auto clipped = std::make_pair(histo->min, histo->max);
+    require(clipped.first > start, "slice marker test did not clip the entry endpoint");
+    const auto mode = markers->getState();
+    int notifications = 0;
+    const auto markerChange = QObject::connect(markers, &KsDualMarkerSM::markersChanged, graph, [&] { ++notifications; });
+    menu = openSliceMenu(graph, QPoint(xAt(graph, start + 2), graph->taskExtensionRect().top() + 2 * laneHeight + 8));
+    chooseSliceAction(menu, sliceMenuAction(menu, QStringLiteral("Set A/B to this interval")));
+    require(markers->markerAPos() == 1 && markers->markerBPos() == 2 && markers->getState() == mode && notifications == 1 &&
+            !markers->markerA().isVisible() && clipped == std::make_pair(histo->min, histo->max) &&
+            window.viewPtr()->isVisible() && window.viewPtr()->selectedRow() == 2 && revealed == 2,
+            "setting the call interval did not preserve the selected event, viewport and active marker");
+    QObject::disconnect(markerChange);
     QObject::disconnect(reveal);
-    qInfo("PASS call slice menu: exact fit, full name, collapsed details, original return, and stale-action guard");
+    qInfo("PASS call slice menu: exact fit, full name, collapsed details, original return, clipped interval markers, and stale-action guard");
 #endif
     qInfo("PASS timeline zoom precision: strict progress to 1 ns/bin, stable cursor and markers, gap-based short-call labels");
 }
@@ -3223,6 +3239,23 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     expect(QStringLiteral("1 matching wait"));
     next->trigger();
     require(revealed == 4, "moving A/B did not refresh the wait search at the new switch-out boundary");
+#ifdef KS_HAS_TRACE_DETAILS
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(last, DualMarkerState::B);
+    expect(QStringLiteral("3 matching waits"));
+    showRange(graph, rows[0]->ts, rows[last]->ts);
+    const auto rangeBeforeMarking = std::make_pair(histo->min, histo->max);
+    const auto selectedBeforeMarking = window.viewPtr()->selectedRow();
+    const auto activeMarker = markers->getState();
+    const auto middle = rows[4]->ts + (rows[5]->ts - rows[4]->ts) / 2;
+    auto *menu = openSliceMenu(graph, QPoint(xAt(graph, middle), graph->taskExtensionRect().top() + 6));
+    chooseSliceAction(menu, sliceMenuAction(menu, QStringLiteral("Set A/B to this interval")));
+    expect(QStringLiteral("1 matching wait"));
+    require(markers->markerAPos() == 4 && markers->markerBPos() == 5 && markers->getState() == activeMarker &&
+            rangeBeforeMarking == std::make_pair(histo->min, histo->max) &&
+            window.viewPtr()->selectedRow() == selectedBeforeMarking && revealed == 4,
+            "marking a wait without a wake event did not preserve the current view or use switch-out and switch-in");
+#endif
 #ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
     verifySearchReturnToEvents(window, find, query, 3, 4);
 #endif
@@ -7214,7 +7247,23 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     require(window.viewPtr()->isVisible() && selected() == (hasReason ? picked : wake) &&
             window.traceMarkers()->markerAPos() == out && window.traceMarkers()->markerBPos() == in,
             "right-click wait navigation chose the wrong original event or moved A/B");
+    auto *markers = window.traceMarkers();
+    const auto selectedEvent = selected();
+    const auto activeMarker = markers->getState();
+    showRange(graph, rows[out]->ts, rows[in]->ts);
+    const auto beforeMarking = std::make_pair(histo->min, histo->max);
+    const auto markPhase = [&](ssize_t firstRow, ssize_t lastRow) {
+        const auto time = rows[firstRow]->ts + (rows[lastRow]->ts - rows[firstRow]->ts) / 2;
+        auto *phase = openSliceMenu(graph, QPoint(xAt(graph, time), graph->taskExtensionRect().top() + 6));
+        chooseSliceAction(phase, sliceMenuAction(phase, QStringLiteral("Set A/B to this interval")));
+        require(markers->markerAPos() == firstRow && markers->markerBPos() == lastRow && markers->getState() == activeMarker &&
+                beforeMarking == std::make_pair(histo->min, histo->max) && selected() == selectedEvent &&
+                window.viewPtr()->isVisible(), "marking a wait phase selected the wrong endpoints or moved the current view");
+    };
+    markPhase(out, wake);
+    markPhase(wake, in);
     qInfo("PASS wait slice menu: exact original event and no fabricated reason");
+    qInfo("PASS wait interval markers: switch-out to wake and wake to switch-in without moving the view or selection");
     qInfo("PASS selection details: blocked and runnable phases, %s reason, collapsed panel and event navigation",
           hasReason ? "recorded" : "unknown");
 }
