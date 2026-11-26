@@ -3235,6 +3235,17 @@ void verifyCompactToolbar(KsMainWindow &window)
     window.resize(640, wide.height());
     waitFor([&] { return centerRow(kind) > centerRow(query) + 10 && query->width() >= 220; }, "search width was pinned by the wide layout");
     require(query->hasFocus() && query->selectedText() == QStringLiteral("hi"), "wrapping the filters interrupted the search input");
+    window.resize(500, wide.height());
+    waitFor([&] { return window.width() == 500 && query->width() >= 200 && visibleAction(results) && visibleAction(close); },
+            "the native workspace cannot shrink to 500 px with Find open");
+    waitFor([&] { return task->isVisible() && cpu->isVisible() && view->isVisible() && findButton->isVisible() &&
+                        toolbar->widgetForAction(report)->isVisible() && returnButton->isVisible(); },
+            "narrow window clipped a Timeline action");
+    require(query->hasFocus() && query->selectedText() == QStringLiteral("hi"), "narrow reflow interrupted search input");
+    if (const auto snapshot = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !snapshot.isEmpty()) {
+        QTest::qWait(100);
+        require(window.screen()->grabWindow(window.winId()).save(snapshot + QStringLiteral(".narrow.png")), "failed to save the narrow workspace");
+    }
     window.resize(wide);
     waitFor([&] { return depth->isVisible() && std::abs(centerRow(kind) - centerRow(query)) <= 2; }, "search did not return to the wide layout");
     openMenu();
@@ -4544,6 +4555,10 @@ void verifyDenseEventSearch(KsMainWindow &window, bool compact)
         require(search->width() >= search->sizeHint().width() && cpu->isVisible() && type->isVisible() &&
                 centerY(search) > centerY(cpu) + cpu->height() / 2 && qAbs(centerY(cpu) - centerY(type)) <= 4,
                 "narrow Events did not give the query a readable width on its own row");
+        window.resize(520, wide.height());
+        waitFor([&] { return window.width() == 520 && count->isVisible() &&
+                             centerY(follows) > centerY(count) + count->height() / 2; },
+                "the Events action row did not wrap independently of the results");
         require(search->hasFocus() && search->text() == QStringLiteral("sched/sched_switch") &&
                 search->selectionStart() == 6 && search->selectedText() == QStringLiteral("sched"),
                 "reflow interrupted typing or lost the query selection");
@@ -5832,34 +5847,50 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
     auto *navigation = window.findChild<QToolBar *>(QStringLiteral("trace-navigation-tools"));
     auto *markerTools = window.findChild<QToolBar *>(QStringLiteral("trace-marker-tools"));
-    require(tabs && toggle && tabs->count() == 3 && navigation && markerTools, "missing trace navigation controls");
+    auto *markerDelta = window.findChild<QToolBar *>(QStringLiteral("trace-marker-delta"));
+    require(tabs && toggle && tabs->count() == 3 && navigation && markerTools && markerDelta, "missing trace navigation controls");
     const auto markerButtons = markerTools->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly);
     const auto markerLabels = markerTools->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly);
-    require(markerButtons.size() == 2 && markerLabels.size() == 4, "missing A/B buttons, timestamps or delta");
+    const auto deltaLabels = markerDelta->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly);
+    require(markerButtons.size() == 2 && markerLabels.size() == 2 && deltaLabels.size() == 2,
+            "missing A/B buttons, timestamps or delta");
     const auto allMarkerControlsVisible = [&] {
+        const auto unclipped = [](const QWidget *widget) {
+            return widget->isVisible() && QRegion(widget->rect()).subtracted(widget->visibleRegion()).isEmpty();
+        };
         for (const auto *button : markerButtons)
-            if (!button->isVisible() || !markerTools->rect().contains(button->geometry()))
+            if (!unclipped(button))
                 return false;
         for (const auto *label : markerLabels)
-            if (!label->isVisible() || !markerTools->rect().contains(label->geometry()))
+            if (!unclipped(label))
+                return false;
+        for (const auto *label : deltaLabels)
+            if (!unclipped(label))
                 return false;
         return true;
     };
+    const auto top = [&window](const QWidget *widget) { return widget->mapTo(&window, QPoint()).y(); };
     const auto expandedSize = window.size();
     const auto tabWidths = [&] {
         return std::array<int, 3>{tabs->tabRect(0).width(), tabs->tabRect(1).width(), tabs->tabRect(2).width()};
     };
     QApplication::processEvents();
     const auto naturalWidths = tabWidths();
-    require(qAbs(navigation->y() - markerTools->y()) <= 2 && allMarkerControlsVisible(),
+    require(qAbs(top(navigation) - top(markerTools)) <= 2 && qAbs(top(markerDelta) - top(markerTools)) <= 2 && allMarkerControlsVisible(),
             "wide timeline did not fit all navigation controls on one row");
-    for (int width : {640, 630}) {
+    for (int width : {640, 630, 520}) {
         window.resize(width, expandedSize.height());
-        waitFor([&] { return markerTools->y() >= navigation->geometry().bottom() && allMarkerControlsVisible(); },
+        waitFor([&] { return top(markerTools) >= top(navigation) + navigation->height() && allMarkerControlsVisible() &&
+                             (width == 520 ? top(markerDelta) >= top(markerTools) + markerTools->height()
+                                           : qAbs(top(markerDelta) - top(markerTools)) <= 2); },
                 "narrow timeline did not wrap the marker tools without clipping them");
         require(window.width() == width && tabWidths() == naturalWidths && back->isVisible() && toggle->isVisible() &&
                 markers->markerAPos() == 0 && markers->markerBPos() == last,
                 "the marker row imposed a minimum width, clipped details tabs or changed A/B");
+        if (width == 520) {
+            waitFor([&] { return back->toolButtonStyle() == Qt::ToolButtonIconOnly && back->toolTip().contains(back->text()) &&
+                                 tabs->rect().contains(tabs->tabRect(2)); }, "the return action crowded the details tabs");
+        }
     }
     if (const auto screenshot = qEnvironmentVariable("FG_DETAILS_HEADER_SCREENSHOT"); !screenshot.isEmpty()) {
         QEventLoop present;
@@ -5868,9 +5899,10 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
         require(window.screen()->grabWindow(window.winId()).save(screenshot), "could not capture the trace details header");
     }
     window.resize(expandedSize);
-    waitFor([&] { return qAbs(navigation->y() - markerTools->y()) <= 2 && allMarkerControlsVisible(); },
+    waitFor([&] { return qAbs(top(navigation) - top(markerTools)) <= 2 && qAbs(top(markerDelta) - top(markerTools)) <= 2 &&
+                         allMarkerControlsVisible(); },
             "widening the timeline did not restore a single navigation row");
-    qInfo("PASS timeline navigation: separate marker row in narrow windows, all controls visible and A/B unchanged");
+    qInfo("PASS timeline navigation: marker readouts stay visible down to 520 px, with A/B unchanged");
     require(table->model()->rowCount() == filteredCount, "the preview inserted an exception into the filtered table");
     fields->selectAll();
     data->applyNegEventFilter(stream, {exitId});

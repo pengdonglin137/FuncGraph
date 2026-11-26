@@ -341,7 +341,7 @@ The shortcuts work in the graph and after selecting a row in **Events**, even wi
 
 平移、缩放和回到全图都不会移动 A/B 标记。原有的 `Ctrl+A`、`Ctrl+B` 仍用于切换活动标记。
 
-宽窗中，缩放、平移和 A/B 标记共用一行。宽度不足时，**Marker A**、**Marker B**、时间戳和差值一起换到下一行，仍可直接点击或复制时间。 In narrow windows the A/B controls, timestamps, and delta move to a second row instead of disappearing into an overflow menu.
+宽窗中，缩放、平移和 A/B 标记共用一行。宽度不足时，**Marker A**、**Marker B** 和时间戳换行，差值可再占一行。Events 的 **Follow in timeline** 和 **Inspect** 也可以独立换行，查找进度和结果不被挤掉。 In narrow windows, the A/B controls keep their timestamps and the delta can wrap independently. Events can move **Follow in timeline** and **Inspect** to their own row without hiding search progress or results.
 
 从详情跳到同一次调用的入口、返回，或同一等待阶段的原始事件后，可直接在 **Events** 里按 `F`，无需切回时间轴。选择无关事件后，`F` 恢复为聚焦 A–B；如果活动切片被筛选隐藏，则提示原因，不改变视口。 From the related original event in **Events**, `F` still fits the inspected call or phase without stealing table focus. An unrelated event restores A–B fit.
 
@@ -465,7 +465,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用 `--dense-event-search` 在同一样本的 **Info** 列搜索，验证搜索期间 UI 仍能处理事件、暂停后继续不会漏匹配、结果首尾可以循环跳转，以及修改筛选后不会出现旧结果。
 
-用 `--compact-event-search` 验证搜索栏随宽度切换一到三行，窄窗下输入框可读，换行保留焦点和选中的输入文字，暂停后拉宽窗口不丢进度；可设置 `FG_EVENT_SEARCH_SCREENSHOT=/path/to/events.png` 保存窄窗口截图。
+用 `--compact-event-search` 验证 Events 搜索栏随宽度换行；在 520 逻辑像素下检查操作和结果分行显示、输入焦点与选中文字不丢失，以及暂停后拉宽窗口不丢进度。可设置 `FG_EVENT_SEARCH_SCREENSHOT=/path/to/events.png` 保存窄窗口截图。
 
 同一个含阻塞原因的调度样本可用 `--inspect-wait` 验证 Events 反查及切出／切入 PID。 Use `--inspect-wait` with that scheduling-only fixture to verify event-to-wait navigation and the switch-out/in PID choices.
 
@@ -478,7 +478,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 使用 `container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, wait_search=True)` 和 `--find-waits` 验证状态、耗时阈值、排序、跨范围等待及原始事件跳转。使用 `container(sched=True, sched_only=True, dense_wait_pages=12000, wait_search=True)` 和 `--find-waits=dense` 验证多 CPU 筛选及大结果集排序。
 验证按原始事件顺序查找重调度采样时，用 `container(repeated_child=True, entry_flags=0x04, exit_flags=0x20)` 和 `--find-reschedule`。只带 `0x02` 或缺少字段的样本可用 `--find-reschedule=missing` 验证无结果。
 在密集查找样本中追加 `entry_flags=0x04, exit_flags=0x20`，用 `--dense-search=reschedule` 检查大记录上的计数和入口／返回跳转。
-用 `container(repeated_child=True)` 和 `--compact-toolbar` 验证 640 逻辑像素下的任务、CPU、显示选项和查找控件；同一样本可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
+用 `container(repeated_child=True)` 和 `--compact-toolbar` 验证 640 及 500 逻辑像素下的任务、CPU、显示选项和查找控件；同一样本可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
 
 验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。检查窄窗工具区的 **Inspect**、筛选后的原始行映射、右键菜单，以及返回后保留查找和视口、重载后清除返回入口。可设置 `QT_SCALE_FACTOR=1.25` 复测。
 同一个样本也可用 `--inspect-tree` 验证窄窗布局和精确跳转，以及从调用树打开切片、自动缩放和保留筛选。设置 `FG_CALL_TREE_SCREENSHOT` 可保存窄窗截图。 Use `--inspect-tree` with the same fixture to test compact layout, exact event jumps, selective zoom and filter preservation. Set `FG_CALL_TREE_SCREENSHOT` to save the narrow layout.

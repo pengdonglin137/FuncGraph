@@ -3340,6 +3340,8 @@ public:
             QComboBox::hidePopup();
     }
 
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
 protected:
     bool eventFilter(QObject *object, QEvent *event) override
     {
@@ -4196,13 +4198,17 @@ private:
 
     void adaptToolbar()
     {
-        const bool compact = controls->width() < qMax(900, controls->fontMetrics().horizontalAdvance(QLatin1Char('M')) * 68);
+        const int em = controls->fontMetrics().horizontalAdvance(QLatin1Char('M'));
+        const bool compact = controls->width() < qMax(900, em * 68);
+        const bool tight = controls->width() < qMax(560, em * 36);
+        const int taskLength = tight ? 9 : compact ? 13 : 22;
+        if (task->minimumContentsLength() != taskLength)
+            task->setMinimumContentsLength(taskLength);
         if (compact == compactToolbar)
             return;
         compactToolbar = compact;
         displayMenuButton->menu()->hide();
         displayCombos->setVisible(!compact);
-        task->setMinimumContentsLength(compact ? 13 : 22);
         reportButton->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
         if (returnViewButton)
             returnViewButton->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
