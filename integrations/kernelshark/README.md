@@ -21,6 +21,20 @@ This opens the native UI without generating HTML or requiring `sudo`. With no pa
 
 启动不生成 HTML，也不需要 `sudo`。不传文件时进入启动页，可选最近的记录、按 `Ctrl+O` 打开文件，或恢复上次会话。要直接打开当前目录的文件，请显式传入 `trace.dat`。想跳过启动页直接恢复工作区，传 `--restore-last-session`；没有保存过会话时仍可从启动页选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
 
+### Capture and open / 采集后直接打开
+
+To record locally and inspect immediately, run this from the same checkout as your desktop user:
+
+如果是在本机采集并马上分析，可以用桌面用户从同一仓库运行：
+
+```bash
+./fgcapture --raw --open-kernelshark -d 2 -o sched.dat
+```
+
+Do not add `sudo` in front. The recorder requests elevation only for capture, including any command after `--`; KernelShark opens on success as your desktop user and uses your usual preset. The recording stays on disk; this does not generate HTML or change headless capture defaults.
+
+不要在命令前加 `sudo`。只有采集会提权，包括 `--` 后指定的命令；采集成功后，KernelShark 以桌面用户身份打开，沿用该用户的预设。记录保留在磁盘上，不生成 HTML，也不改变无图形界面的默认采集方式。
+
 ### Application menu / 应用菜单
 
 After building, run this once as your desktop user (no `sudo`). Run it again if you already registered a menu entry before file-manager support was added.

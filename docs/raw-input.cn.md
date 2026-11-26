@@ -15,6 +15,8 @@ fgreport --open sched.dat
 
 `fgcapture --raw` 使用独立 tracefs 实例，停止跟踪后通过 `trace-cmd extract` 导出标准容器，不配置主缓冲区。历史长度受每 CPU 环形缓冲区限制；遇到事件丢失时，缩短采集时间、减少事件或增大 `-b KB`。参见[完整参数](cli.cn.md#二进制内核采集)和可选的 [KernelShark 菜单](../integrations/kernelshark/README.md)。
 
+在已[构建 KernelShark](../integrations/kernelshark/README.md) 的本地桌面，可运行 `./fgcapture --raw --open-kernelshark -d 2 -o sched.dat`，采集完成后直接打开。不要在命令前加 `sudo`：只有采集会提权，包括 `--` 后的被跟踪命令。如果采集端没有图形会话，先在采集端保存文件，再传回桌面打开。
+
 只有内核在独立实例中提供函数根过滤和深度控制时，才能加 `--function-graph -g vfs_read`。不支持时会报错，不会自动改用主缓冲区。若内核只能在主缓冲区配置函数根，可在没有其他跟踪会话的专用测试机上以 root 直接运行：
 
 ```bash

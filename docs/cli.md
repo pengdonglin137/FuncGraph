@@ -92,6 +92,7 @@ Kernel text and mixed capture refuse to record when `tracing_on` is not `0`; the
 | --- | --- |
 | `--raw` | Save a `trace.dat` instead of text. Records system-wide scheduling and available wakeup, blocked-reason, exec and exit events by default. Requires root, tracefs instances and `trace-cmd`. |
 | `-o FILE` / `--output FILE` | New destination, default `trace.dat`; never overwrites. |
+| `--open-kernelshark` | Capture via `sudo`, then open the saved trace in the bundled KernelShark as your desktop user. Run without `sudo` from a graphical session with KernelShark already built. A nonzero capture or workload status skips the launch. |
 | `-d SECONDS` | Time to record without a command (default 1; accepts decimals). |
 | `-- COMMAND ARGS...` | Alternative to `-d`; the command runs with the capture process's privileges and sets duration, not a PID filter. A failed workload keeps a successfully exported trace and returns the workload status. |
 | `-b KB` | Ring buffer size per CPU in KiB; defaults to the kernel's instance size. A full buffer can overwrite older entries. |

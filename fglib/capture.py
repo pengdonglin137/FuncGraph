@@ -329,8 +329,11 @@ def tracefs_root():
 
 
 def raw_parser():
-    result = argparse.ArgumentParser(prog='fgcapture --raw', description='Record a trace-cmd container.')
+    result = argparse.ArgumentParser(prog='fgcapture --raw', description='Record a trace-cmd container.',
+                                     allow_abbrev=False)
     result.add_argument('-o', '--output', default='trace.dat', help='new output file (default trace.dat)')
+    result.add_argument('--open-kernelshark', action='store_true',
+                        help='capture via sudo, then open KernelShark as the desktop user; do not run this with sudo')
     result.add_argument('-d', metavar='SECONDS', help='record this long without a command (default 1)')
     result.add_argument('-b', type=positive, metavar='KB', help='per-CPU buffer size; default is the kernel instance size')
     result.add_argument('-e', '--event', action='append', default=[], metavar='SYSTEM:EVENT',
@@ -342,6 +345,35 @@ def raw_parser():
     result.add_argument('command', nargs=argparse.REMAINDER,
                         help='-- command [arguments...]; the command sets duration, not the PID filter')
     return result
+
+
+def capture_and_open_kernelshark(arguments, output):
+    if os.geteuid() == 0:
+        raise OSError('run --open-kernelshark as your desktop user, without sudo; only the capture is elevated')
+    if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        raise OSError('--open-kernelshark requires a graphical session; omit it to capture without opening a window')
+    sudo = shutil.which('sudo')
+    if not sudo:
+        raise OSError('sudo is required for --open-kernelshark to elevate only the capture')
+    launcher = Path(__file__).resolve().parent.parent / 'fgreport'
+    if not os.access(launcher, os.X_OK):
+        launcher = shutil.which('fgreport')
+    if not launcher:
+        raise OSError('fgreport not found; run ./fgcapture from a FuncGraph checkout with KernelShark built')
+    launcher = str(launcher)
+    capture_entry = str(Path(sys.argv[0]).absolute())
+    with subprocess.Popen([sudo, '--', capture_entry, *arguments]) as process:
+        try:
+            status = process.wait()
+        except KeyboardInterrupt:
+            return 130
+    if status:
+        return status if status > 0 else 128 - status
+    print(f'fgcapture: opening KernelShark with {shlex.quote(str(output))}', file=sys.stderr)
+    try:
+        os.execv(launcher, [launcher, 'kernelshark', '--', str(output)])
+    except OSError as error:
+        raise OSError(f'could not start KernelShark; recording retained at {output}: {error}') from error
 
 
 def configure_raw(args, instance):
@@ -401,6 +433,10 @@ def record_raw(arguments):
             duration = 0
         if not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', args.d) or not math.isfinite(duration) or duration <= 0:
             parser.error('-d must be a positive number of seconds')
+    output = Path(args.output).absolute()
+    if args.open_kernelshark:
+        forwarded = [value for value in arguments[:boundary] if value != '--open-kernelshark']
+        return capture_and_open_kernelshark(forwarded + arguments[boundary:], output)
     recorder = shutil.which(args.trace_cmd_bin or 'trace-cmd')
     if recorder is None:
         raise OSError('trace-cmd not found; install it or select it with --trace-cmd-bin')
@@ -409,7 +445,6 @@ def record_raw(arguments):
     root = tracefs_root()
     if not (root / 'instances').is_dir():
         raise OSError('raw capture requires tracefs buffer instances; refusing to use the top-level buffer')
-    output = Path(args.output).absolute()
     if os.path.lexists(output):
         raise OSError('refusing to overwrite an existing capture: ' + str(output))
     instance = 'funcgraph-' + secrets.token_hex(8)
@@ -458,6 +493,8 @@ def main(argv=None):
                 return record_raw(arguments)
             except CaptureInterrupted as error:
                 return 128 + error.signum
+        if '--open-kernelshark' in prefix:
+            raise OSError('--open-kernelshark requires --raw')
         if not any(value in prefix for value in ('--user', '--mixed', '--help', '-h')):
             return kernel_command(arguments)
         args = parser().parse_args(arguments)

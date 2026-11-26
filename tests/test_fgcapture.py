@@ -1,8 +1,11 @@
 """fgcapture.sh: static checks (capturing itself needs root + tracefs; tested manually on a Pi 4)."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -101,6 +104,69 @@ class RawCaptureTest(unittest.TestCase):
                 self.assertEqual(operations[0], ['sleep', '.5'])
                 self.assertEqual(result, 1)
                 self.assertFalse(self.output.exists())
+
+
+class RawDesktopCaptureTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(helpers.ROOT)
+        self.output = Path('--trace with spaces;$.dat').absolute()
+        self.arguments = ['--raw', '--open-kernelshark', '-o=' + self.output.name,
+                          '--', '/bin/echo', '--open-kernelshark', 'argument; not a shell']
+        for patch in (mock.patch.object(capture.os, 'geteuid', return_value=1000),
+                      mock.patch.dict(os.environ, {'DISPLAY': ':42'}, clear=True),
+                      mock.patch.object(capture.shutil, 'which', return_value='/usr/bin/sudo'),
+                      mock.patch.object(sys, 'argv', [str(self.root / 'fgcapture')])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_waits_for_sudo_then_opens_without_sudo_or_changing_the_workload(self):
+        with mock.patch.object(capture.subprocess, 'Popen') as sudo, mock.patch.object(capture.os, 'execv') as viewer:
+            child = sudo.return_value.__enter__.return_value
+
+            def launch(*_):
+                child.wait.assert_called_once_with()
+                sudo.return_value.__exit__.assert_called_once()
+
+            child.wait.return_value = 0
+            viewer.side_effect = launch
+            capture.main(self.arguments)
+        sudo.assert_called_once_with(['/usr/bin/sudo', '--', str(self.root / 'fgcapture'),
+                                      '--raw', *self.arguments[2:]])
+        launcher = str(self.root / 'fgreport')
+        viewer.assert_called_once_with(launcher, [launcher, 'kernelshark', '--', str(self.output)])
+
+    def test_failed_or_interrupted_capture_never_opens_the_viewer(self):
+        for status, expected in ((7, 7), (-15, 143), (KeyboardInterrupt(), 130)):
+            with self.subTest(status=status), mock.patch.object(capture.subprocess, 'Popen') as sudo, \
+                    mock.patch.object(capture.os, 'execv') as viewer:
+                child = sudo.return_value.__enter__.return_value
+                if isinstance(status, KeyboardInterrupt):
+                    child.wait.side_effect = status
+                else:
+                    child.wait.return_value = status
+                self.assertEqual(capture.main(self.arguments), expected)
+                viewer.assert_not_called()
+
+    def test_checks_root_headless_mode_and_raw_before_elevating(self):
+        for euid, display, arguments, hint in (
+                (0, ':42', self.arguments, 'without sudo'),
+                (1000, '', self.arguments, 'requires a graphical session'),
+                (1000, ':42', ['--open-kernelshark'], 'requires --raw')):
+            with self.subTest(hint=hint), mock.patch.object(capture.os, 'geteuid', return_value=euid), \
+                    mock.patch.dict(os.environ, {'DISPLAY': display}), mock.patch.object(capture.subprocess, 'Popen') as sudo, \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(capture.main(arguments), 1)
+                self.assertIn(hint, errors.getvalue())
+                sudo.assert_not_called()
+
+    def test_wayland_and_launch_failure_preserve_the_recording_path(self):
+        with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}, clear=True), \
+                mock.patch.object(capture.subprocess, 'Popen') as sudo, \
+                mock.patch.object(capture.os, 'execv', side_effect=OSError('Exec format error')), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            sudo.return_value.__enter__.return_value.wait.return_value = 0
+            self.assertEqual(capture.main(self.arguments), 1)
+        self.assertIn('recording retained at ' + str(self.output), errors.getvalue())
 
 
 class FgcaptureTest(unittest.TestCase):
