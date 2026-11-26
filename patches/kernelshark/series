@@ -20,3 +20,8 @@
 0020-distinguish-visibility-from-row-changes.patch
 0021-avoid-event-table-content-fit-on-resize.patch
 0022-preview-filtered-original-events.patch
+0023-refresh-event-visibility-without-rebuilding-table.patch
+0024-run-events-search-in-bounded-batches.patch
+0025-adapt-events-search-layout-to-window-width.patch
+0026-unify-events-timeline-follow-navigation.patch
+0027-return-to-details-after-viewing-original-events.patch

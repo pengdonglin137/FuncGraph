@@ -1524,6 +1524,9 @@ public:
 
     void clear()
     {
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+        window->clearTraceDetailsReturn(this);
+#endif
         deferred = {};
         resetSelection();
         setWaitMode(false);
@@ -1558,6 +1561,9 @@ public:
 
     void inspect(const Scan &scan, ssize_t row, bool fromStack = false, bool activate = true)
     {
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+        window->clearTraceDetailsReturn(this);
+#endif
         if (!parentWidget()->isVisible() || (!activate && !isVisible())) {
             resetSelection();
             deferred = DeferredCall{&scan, row};
@@ -1571,6 +1577,9 @@ public:
 
     void inspectWait(const Wait &wait, ssize_t row, const QString &taskLabel, const SwitchOutCall &switchOut, bool activate = true)
     {
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+        window->clearTraceDetailsReturn(this);
+#endif
         if (!parentWidget()->isVisible() || (!activate && !isVisible())) {
             resetSelection();
             deferred = DeferredWait{wait, row, taskLabel, switchOut};
@@ -2600,8 +2609,12 @@ private:
         const auto *data = window->traceDataStore();
         if (row < 0 || row >= data->size())
             return;
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+        window->visitOriginalTraceRow(row, this);
+#else
         window->showTraceDetailsTab(window->viewPtr());
         window->revealTraceRow(row);
+#endif
         if (!(data->rows()[row]->visible & KS_TEXT_VIEW_FILTER_MASK))
             window->statusBar()->showMessage(QString::fromLatin1("The event list filter hides this row."), 5000);
     }

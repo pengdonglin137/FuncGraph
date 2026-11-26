@@ -25,6 +25,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProcess>
+#include <QProgressBar>
 #include <QSignalBlocker>
 #include <QRegularExpression>
 #include <QScreen>
@@ -1527,6 +1528,26 @@ void verifyEventColumnResize(KsMainWindow &window)
             "wide layout did not grow Info when there was room");
     require(table->columnWidth(pid) == customWidth && view->selectedRow() == chosenRow,
             "wide layout lost the manual column width or exact selection");
+#ifdef KS_HAS_DATA_UPDATE_KIND
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    const int stream = data->rows()[chosenRow]->stream_id;
+    const int event = data->rows()[chosenRow]->event_id;
+    data->applyNegEventFilter(stream, {event});
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+    require(proxy && table->columnWidth(pid) == customWidth && view->selectedRow() < 0,
+            "filtering after resizing lost the column width or left a hidden row selected");
+    int count = 0;
+    for (ssize_t row = 0; row < data->size(); ++row) {
+        if (data->rows()[row]->stream_id == stream && data->rows()[row]->event_id == event)
+            continue;
+        require(proxy->mapToSource(proxy->index(count++, 0)).row() == row,
+                "filtering one stream changed an unrelated Events row mapping");
+    }
+    require(table->model()->rowCount() == count, "filtering one stream left unexpected Events rows");
+    data->clearAllFilters();
+    require(table->columnWidth(pid) == customWidth && view->selectedRow() == chosenRow,
+            "clearing filters after resizing lost the width or exact event selection");
+#endif
     qInfo("PASS Events column resize: keep manual width and exact selection (Info %d px narrow, %d px wide)", infoNarrow, infoWide);
 }
 
@@ -3063,6 +3084,85 @@ void inspectFromEvents(KsMainWindow &window, ssize_t row, const QString &actionN
     require(examined, "test did not exercise the native Events menu");
 }
 
+void verifyEventFollow(KsMainWindow &window)
+{
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    auto *model = window.graphPtr()->glPtr()->model();
+    const auto *histo = model->histo();
+    const auto *data = window.traceDataStore();
+    const int last = data->size() - 1;
+    auto *markers = window.traceMarkers();
+    window.showTraceDetailsTab(view);
+    auto *bar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    require(bar && last > 3, "expected Events controls and a trace with several rows");
+    auto *follow = bar->findChild<QCheckBox *>();
+    auto *search = bar->findChild<QLineEdit *>();
+    auto *count = bar->findChild<QLabel *>(QStringLiteral("trace-event-search-count"));
+    const auto columns = bar->findChildren<QComboBox *>();
+    require(follow && search && count && columns.size() == 2, "missing Events search controls");
+    const auto range = [&] { return std::make_pair(histo->min, histo->max); };
+    const auto markerRows = [&] { return std::make_pair(markers->markerAPos(), markers->markerBPos()); };
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(last, DualMarkerState::B);
+    const auto fixedMarkers = markerRows();
+    follow->setChecked(false);
+    window.revealTraceRow(0);
+    const auto beforeBrowse = range();
+    columns.front()->setCurrentText(QStringLiteral("Event"));
+    search->setText(QStringLiteral("funcgraph_entry"));
+    QMetaObject::invokeMethod(search, "returnPressed");
+    int matches = 0;
+    for (int row = 0; row <= last; ++row)
+        matches += data->rows()[row]->event_id == data->rows()[0]->event_id;
+    require(matches > 1, "the follow test needs multiple entry events");
+    waitFor([&] { return count->text() == QStringLiteral("1 / %1").arg(matches); }, "initial search rank is wrong");
+
+    window.activateWindow();
+    table->setFocus(Qt::MouseFocusReason);
+    waitFor([&] { return table->hasFocus(); }, "the Events table did not receive focus");
+    const auto navigate = [&](int key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QKeyEvent press(QEvent::KeyPress, key, modifiers);
+        QApplication::sendEvent(table, &press);
+        QKeyEvent release(QEvent::KeyRelease, key, modifiers);
+        QApplication::sendEvent(table, &release);
+        require(table->hasFocus(), "row navigation took focus away from Events");
+    };
+    navigate(Qt::Key_Down);
+    require(view->selectedRow() == 1 && markerRows() == fixedMarkers && range() == beforeBrowse,
+            "a keyboard selection bypassed Follow in timeline");
+    const auto nextRank = data->rows()[1]->event_id == data->rows()[0]->event_id
+        ? QStringLiteral("2 / %1").arg(matches) : QStringLiteral("%1 found").arg(matches);
+    require(count->text() == nextRank, "keyboard navigation left the old match rank in place");
+    navigate(Qt::Key_End, Qt::ControlModifier);
+    require(view->selectedRow() == last && markerRows() == fixedMarkers && range() == beforeBrowse,
+            "Ctrl+End should browse to the last event without moving the timeline or markers");
+
+    navigate(Qt::Key_Home, Qt::ControlModifier);
+    model->zoomIn(0.93, 0);
+    require(histo->max < data->rows()[last]->ts, "fixture failed to put the target outside the viewport");
+    const auto zoomed = histo->bin_size;
+    inspectFromEvents(window, last, QStringLiteral("trace-event-show-in-timeline"), true, QStringLiteral("Show in timeline"));
+    require(view->selectedRow() == last && histo->min <= data->rows()[last]->ts && histo->max >= data->rows()[last]->ts &&
+            histo->bin_size == zoomed && markerRows() == fixedMarkers && !follow->isChecked(),
+            "an explicit timeline reveal changed zoom, markers, or automatic following");
+
+    follow->setChecked(true);
+    keyPress(Qt::Key_0);
+    navigate(Qt::Key_Home, Qt::ControlModifier);
+    require(view->selectedRow() == 0 && markers->activeMarker()._pos == 0,
+            "Ctrl+Home did not follow the exact first row when automatic following was enabled");
+    QObject observer;
+    int resets = 0;
+    QObject::connect(model, &QAbstractItemModel::modelReset, &observer, [&] { ++resets; });
+    require(data->rows()[1]->ts > histo->min && data->rows()[1]->ts < histo->max,
+            "the next test event must already be inside the timeline viewport");
+    navigate(Qt::Key_Down);
+    require(view->selectedRow() == 1 && markers->activeMarker()._pos == 1 && markers->markerAPos() == 0 && resets == 0,
+            "following an already visible event lost the marker or rebuilt the time model");
+    qInfo("PASS Events follow: keyboard and search ranks, marker-free reveal, zero redundant time-model resets");
+}
+
 void verifyEventInspection(KsMainWindow &window)
 {
     auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
@@ -3295,18 +3395,97 @@ void verifyHostFilters(KsMainWindow &window)
                 "native visibility filtering moved the time range or A/B markers");
     };
 
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+    require(proxy && proxy->sourceModel(), "Events is not backed by a trace proxy");
+    auto *source = proxy->sourceModel();
+    const int indexColumn = source->columnCount() - 8;
+    const int pidColumn = indexColumn + 4;
+    const int customWidth = table->columnWidth(pidColumn) + 94;
+    table->setColumnWidth(pidColumn, customWidth);
+    const QPersistentModelIndex stableRow(source->index(callRow, indexColumn));
+    const auto checkTable = [&] {
+        require(table->columnWidth(pidColumn) == customWidth, "a native filter reset a manually sized column");
+        require(stableRow.isValid() && data->size() == source->rowCount(), "a native filter rebuilt the Events source model");
+        require(table->verticalHeader()->count() == proxy->rowCount(), "a native filter left stale event row sections");
+        int visibleRows = 0;
+        for (ssize_t row = 0; row < data->size(); ++row) {
+            if (!(data->rows()[row]->visible & KS_TEXT_VIEW_FILTER_MASK))
+                continue;
+            require(proxy->mapToSource(proxy->index(visibleRows, indexColumn)).row() == row,
+                    "a native filter lost the mapping to the exact original row");
+            ++visibleRows;
+        }
+        require(proxy->rowCount() == visibleRows, "a native filter left stale event rows");
+    };
+
     data->applyNegEventFilter(stream, {exitId});
     checkTimeline();
-    require(window.viewPtr()->selectedRow() == callRow, "the visible original event was replaced by a marker row");
+    checkTable();
+    require(view->selectedRow() == callRow, "the visible original event was replaced by a marker row");
     data->clearAllFilters();
     checkTimeline();
-    require(window.viewPtr()->selectedRow() == callRow, "clearing filters lost the visible selection");
+    checkTable();
+    require(view->selectedRow() == callRow, "clearing filters lost the visible selection");
     data->applyNegEventFilter(stream, {entryId});
     checkTimeline();
-    require(window.viewPtr()->selectedRow() < 0, "hiding the selected event should not select a different row");
+    checkTable();
+    require(view->selectedRow() < 0, "hiding the selected event should not select a different row");
     data->clearAllFilters();
-    require(window.viewPtr()->selectedRow() == callRow, "unhiding the event did not restore the selected row");
+    checkTable();
+    require(view->selectedRow() == callRow, "unhiding the event did not restore the selected row");
+
+    auto *toolbar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    require(toolbar, "Events has no search toolbar");
+    auto *search = toolbar->findChild<QLineEdit *>();
+    auto *follows = toolbar->findChild<QCheckBox *>();
+    const auto combos = toolbar->findChildren<QComboBox *>();
+    require(search && follows && combos.size() == 2 && combos.front()->itemText(indexColumn) == QStringLiteral("#"),
+            "Events has no row-number search");
+    follows->setChecked(false);
+    combos.front()->setCurrentIndex(indexColumn);
+    search->setText(QString::number(returnRow));
+    const auto startSearch = [&] { require(QMetaObject::invokeMethod(search, "returnPressed"), "could not start Events search"); };
+    auto *countLabel = toolbar->findChild<QLabel *>(QStringLiteral("trace-event-search-count"));
+    auto *progress = toolbar->findChild<QProgressBar *>(QStringLiteral("trace-event-search-progress"));
+    require(countLabel && progress, "Events search has no count or progress indicator");
+    const auto hasOneMatch = [&] {
+        return countLabel->text() == QStringLiteral("1 / 1") && view->selectedRow() == returnRow;
+    };
+    startSearch();
+    waitFor(hasOneMatch, "Events search did not select the expected row before filtering");
+    data->applyNegEventFilter(stream, {entryId, exitId});
+    checkTable();
+    require(!hasOneMatch() && view->selectedRow() < 0, "Events kept a stale search result after filtering");
+    require(search->text() == QString::number(returnRow) && combos.front()->currentIndex() == indexColumn,
+            "filtering cleared the Events search settings");
+    startSearch();
+    waitFor([&] { return countLabel->text() == QStringLiteral("No matches") && view->selectedRow() < 0; },
+            "Events search did not report the missing filtered match");
+    data->clearAllFilters();
+    checkTable();
+    startSearch();
+    waitFor(hasOneMatch, "Events search did not include the restored row");
+
+    combos.back()->setCurrentText(QStringLiteral("full match"));
+    window.showTraceDetailsTab(view);
+    startSearch();
+    const auto progressVisible = [&] { return !progress->isHidden(); };
+    require(progressVisible(), "Events search did not yield before filtering");
+    data->applyNegEventFilter(stream, {exitId});
+    require(!progressVisible() && countLabel->text().isEmpty() && view->selectedRow() < 0,
+            "filtering during search did not cancel results from the old view");
+    checkTable();
+    data->clearAllFilters();
+    startSearch();
+    waitFor(hasOneMatch, "search did not restart after the filter update");
+
+    search->setText(QString::number(callRow));
+    startSearch();
     data->reload();
+    require(!progressVisible() && countLabel->text().isEmpty(), "reloading the trace did not cancel Events search");
+    require(!stableRow.isValid(), "a real row reload did not reset the Events source model");
     require(!depth->isEnabled() && title->text() != name, "a real row reload reused the previous index or details");
     waitFor([&] { return depth->isEnabled(); }, "timeline did not rebuild after a real row reload");
     const auto timeBeforeOffset = data->rows()[0]->ts;
@@ -3314,7 +3493,177 @@ void verifyHostFilters(KsMainWindow &window)
     require(data->rows()[0]->ts == timeBeforeOffset + 10000 && !depth->isEnabled(),
             "changing the clock offset reused a timeline index with stale timestamps");
     waitFor([&] { return depth->isEnabled(); }, "timeline did not rebuild after changing the clock offset");
-    qInfo("PASS host filters: preserve viewport, A/B, CPU/depth, details and exact visible event; rebuild on row/clock updates");
+    qInfo("PASS host filters: preserve timeline state, event columns and exact rows; refresh search and rebuild on row/clock updates");
+}
+
+void verifyDenseEventSearch(KsMainWindow &window, bool compact)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    auto *view = window.viewPtr();
+    window.showTraceDetailsTab(view);
+    auto *toolbar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    require(toolbar && data->size() >= 1000000, "dense Events search needs a million trace rows");
+    const auto combos = toolbar->findChildren<QComboBox *>();
+    auto *search = toolbar->findChild<QLineEdit *>();
+    auto *follows = toolbar->findChild<QCheckBox *>();
+    auto *count = toolbar->findChild<QLabel *>(QStringLiteral("trace-event-search-count"));
+    auto *progress = toolbar->findChild<QProgressBar *>(QStringLiteral("trace-event-search-progress"));
+    auto *pause = toolbar->findChild<QPushButton *>(QStringLiteral("trace-event-search-pause"));
+    auto *resume = toolbar->findChild<QPushButton *>(QStringLiteral("trace-event-search-resume"));
+    require(combos.size() == 2 && search && follows && count && progress && pause && resume,
+            "missing dense Events search controls");
+    const auto centerY = [](const QWidget *widget) { return widget->mapToGlobal(widget->rect().center()).y(); };
+    const auto wide = window.size();
+    if (compact) {
+        window.resize(650, wide.height());
+        waitFor([&] { return view->width() < 720 && search->isVisible() && follows->isVisible() &&
+                             centerY(follows) > centerY(search) + search->height() / 2; },
+                "narrow Events window did not wrap its search controls while keeping them visible");
+    }
+    const int switchType = data->rows()[0]->event_id;
+    const int stream = data->rows()[0]->stream_id;
+    const auto isSwitch = [&](int row) { return data->rows()[row]->event_id == switchType; };
+    int total = 0, last = -1;
+    for (int row = 0; row < data->size(); ++row)
+        if (isSwitch(row)) {
+            ++total;
+            last = row;
+        }
+    require(total > 100000 && last > 0, "fixture has no dense switch events");
+    follows->setChecked(false);
+    combos.front()->setCurrentText(QStringLiteral("Info"));
+    search->setText(QStringLiteral("==>"));
+    view->clearSelection();
+    const auto startSearch = [&] { require(QMetaObject::invokeMethod(search, "returnPressed"), "could not start Events search"); };
+    QTimer heartbeat;
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    heartbeat.setInterval(5);
+    QElapsedTimer gap;
+    int ticks = 0;
+    qint64 longestGap = 0;
+    QObject::connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] {
+        ++ticks;
+        longestGap = std::max(longestGap, gap.restart());
+    });
+    gap.start();
+    heartbeat.start();
+    startSearch();
+    require(!progress->isHidden() && !pause->isHidden() && !search->isReadOnly(),
+            "search did not immediately return control to the UI");
+    waitFor([&] { return progress->isVisible() && pause->isVisible() && progress->value() > 0 && ticks > 0; },
+            "the UI did not show progress and dispatch events during search");
+    if (compact) {
+        const QRect bounds(toolbar->mapToGlobal(QPoint(0, 0)), toolbar->size());
+        QVector<QRect> occupied;
+        for (auto *control : std::array<QWidget *, 7>{search, follows, progress, pause, count, combos.front(), combos.back()}) {
+            const QRect rect(control->mapToGlobal(QPoint(0, 0)), control->size());
+            require(control->isVisible() && bounds.contains(rect) && rect.height() >= control->minimumSizeHint().height(),
+                    "a compact Events search control was clipped");
+            require(std::none_of(occupied.cbegin(), occupied.cend(), [&](const QRect &other) { return rect.intersects(other); }),
+                    "compact Events search controls overlap");
+            occupied.push_back(rect);
+        }
+        require(count->width() >= count->fontMetrics().horizontalAdvance(count->text()), "the compact match count is truncated");
+        const auto screenshot = qEnvironmentVariable("FG_EVENT_SEARCH_SCREENSHOT");
+        if (!screenshot.isEmpty())
+            require(window.grab().save(screenshot), "could not save the compact Events search screenshot");
+    }
+    window.activateWindow();
+    auto *table = view->eventTable();
+    table->setFocus(Qt::MouseFocusReason);
+    waitFor([&] { return table->hasFocus(); }, "the Events table could not receive focus during search");
+    const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    const auto beforeZoom = histo->max - histo->min;
+    keyPress(Qt::Key_W, QStringLiteral("w"));
+    require(histo->max - histo->min < beforeZoom && !progress->isHidden(),
+            "timeline zoom did not work while Events search was running");
+    pause->click();
+    const int pausedAt = progress->value();
+    const int pausedTick = ticks;
+    const auto partial = count->text();
+    waitFor([&] { return ticks > pausedTick + 4; }, "the UI stalled after pausing");
+    require(resume->isVisible() && progress->value() == pausedAt && count->text() == partial,
+            "a paused search kept scanning or lost its matches");
+    resume->click();
+    if (compact) {
+        window.resize(wide);
+        waitFor([&] { return view->width() > 1000 && qAbs(centerY(follows) - centerY(search)) <= 4; },
+                "wide Events window did not put the search controls back on one row");
+        require(search->text() == QStringLiteral("==>") && !follows->isChecked(),
+                "resizing reset the Events search settings");
+    }
+    waitFor([&] { return progress->isHidden(); }, "the resumed search did not finish", 30000);
+    heartbeat.stop();
+    require(view->selectedRow() == 0 && count->text() == QStringLiteral("1 / %1").arg(total),
+            "resuming lost or duplicated matching trace rows");
+    for (auto *button : toolbar->findChildren<QPushButton *>())
+        if (button->text() == QStringLiteral("Prev"))
+            button->click();
+    require(view->selectedRow() == last && count->text() == QStringLiteral("%1 / %1").arg(total),
+            "Prev did not wrap to the exact last match");
+    startSearch();
+    require(view->selectedRow() == 0, "Next did not wrap to the exact first match");
+
+    search->setText(QStringLiteral("==> worker"));
+    startSearch();
+    require(!progress->isHidden(), "a new search did not begin");
+    search->setText(QStringLiteral("==>"));
+    require(progress->isHidden() && count->text().isEmpty(), "editing the query did not cancel the running search");
+    startSearch();
+    data->applyNegEventFilter(stream, {switchType});
+    require(progress->isHidden() && count->text().isEmpty(), "filtering did not stop the running search");
+    startSearch();
+    waitFor([&] { return progress->isHidden() && count->text() == QStringLiteral("No matches"); },
+            "the new search reused rows from before filtering", 30000);
+    qInfo("PASS %s Events search: %d matches; %d UI ticks during search, longest %lld ms gap",
+          compact ? "compact" : "dense", total, ticks, static_cast<long long>(longestGap));
+}
+
+void verifyDenseEventFilters(KsMainWindow &window)
+{
+    auto *data = const_cast<KsDataStore *>(window.traceDataStore());
+    auto *view = window.viewPtr();
+    auto *table = view->eventTable();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+    require(proxy && data->size() >= 1000000 && proxy->rowCount() == data->size(),
+            "dense Events filter needs a million initially visible rows");
+    const int stream = data->rows()[0]->stream_id;
+    const int hiddenEvent = data->rows()[0]->event_id;
+    int first = -1, last = -1, visibleRows = 0;
+    for (int row = 0; row < data->size(); ++row)
+        if (data->rows()[row]->event_id != hiddenEvent) {
+            if (first < 0)
+                first = row;
+            last = row;
+            ++visibleRows;
+        }
+    require(visibleRows >= 100000 && data->size() - visibleRows >= 100000,
+            "dense Events filter needs many matching and nonmatching events");
+    window.revealTraceRow(last);
+    QApplication::processEvents();
+    QElapsedTimer timer;
+    QVector<double> filterTimes, clearTimes;
+    for (int trial = 0; trial < 5; ++trial) {
+        timer.start();
+        data->applyNegEventFilter(stream, {hiddenEvent});
+        QApplication::processEvents();
+        filterTimes.push_back(timer.nsecsElapsed() / 1.e6);
+        require(proxy->rowCount() == visibleRows && table->verticalHeader()->count() == visibleRows &&
+                proxy->mapToSource(proxy->index(0, 0)).row() == first &&
+                proxy->mapToSource(proxy->index(visibleRows - 1, 0)).row() == last && view->selectedRow() == last,
+                "dense Events filter left stale row geometry, mapping or selection");
+
+        timer.restart();
+        data->clearAllFilters();
+        QApplication::processEvents();
+        clearTimes.push_back(timer.nsecsElapsed() / 1.e6);
+        require(proxy->rowCount() == data->size() && table->verticalHeader()->count() == data->size() &&
+                view->selectedRow() == last, "clearing a dense filter did not restore the Events table");
+    }
+    std::sort(filterTimes.begin(), filterTimes.end());
+    std::sort(clearTimes.begin(), clearTimes.end());
+    qInfo("PASS dense Events filters: %zd rows, %d visible; filter p50 %.1f ms, clear p50 %.1f ms",
+          data->size(), visibleRows, filterTimes[2], clearTimes[2]);
 }
 
 void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool childActive)
@@ -3583,8 +3932,26 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     const int filteredCount = table->model()->rowCount();
     inspectFromEvents(window, entry, QStringLiteral("funcgraph-inspect-event"));
     waitFor([&] { return details->isVisible(); }, "could not inspect the visible entry");
+    auto *titleLabel = details->findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    require(titleLabel, "missing inspected function title");
+    const auto inspectedTitle = titleLabel->text();
     requestReturn();
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(back && back->isVisible() && back->text() == QStringLiteral("Back to Selection Details"),
+            "the filtered original event has no return to its inspection");
     require(table->model()->rowCount() == filteredCount, "the preview inserted an exception into the filtered table");
+    fields->selectAll();
+    data->applyNegEventFilter(stream, {exitId});
+    require(preview->isVisible() && back->isVisible() && fields->selectedText() == fields->text(),
+            "a filter that kept the event hidden reset the preview text selection");
+    const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    back->click();
+    require(details->isVisible() && back->isHidden() && titleLabel->text() == inspectedTitle &&
+            std::make_pair(histo->min, histo->max) == range && markers->markerAPos() == 0 && markers->markerBPos() == last,
+            "returning from a hidden event changed the inspection, viewport, or markers");
+    window.showTraceDetailsTab(view);
+    require(preview->isVisible() && back->isHidden(), "returning changed the event preview or left a stale back action");
     data->clearAllFilters();
     require(preview->isHidden() && view->selectedRow() == returned, "clearing filters did not restore the exact return row");
 
@@ -3600,7 +3967,8 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     require(preview->isHidden() && view->selectedRow() == 0, "choosing another event did not dismiss the preview");
     requestReturn();
     window.loadDataFile(trace);
-    require(preview->isHidden() && fields->text().isEmpty(), "trace reload kept an original event from the old data");
+    require(preview->isHidden() && back->isHidden() && fields->text().isEmpty(),
+            "trace reload kept an original event or return path from the old data");
     qInfo("PASS filtered Original events: exact preview, unchanged filters/A/B, restoration, dismissal and reload");
 }
 #endif
@@ -4163,10 +4531,17 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
                 "failed to save compact wait details screenshot");
     }
 
+    window.activateWindow();
+    events->setFocus(Qt::TabFocusReason);
+    waitFor([&] { return events->hasFocus(); }, "could not focus the wait event list before visiting the raw event");
     clickTraceLink(events, QStringLiteral("trace-event:%1").arg(wake));
     require(window.viewPtr()->isVisible() && selected() == wake, "wake-up link did not reveal the original event");
+    auto *backFromEvent = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(backFromEvent && backFromEvent->isVisible(), "the wait event did not offer a return to its details");
+    backFromEvent->click();
+    require(details->isVisible() && events->isVisible() && events->hasFocus() && backFromEvent->isHidden() && selected() == wake,
+            "returning from a wake-up event did not preserve the active wait pane, focus, or raw row");
     window.resize(wide);
-    window.showTraceDetailsTab(details);
     waitFor([&] { return waitTabs->count() == 1 && eventTabs->count() == 1; }, "wide wait did not restore both panes");
     require(columns->sizes().at(0) > columns->sizes().at(1), "wide wait did not restore the resized divider");
     graph->setFocus(Qt::TabFocusReason);
@@ -4577,6 +4952,16 @@ done
             window.close();
             return;
         }
+        if (option == QStringLiteral("--dense-event-filters")) {
+            verifyDenseEventFilters(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--dense-event-search") || option == QStringLiteral("--compact-event-search")) {
+            verifyDenseEventSearch(window, option == QStringLiteral("--compact-event-search"));
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--filtered-original-event")) {
             verifyFilteredOriginalEvent(window, QString::fromLocal8Bit(argv[2]));
             window.close();
@@ -4584,6 +4969,11 @@ done
         }
         if (option == QStringLiteral("--inspect-event")) {
             verifyEventInspection(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--event-follow")) {
+            verifyEventFollow(window);
             window.close();
             return;
         }

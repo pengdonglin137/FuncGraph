@@ -1,0 +1,1041 @@
+diff --git a/src/KsModels.cpp b/src/KsModels.cpp
+index 88fd0f8415e1..38466f7f9f67 100644
+--- a/src/KsModels.cpp
++++ b/src/KsModels.cpp
+@@ -17,7 +17,6 @@
+ /** Create a default (empty) KsFilterProxyModel object. */
+ KsFilterProxyModel::KsFilterProxyModel(QObject *parent)
+ : QSortFilterProxyModel(parent),
+-  _searchStop(false),
+   _source(nullptr)
+ {}
+ 
+@@ -48,198 +47,9 @@ void KsFilterProxyModel::setSource(KsViewModel *s)
+ 	_source = s;
+ }
+ 
+-size_t KsFilterProxyModel::_search(int column,
+-				   const QString &searchText,
+-				   search_condition_func cond,
+-				   QList<int> *matchList,
+-				   int step,
+-				   int first, int last,
+-				   QProgressBar *pb,
+-				   QLabel *l,
+-				   int *lastRowSearched,
+-				   bool notify)
+-{
+-	int index, row, nRows(last - first + 1);
+-	int milestone(1), pbCount(1);
+-	QString item;
+-
+-	if (nRows > KS_PROGRESS_BAR_MAX)
+-		milestone = pbCount = nRows / (KS_PROGRESS_BAR_MAX - step -
+-					       _searchProgress);
+-	else
+-		_searchProgress = KS_PROGRESS_BAR_MAX - nRows;
+-
+-	/* Loop over the items of the proxy model. */
+-	for (index = first; index <= last; index += step) {
+-		/*
+-		 * Use the index of the proxy model to retrieve the value
+-		 * of the row number in the base model.
+-		 */
+-		row = mapRowFromSource(index);
+-		item = _source->getValueStr(column, row);
+-		if (cond(searchText, item))
+-			matchList->append(row);
+-
+-		if (_searchStop) {
+-			if (lastRowSearched)
+-				*lastRowSearched = index;
+-
+-			if (notify)
+-				_pbCond.notify_one();
+-
+-			break;
+-		}
+-
+-		/* Deal with the Progress bar of the seatch. */
+-		if ((index - first) >= milestone) {
+-			milestone += pbCount;
+-			if (notify) {
+-				/*
+-				 * This is a multi-threaded search. Notify
+-				 * the main thread to update the progress bar.
+-				 */
+-				std::lock_guard<std::mutex> lk(_mutex);
+-				++_searchProgress;
+-				_pbCond.notify_one();
+-			} else {
+-				if (pb) {
+-					pb->setValue(pb->value() + 1);
+-					++_searchProgress;
+-				}
+-
+-				if (l)
+-					l->setText(QString(" %1").arg(matchList->count()));
+-
+-				QApplication::processEvents();
+-			}
+-		}
+-	}
+-
+-	return index;
+-}
+-
+-/** @brief Search the content of the table for a data satisfying an abstract
+- *	   condition.
+- *
+- * @param column: The number of the column to search in.
+- * @param searchText: The text to search for.
+- * @param cond: Matching condition function.
+- * @param matchList: Output location for a list containing the row indexes of
+- *		     the cells satisfying matching condition.
+- * @param pb: Input location for a Progressbar used to visualize the progress
+- *	      of the search.
+- * @param l: Input location for a label used to show the number of cells found.
+- *
+- * @returns The number of cells satisfying the matching condition.
+- */
+-size_t KsFilterProxyModel::search(int column,
+-				  const QString &searchText,
+-				  search_condition_func cond,
+-				  QList<int> *matchList,
+-				  QProgressBar *pb,
+-				  QLabel *l)
+-{
+-	int nRows = rowCount({});
+-	_search(column,
+-		searchText,
+-		cond,
+-		matchList,
+-		1,		// step
+-		0,		// first
+-		nRows - 1,	// last
+-		pb,
+-		l,
+-		nullptr,
+-		false);
+-
+-	return matchList->count();
+-}
+-
+-/** @brief Search the content of the table for a data satisfying an abstract
+- *	   condition.
+- *
+- * @param sm: Input location for the Search State machine object.
+- * @param matchList: Output location for a list containing the row indexes of
+- *
+- * @returns The number of cells satisfying the matching condition.
+- */
+-size_t KsFilterProxyModel::search(KsSearchFSM *sm, QList<int> *matchList)
+-{
+-	int nRows = rowCount({});
+-
+-	_search(sm->column(),
+-		sm->searchText(),
+-		sm->condition(),
+-		matchList,
+-		1,				// step
+-		sm->_lastRowSearched + 1,	// first
+-		nRows - 1,			// last
+-		&sm->_searchProgBar,
+-		&sm->_searchCountLabel,
+-		&sm->_lastRowSearched,
+-		false);
+-
+-	return matchList->count();
+-}
+-
+-/** @brief Search the content of the table for a data satisfying an abstract
+- *	   condition.
+- *
+- * @param column: The number of the column to search in.
+- * @param searchText: The text to search for.
+- * @param cond: Matching condition function.
+- * @param step: The step used by the thread of the search when looping over
+- *		the data.
+- * @param first: Row index specifying the position inside the table from
+- *		 where the search starts.
+- * @param last:  Row index specifying the position inside the table from
+- *		 where the search ends.
+- * @param lastRowSearched: Output location for parameter showing the index of
+- *			   the last searched item (data row).
+- * @param notify: Input location for flag specifying if the search has to
+- *		  notify the main thread when to update the progress bar.
+- *
+- * @returns A list containing the row indexes of the cells satisfying matching
+- *	    condition.
+- */
+-QList<int> KsFilterProxyModel::searchThread(int column,
+-					    const QString &searchText,
+-					    search_condition_func cond,
+-					    int step,
+-					    int first,
+-					    int last,
+-					    int *lastRowSearched,
+-					    bool notify)
+-{
+-	QList<int> matchList;
+-	_search(column,
+-		searchText,
+-		cond,
+-		&matchList,
+-		step,
+-		first,
+-		last,
+-		nullptr,
+-		nullptr,
+-		lastRowSearched,
+-		notify);
+-
+-	return matchList;
+-}
+-
+ int KsFilterProxyModel::mapRowFromSource(int r) const
+ {
+-	/*
+-	 * This works because the row number is shown in column
+-	 * TRACE_VIEW_COL_INDEX (or TRACE_VIEW_COL_INDEX - 1 in the case when
+-	 * the Stream Id column is hidden).
+-	 */
+-	int column = KsViewModel::TRACE_VIEW_COL_INDEX;
+-
+-	if(_source->singleStream())
+-		column--;
+-
+-	return this->data(this->index(r, column)).toInt();
++	return mapToSource(index(r, 0)).row();
+ }
+ 
+ /** Create default (empty) KsViewModel object. */
+diff --git a/src/KsModels.hpp b/src/KsModels.hpp
+index 2883ce32341f..a59e541afff2 100644
+--- a/src/KsModels.hpp
++++ b/src/KsModels.hpp
+@@ -12,10 +12,6 @@
+ #ifndef _KS_MODELS_H
+ #define _KS_MODELS_H
+ 
+-// C++11
+-#include <mutex>
+-#include <condition_variable>
+-
+ // Qt
+ #include <QAbstractTableModel>
+ #include <QSortFilterProxyModel>
+@@ -179,72 +175,15 @@ public:
+ 
+ 	void setSource(KsViewModel *s);
+ 
+-	size_t search(int column,
+-		      const QString &searchText,
+-		      search_condition_func cond,
+-		      QList<int> *matchList,
+-		      QProgressBar *pb = nullptr,
+-		      QLabel *l = nullptr);
+-
+-	size_t search(KsSearchFSM *sm, QList<int> *matchList);
+-
+-	QList<int> searchThread(int column,
+-				const QString &searchText,
+-				search_condition_func cond,
+-				int step,
+-				int first,
+-				int last,
+-				int *lastRowSearched,
+-				bool notify);
+-
+-	/** Get the progress of the search. */
+-	int searchProgress() const {return _searchProgress;}
+-
+-	/** Reset the progress value of the search. */
+-	void searchReset() {
+-		_searchProgress = 0;
+-		_searchStop = false;
+-	}
+-
+-	/**
+-	 * Use the "row" index in the Proxy model to retrieve the "row" index
+-	 * in the source model.
+-	 */
++	/** Map a visible table row to its original trace row. */
+ 	int mapRowFromSource(int r) const;
+ 
+ 	/** Get the source model. */
+ 	KsViewModel *source() {return _source;}
+ 
+-	/**
+-	 * A condition variable used to notify the main thread to update the
+-	 * search progressbar.
+-	 */
+-	std::condition_variable	_pbCond;
+-
+-	/** A mutex used by the condition variable. */
+-	std::mutex		_mutex;
+-
+-	/** A flag used to stop the serch for all threads. */
+-	bool			_searchStop;
+-
+ private:
+-	int			_searchProgress;
+-
+-	/** Trace data array. */
+-	kshark_entry		**_data;
+-
+-	KsViewModel	 	*_source;
+-
+-	size_t _search(int column,
+-		       const QString &searchText,
+-		       search_condition_func cond,
+-		       QList<int> *matchList,
+-		       int step,
+-		       int first, int last,
+-		       QProgressBar *pb,
+-		       QLabel *l,
+-		       int *lastRowSearched,
+-		       bool notify);
++	kshark_entry **_data;
++	KsViewModel *_source;
+ };
+ 
+ /**
+diff --git a/src/KsSearchFSM.cpp b/src/KsSearchFSM.cpp
+index a5f3682cd457..778826320b93 100644
+--- a/src/KsSearchFSM.cpp
++++ b/src/KsSearchFSM.cpp
+@@ -38,7 +38,6 @@ static bool noCond(const QString &searchText, const QString &itemText)
+ /** Create a Finite-state machine for searching. */
+ KsSearchFSM::KsSearchFSM(QWidget *parent)
+ : _currentState(new NotDone),
+-  _lastRowSearched(0),
+   _searchProgBar(parent),
+   _searchCountLabel("", parent),
+   _columnComboBox(parent),
+@@ -46,9 +45,8 @@ KsSearchFSM::KsSearchFSM(QWidget *parent)
+   _searchLineEdit(parent),
+   _prevButton("Prev", parent),
+   _nextButton("Next", parent),
+-  _searchRestartButton(QIcon::fromTheme("media-playback-start"), "", parent),
+-//   _searchStopButton(QIcon::fromTheme("media-playback-pause"), "", parent),
+-  _searchStopButton(QIcon::fromTheme("process-stop"), "", parent),
++  _searchRestartButton(parent),
++  _searchStopButton(parent),
+   _cond(nullptr),
+   _pbAction(nullptr),
+   _searchStopAction(nullptr),
+@@ -61,6 +59,16 @@ KsSearchFSM::KsSearchFSM(QWidget *parent)
+ 
+ 	_searchProgBar.setMaximumWidth(FONT_WIDTH * 10);
+ 	_searchProgBar.setRange(0, KS_PROGRESS_BAR_MAX);
++	_searchCountLabel.setObjectName(QStringLiteral("trace-event-search-count"));
++	_searchProgBar.setObjectName(QStringLiteral("trace-event-search-progress"));
++	_searchStopButton.setObjectName(QStringLiteral("trace-event-search-pause"));
++	_searchStopButton.setIcon(style()->standardIcon(QStyle::SP_MediaPause));
++	_searchStopButton.setToolTip(tr("Pause event search"));
++	_searchStopButton.setAccessibleName(_searchStopButton.toolTip());
++	_searchRestartButton.setObjectName(QStringLiteral("trace-event-search-resume"));
++	_searchRestartButton.setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
++	_searchRestartButton.setToolTip(tr("Resume event search"));
++	_searchRestartButton.setAccessibleName(_searchRestartButton.toolTip());
+ 
+ 	_selectComboBox.addItem("contains");
+ 	_selectComboBox.addItem("full match");
+@@ -125,30 +133,16 @@ void KsSearchFSM::updateCondition()
+ 
+ void KsSearchFSM ::_lockSearchPanel(bool lock)
+ {
+-	_columnComboBox.setEnabled(!lock);
+-	_selectComboBox.setEnabled(!lock);
+-	_searchLineEdit.setReadOnly(lock);
+ 	_prevButton.setEnabled(!lock);
+ 	_nextButton.setEnabled(!lock);
+-// 	_graphFollowsCheckBox.setEnabled(!lock);
+ }
+ 
+ /** Act according to the provided input. */
+ void NotDone::handleInput(KsSearchFSM* sm, sm_input_t input)
+ {
+-	int column = sm->column();
+-	if (sm->_columnComboBox.findText(">>", Qt::MatchContains) < 0) {
+-		/*
+-		 * If only one Data stream (file) is loaded, the ">>" column
+-		 * (TRACE_VIEW_COL_STREAM) is not shown. The column index has
+-		 * to be corrected.
+-		 */
+-		++column;
+-	}
+-
+ 	switch(input) {
+ 	case sm_input_t::Start:
+-		sm->_lastRowSearched = -1;
++		sm->setProgress(0);
+ 		sm->lockSearchPanel();
+ 		sm->updateCondition();
+ 		sm->progressBarVisible(true);
+@@ -175,10 +169,6 @@ void Paused::handleInput(KsSearchFSM* sm, sm_input_t input)
+ 		sm->searchStopVisible(true);
+ 		sm->searchRestartVisible(false);
+ 
+-		if (sm->column() != KsViewModel::TRACE_VIEW_COL_INFO &&
+-		    sm->column() != KsViewModel::TRACE_VIEW_COL_AUX)
+-			sm->_searchCountLabel.setText("");
+-
+ 		sm->changeState(std::shared_ptr<InProgress>(new InProgress));
+ 		break;
+ 
+@@ -216,6 +206,13 @@ void InProgress::handleInput(KsSearchFSM* sm, sm_input_t input)
+ 		sm->progressBarVisible(false);
+ 		sm->changeState(std::shared_ptr<Done>(new Done));
+ 		break;
++	case sm_input_t::Change:
++		lamUnlock();
++		sm->setProgress(0);
++		sm->_searchCountLabel.clear();
++		sm->progressBarVisible(false);
++		sm->changeState(std::shared_ptr<NotDone>(new NotDone));
++		break;
+ 
+ 	default:
+ 		/* Ignore the input. */
+diff --git a/src/KsSearchFSM.hpp b/src/KsSearchFSM.hpp
+index 6a01d61d7705..922c6dbc0d45 100644
+--- a/src/KsSearchFSM.hpp
++++ b/src/KsSearchFSM.hpp
+@@ -166,13 +166,6 @@ public:
+ 	/** Current State of the Finite-state machine for searching. */
+ 	std::shared_ptr<State>	_currentState;
+ 
+-	/**
+-	 * Last row, tested for matching. To be used when restarting the
+-	 * search. Note that the field uses "int" as a type because this
+-	 * is the type supported by the Qt widget (QTableView).
+-	 */
+-	int		_lastRowSearched;
+-
+ //! @cond Doxygen_Suppress
+ 
+ 	QProgressBar	_searchProgBar;
+diff --git a/src/KsTraceViewer.cpp b/src/KsTraceViewer.cpp
+index 3e90d41c8c4e..7c8b5c0e3982 100644
+--- a/src/KsTraceViewer.cpp
++++ b/src/KsTraceViewer.cpp
+@@ -10,9 +10,9 @@
+  */
+ 
+ // C++
+-#include <thread>
+-#include <future>
+-#include <queue>
++#include <algorithm>
++
++#include <QElapsedTimer>
+ 
+ // KernelShark
+ #include "KsQuickContextMenu.hpp"
+@@ -114,8 +114,11 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
+ 	connect(&_searchFSM._searchLineEdit,	&QLineEdit::returnPressed,
+ 		this,				&KsTraceViewer::_search);
+ 
+-	connect(&_searchFSM._searchLineEdit,	&QLineEdit::textEdited,
++	connect(&_searchFSM._searchLineEdit,	&QLineEdit::textChanged,
+ 		this,				&KsTraceViewer::_searchEditText);
++	_searchTimer.setSingleShot(true);
++	_searchTimer.setInterval(1);
++	connect(&_searchTimer, &QTimer::timeout, this, &KsTraceViewer::_searchBatch);
+ 
+ 	/* On the toolbar, add Prev & Next buttons. */
+ 	connect(&_searchFSM._nextButton,	&QPushButton::pressed,
+@@ -279,8 +282,10 @@ void KsTraceViewer::reset()
+ 
+ void KsTraceViewer::_searchReset()
+ {
++	_searchTimer.stop();
++	_searchCursor = 0;
++	_matchList.clear();
+ 	_searchFSM.handleInput(sm_input_t::Change);
+-	_proxyModel.searchReset();
+ }
+ 
+ /** Get the index of the first (top) visible row. */
+@@ -300,14 +305,10 @@ void  KsTraceViewer::setTopRow(size_t r)
+ void KsTraceViewer::update(KsDataStore *data, KsDataStore::UpdateKind kind)
+ {
+ 	if (kind == KsDataStore::UpdateKind::Visibility) {
+-		if (_searching)
+-			_visibilityRefreshPending = true;
+-		else
+-			_refreshVisibility();
++		_refreshVisibility();
+ 		return;
+ 	}
+ 
+-	_visibilityRefreshPending = false;
+ 	_dismissFilteredEvent();
+ 	/* The Proxy model has to be updated first! */
+ 	_proxyModel.fill(data);
+@@ -320,11 +321,8 @@ void KsTraceViewer::update(KsDataStore *data, KsDataStore::UpdateKind kind)
+ 
+ void KsTraceViewer::_refreshVisibility()
+ {
+-	_visibilityRefreshPending = false;
+ 	const ssize_t selected = _filteredRow >= 0 ? _filteredRow : selectedRow();
+ 	_searchReset();
+-	_matchList.clear();
+-	_it = _matchList.end();
+ 	_proxyModel.invalidate();
+ 	if (selected >= 0)
+ 		revealRow(selected);
+@@ -390,126 +388,85 @@ void KsTraceViewer::_graphFollowsChanged(int state)
+ 
+ void KsTraceViewer::_search()
+ {
+-	if (_searching)
+-		return;
+-
+-	if (!_searchDone()) {
+-		/*
+-		 * The search is not done. This means that the search settings
+-		 * have been modified since the last time we searched.
+-		 */
+-		_matchList.clear();
+-		_searchItems();
+-
+-		if (!_matchList.empty()) {
+-			showRow(*_it, true);
+-
+-			if (_graphFollows)
+-				emit select(*_it); // Send a signal to the Graph widget.
+-		}
+-	} else {
+-		/*
+-		 * If the search is done, pressing "Enter" is equivalent
+-		 * to pressing "Next" button.
+-		 */
+-		this->_next();
+-	}
++	_next();
+ }
+ 
+ void KsTraceViewer::_next()
+ {
+-	if (_searching)
+-		return;
+-
+-	if (!_searchDone()) {
+-		_search();
+-		return;
+-	}
+-
+-	if (!_matchList.empty()) { // Items have been found.
+-		int row = selectedRow();
+-		/*
+-		 * The iterator can only be at the selected row or if the
+-		 * selected row is not a match at the first matching row after
+-		 * the selected one.
+-		 */
+-		if (*_it == row) {
+-			++_it; // Move the iterator.
+-			if (_it == _matchList.end()) {
+-				/*
+-				 * This is the last item of the list.
+-				 * Go back to the beginning.
+-				 */
+-				_it = _matchList.begin();
+-			}
+-		}
+-
+-		// Select the row of the item.
+-		showRow(*_it, true);
+-
+-		if (_graphFollows)
+-			emit select(*_it); // Send a signal to the Graph widget.
+-	}
+-
+-	_updateSearchCount();
++	_startSearch(false);
+ }
+ 
+ void KsTraceViewer::_prev()
+ {
+-	if (_searching)
+-		return;
+-
+-	if (!_searchDone()) {
+-		_search();
+-		return;
+-	}
+-
+-	if (!_matchList.empty()) { // Items have been found.
+-		if (_it == _matchList.begin()) {
+-			// This is the first item of the list. Go to the last item.
+-			_it = _matchList.end() - 1;
+-		} else {
+-			--_it; // Move the iterator.
+-		}
+-
+-		// Select the row of the item.
+-		showRow(*_it, true);
++	_startSearch(true);
++}
+ 
+-		if (_graphFollows)
+-			emit select(*_it); // Send a signal to the Graph widget.
++void KsTraceViewer::_startSearch(bool backward)
++{
++	switch (_searchFSM.getState()) {
++	case search_state_t::NotDone_s:
++		_searchText = _searchFSM.searchText();
++		_searchColumn = _searchFSM.column();
++		if (_searchText.isEmpty() || _searchColumn < 0)
++			return;
++		_searchBackward = backward;
++		_searchFSM.handleInput(sm_input_t::Start);
++		_searchTimer.start();
++		break;
++	case search_state_t::Done_s:
++	case search_state_t::Paused_s:
++		_showSearchMatch(backward);
++		break;
++	default:
++		break;
+ 	}
+-
+-	_updateSearchCount();
+ }
+ 
+-void KsTraceViewer::_updateSearchCount()
++void KsTraceViewer::_showSearchMatch(bool backward)
+ {
+-	int index, total;
+-	QString countText;
+-
+ 	if (_matchList.isEmpty())
+ 		return;
+ 
+-	index = _it - _matchList.begin();
+-	total =_matchList.count();
++	const int row = selectedRow();
++	auto begin = _matchList.cbegin(), end = _matchList.cend();
++	auto match = backward ? std::lower_bound(begin, end, row) :
++				std::upper_bound(begin, end, row);
++	if (backward)
++		match = (match == begin ? end : match) - 1;
++	else if (match == end)
++		match = begin;
++	const int found = *match;
++	showRow(found, true);
++	_updateSearchCount();
++	if (_graphFollows)
++		emit select(found);
++}
+ 
+-	countText = QString(" %1 / %2").arg(index + 1).arg(total);
+-	_searchFSM._searchCountLabel.setText(countText);
++void KsTraceViewer::_updateSearchCount()
++{
++	const int row = selectedRow();
++	const auto begin = _matchList.cbegin(), end = _matchList.cend();
++	const auto match = std::lower_bound(begin, end, row);
++	if (match != end && *match == row) {
++		_searchFSM._searchCountLabel.setText(QStringLiteral("%1 / %2").arg(match - begin + 1).arg(_matchList.size()));
++	} else {
++		_searchFSM._searchCountLabel.setText(tr("%1 found").arg(_matchList.size()));
++	}
+ }
+ 
+ void KsTraceViewer::_searchStop()
+ {
+-	_proxyModel._searchStop = true;
++	_searchTimer.stop();
+ 	_searchFSM.handleInput(sm_input_t::Stop);
++	_updateSearchCount();
+ }
+ 
+ void KsTraceViewer::_searchContinue()
+ {
+-	if (_searching)
++	if (_searchFSM.getState() != search_state_t::Paused_s)
+ 		return;
+-
+-	_proxyModel._searchStop = false;
+-	_searchItems();
++	_searchFSM.handleInput(sm_input_t::Start);
++	_searchTimer.start();
+ }
+ 
+ void KsTraceViewer::_clicked(const QModelIndex& i)
+@@ -520,10 +477,9 @@ void KsTraceViewer::_clicked(const QModelIndex& i)
+ 	 */
+ 	size_t row = _proxyModel.mapRowFromSource(i.row());
+ 
+-	if (!_searching && _searchDone() && _matchList.count()) {
+-		_setSearchIterator(row);
++	if (_searchFSM.getState() == search_state_t::Done_s ||
++	    _searchFSM.getState() == search_state_t::Paused_s)
+ 		_updateSearchCount();
+-	}
+ 
+ 	if (_graphFollows)
+ 		emit select(row); // Send a signal to the Graph widget.
+@@ -657,11 +613,9 @@ void KsTraceViewer::markSwitch()
+ 		_view.clearSelection();
+ 	}
+ 
+-	row = selectedRow();
+-	if (row >= 0) {
+-		_setSearchIterator(row);
++	if (_searchFSM.getState() == search_state_t::Done_s ||
++	    _searchFSM.getState() == search_state_t::Paused_s)
+ 		_updateSearchCount();
+-	}
+ }
+ 
+ /**
+@@ -741,242 +695,47 @@ void KsTraceViewer::_resizeToContents()
+ 	_fitInfoColumn();
+ }
+ 
+-//! @cond Doxygen_Suppress
+-
+-#define KS_SEARCH_SHOW_PROGRESS_MIN 100000
+-
+-//! @endcond
+-
+-size_t KsTraceViewer::_searchItems()
++void KsTraceViewer::_searchBatch()
+ {
+-	int column = _searchFSM._columnComboBox.currentIndex();
+-	QString searchText = _searchFSM._searchLineEdit.text();
+-	int count, dataRow, columnIndex = column;
+-
+-	if (_model.singleStream()) {
+-		/*
+-		 * If only one Data stream (file) is loaded, the first column
+-		 * (TRACE_VIEW_COL_STREAM) is not shown. The column index has
+-		 * to be corrected.
+-		 */
+-		++columnIndex;
+-	}
++	if (_searchFSM.getState() != search_state_t::InProgress_s)
++		return;
+ 
+-	if (searchText.isEmpty()) {
+-		/*
+-		 * No text is provided by the user. Most probably this
+-		 * is an accidental key press. */
+-		return 0;
++	const int total = _proxyModel.rowCount();
++	const int limit = _searchCursor + std::min(8192, total - _searchCursor);
++	const auto matches = _searchFSM.condition();
++	QElapsedTimer budget;
++	budget.start();
++	while (_searchCursor < limit) {
++		const int sourceRow = _proxyModel.mapRowFromSource(_searchCursor++);
++		if (matches(_searchText, _model.getValueStr(_searchColumn, sourceRow)))
++			_matchList.append(sourceRow);
++		if (_searchCursor % 32 == 0 && budget.hasExpired(4))
++			break;
+ 	}
+-
+-	_searching = true;
+-	if (_proxyModel.rowCount({}) < KS_SEARCH_SHOW_PROGRESS_MIN) {
+-		/*
+-		 * This is a small data-set. Do a single-threaded search
+-		 * without showing the progress. We will bypass the state
+-		 * switching, hence the search condition has to be updated
+-		 * by hand.
+-		 */
+-		_searchFSM.updateCondition();
+-		_proxyModel.search(column, searchText, _searchFSM.condition(), &_matchList,
+-				   nullptr, nullptr);
+-	} else {
+-		_searchFSM.handleInput(sm_input_t::Start);
+-
+-		if (columnIndex == KsViewModel::TRACE_VIEW_COL_INFO ||
+-		    columnIndex == KsViewModel::TRACE_VIEW_COL_AUX)
+-			_searchItemsST();
+-		else
+-			_searchItemsMT();
++	if (_searchCursor < total) {
++		_searchFSM.setProgress(qint64(_searchCursor) * KS_PROGRESS_BAR_MAX / total);
++		_searchFSM._searchCountLabel.setText(tr("%1 found").arg(_matchList.size()));
++		_searchTimer.start();
++		return;
+ 	}
+ 
+-	_searching = false;
+ 	_searchFSM.handleInput(sm_input_t::Finish);
+-	if (_visibilityRefreshPending) {
+-		_refreshVisibility();
+-		return 0;
+-	}
+-
+-	count = _matchList.count();
+-	if (count == 0) // No items have been found. Do nothing.
+-		return 0;
+-
+-	dataRow = selectedRow();
+-	if (dataRow >= 0) {
+-		_view.clearSelection();
+-		_setSearchIterator(dataRow);
+-		showRow(*_it, true);
+-
+-		if (_graphFollows)
+-			emit select(*_it); // Send a signal to the Graph widget.
+-	} else {
+-		/* Move the iterator to the beginning of the match list. */
+-		_it = _matchList.begin();
+-	}
+-
+-	_updateSearchCount();
+-
+-	return count;
+-}
+-
+-void KsTraceViewer::_setSearchIterator(int row)
+-{
+-	_it = _matchList.begin();
+-	if (_matchList.isEmpty())
++	if (_matchList.isEmpty()) {
++		_searchFSM._searchCountLabel.setText(tr("No matches"));
+ 		return;
+-
+-	/*
+-	 * Move the iterator to the first element of the match list
+-	 * after the selected one.
+-	 */
+-	while (*_it < row) {
+-		++_it;  // Move the iterator.
+-		if (_it == _matchList.end()) {
+-			/*
+-			 * This is the last item of the list. Go back
+-			 * to the beginning.
+-			 */
+-			_it = _matchList.begin();
+-			break;
+-		}
+ 	}
+-}
+-
+-void KsTraceViewer::_searchItemsMT()
+-{
+-	int nThreads = std::thread::hardware_concurrency();
+-	int startFrom, nRows(_proxyModel.rowCount({}));
+-	std::vector<QPair<int, int>> ranges(nThreads);
+-	std::vector<std::future<QList<int>>> maps;
+-	std::mutex lrs_mtx;
+-
+-	auto lamLRSUpdate = [&] (int lastRowSearched) {
+-		std::lock_guard<std::mutex> lock(lrs_mtx);
+-
+-		if (_searchFSM._lastRowSearched > lastRowSearched ||
+-		    _searchFSM._lastRowSearched < 0) {
+-			/*
+-			 * This thread has been slower and processed
+-			 * less data. Take the place where it stopped
+-			 * as a starting point of the next search.
+-			 */
+-			_searchFSM._lastRowSearched = lastRowSearched;
+-		}
+-	};
+-
+-	auto lamSearchMap = [&] (const int first, bool notify) {
+-		int lastRowSearched;
+-		QList<int> list;
+-
+-		list = _proxyModel.searchThread(_searchFSM._columnComboBox.currentIndex(),
+-						_searchFSM._searchLineEdit.text(),
+-						_searchFSM.condition(),
+-						nThreads,
+-						first, nRows - 1,
+-						&lastRowSearched,
+-						notify);
+-
+-		lamLRSUpdate(lastRowSearched);
+ 
+-		return list;
+-	};
+-
+-	using merge_pair_t = std::pair<int, int>;
+-	using merge_container_t = std::vector<merge_pair_t>;
+-
+-	auto lamComp = [] (const merge_pair_t& itemA, const merge_pair_t& itemB) {
+-		return itemA.second > itemB.second;
+-	};
+-
+-	using merge_queue_t = std::priority_queue<merge_pair_t,
+-						  merge_container_t,
+-						  decltype(lamComp)>;
+-
+-	auto lamSearchMerge = [&] (QList<int> &resultList,
+-				   QVector< QList<int> >&mapList) {
+-		merge_queue_t queue(lamComp);
+-		int id, stop(-1);
+-
+-		auto pop = [&] () {
+-			if (queue.size() == 0)
+-				return stop;
+-
+-			auto item = queue.top();
+-			queue.pop();
+-
+-			if (!mapList[item.first].empty()) {
+-				/*
+-				 * Replace the popped item with the next
+-				 * matching item fron the same search thread.
+-				 */
+-				queue.push(std::make_pair(item.first,
+-							  mapList[item.first].front()));
+-				mapList[item.first].pop_front();
+-			}
+-
+-			if (_searchFSM.getState() == search_state_t::Paused_s &&
+-			    item.second > _searchFSM._lastRowSearched) {
+-				/*
+-				 * The search has been paused and we already
+-				 * passed the last row searched by the slowest
+-				 * search thread. Stop here and ignore all
+-				 * following matches found by faster threads.
+-				 */
+-				return stop;
+-			}
+-
+-			return item.second;
+-		};
+-
+-		for (int i = 0; i < mapList.size(); ++i)
+-			if (mapList[i].count()) {
+-				queue.push(std::make_pair(i, mapList[i].front()));
+-				mapList[i].pop_front();
+-			}
+-
+-		id = pop();
+-		while (id >= 0) {
+-			resultList.append(id);
+-			id = pop();
+-		}
+-	};
+-
+-	startFrom = _searchFSM._lastRowSearched + 1;
+-	_searchFSM._lastRowSearched = -1;
+-
+-	/* Start the thread that will update the progress bar. */
+-	maps.push_back(std::async(lamSearchMap,
+-				  startFrom,
+-				  true)); // notify = true
+-
+-	/* Start all other threads. */
+-	for (int r = 1; r < nThreads; ++r)
+-		maps.push_back(std::async(lamSearchMap,
+-					  startFrom + r,
+-					  false)); // notify = false
+-
+-	while (_searchFSM.getState() == search_state_t::InProgress_s &&
+-	       _proxyModel.searchProgress() < KS_PROGRESS_BAR_MAX - nThreads - 1) {
+-		std::unique_lock<std::mutex> lk(_proxyModel._mutex);
+-		_proxyModel._pbCond.wait(lk);
+-		_searchFSM.setProgress(_proxyModel.searchProgress());
+-		QApplication::processEvents();
++	const auto begin = _matchList.cbegin(), end = _matchList.cend();
++	const int row = selectedRow();
++	const auto current = std::lower_bound(begin, end, row);
++	if (current != end && *current == row) {
++		_updateSearchCount();
++		return;
+ 	}
+-
+-	QVector<QList<int>> res;
+-	for (auto &m: maps)
+-		res.append(std::move(m.get()));
+-
+-	lamSearchMerge(_matchList, res);
++	_showSearchMatch(_searchBackward);
+ }
+ 
+-/**
+- * @brief Color (select) the given row in the table, by using the color of the
+- * 	  Passive marker.
+- *
+- * @param row: The row index. If the Passive marker is selected and the input
+- *	        value is negative, the Passive marker will be deselected.
+- */
++/** Color the event row associated with the passive marker. */
+ void KsTraceViewer::passiveMarkerSelectRow(int row)
+ {
+ 	DualMarkerState state = _mState->getState();
+diff --git a/src/KsTraceViewer.hpp b/src/KsTraceViewer.hpp
+index 6ed7b796b373..fdc7d81ee51e 100644
+--- a/src/KsTraceViewer.hpp
++++ b/src/KsTraceViewer.hpp
+@@ -146,12 +146,13 @@ private:
+ 	QCheckBox	_graphFollowsCheckBox;
+ 
+ 	bool		_graphFollows;
+-	bool		_searching = false;
+-	bool		_visibilityRefreshPending = false;
+ 
+-	QList<int>		_matchList;
+-
+-	QList<int>::iterator	_it;
++	QTimer		_searchTimer;
++	QVector<int>	_matchList;
++	int		_searchCursor = 0;
++	int		_searchColumn = -1;
++	QString		_searchText;
++	bool		_searchBackward = false;
+ 
+ 	KsDualMarkerSM		*_mState;
+ 
+@@ -163,13 +164,6 @@ private:
+ 	QLineEdit		_filteredEventFields;
+ 	QPushButton		_filteredEventDismiss;
+ 
+-	enum Condition
+-	{
+-		Containes = 0,
+-		Match = 1,
+-		NotHave = 2
+-	};
+-
+ 	void _searchReset();
+ 	void _refreshVisibility();
+ 
+@@ -177,18 +171,14 @@ private:
+ 	void _fitInfoColumn();
+ 	void _dismissFilteredEvent();
+ 
+-	size_t _searchItems();
+-
+-	void _searchItemsST() {_proxyModel.search(&_searchFSM, &_matchList);}
+-
+-	void _searchItemsMT();
++	void _searchBatch();
++	void _startSearch(bool backward);
++	void _showSearchMatch(bool backward);
+ 
+ 	void _searchEditText(const QString &);
+ 
+ 	void _graphFollowsChanged(int);
+ 
+-	void _lockSearchPanel(bool lock);
+-
+ 	void _search();
+ 
+ 	void _next();
+@@ -205,14 +195,6 @@ private:
+ 
+ 	void _onCustomContextMenu(const QPoint &);
+ 
+-	void _setSearchIterator(int row);
+-
+-	bool _searchDone()
+-	{
+-		return _searchFSM.getState() == search_state_t::Done_s ||
+-		       _searchFSM.getState() == search_state_t::Paused_s;
+-	}
+-
+ private slots:
+ 	void _searchEdit(int);
+ };

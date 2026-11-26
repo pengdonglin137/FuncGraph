@@ -1,0 +1,113 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index 48c4d6bd53cf..9d2ad999b4b3 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -172,9 +172,14 @@ void KsMainWindow::_initTraceDetails()
+ 	_traceDetailsTabs.setDrawBase(false);
+ 	_traceDetailsToggle.setObjectName(QStringLiteral("trace-details-toggle"));
+ 	_traceDetailsToggle.setText(tr("Hide details"));
++	_traceDetailsReturn.setObjectName(QStringLiteral("trace-details-return"));
++	_traceDetailsReturn.setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
++	_traceDetailsReturn.setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
++	_traceDetailsReturn.hide();
+ 	auto *header = new QHBoxLayout;
+ 	header->setContentsMargins(0, 0, 4, 0);
+ 	header->addWidget(&_traceDetailsTabs, 1, Qt::AlignBottom);
++	header->addWidget(&_traceDetailsReturn);
+ 	header->addWidget(&_traceDetailsToggle);
+ 	auto *layout = new QVBoxLayout(&_traceDetails);
+ 	layout->setContentsMargins(0, 0, 0, 0);
+@@ -185,8 +190,26 @@ void KsMainWindow::_initTraceDetails()
+ 	addTraceDetailsTab(&_view, tr("Events"));
+ 	connect(&_traceDetailsTabs, &QTabBar::currentChanged, this, [this](int index) {
+ 		_traceDetailsPages.setCurrentIndex(index);
++		if (_traceDetailsPages.currentWidget() != &_view)
++			clearTraceDetailsReturn();
+ 		_setTraceDetailsExpanded(true);
+ 	});
++	connect(&_traceDetailsReturn, &QToolButton::clicked, this, [this] {
++		const auto page = _traceReturnPage, focus = _traceReturnFocus;
++		clearTraceDetailsReturn();
++		if (!page || _traceDetailsPages.indexOf(page) < 0)
++			return;
++		showTraceDetailsTab(page);
++		if (focus && focus->isVisible() && focus->isEnabled())
++			focus->setFocus(Qt::OtherFocusReason);
++		else
++			_traceDetailsTabs.setFocus(Qt::OtherFocusReason);
++	});
++	connect(this, &KsMainWindow::traceRowsLoading, this, [this] { clearTraceDetailsReturn(); });
++	connect(&_data, &KsDataStore::updateWidgets, this, [this](KsDataStore *, KsDataStore::UpdateKind kind) {
++		if (kind == KsDataStore::UpdateKind::Rows)
++			clearTraceDetailsReturn();
++	});
+ 	connect(&_traceDetailsTabs, &QTabBar::tabBarClicked, this, [this](int index) {
+ 		if (index >= 0)
+ 			_setTraceDetailsExpanded(true);
+@@ -217,6 +240,34 @@ void KsMainWindow::showTraceDetailsTab(QWidget *page)
+ 	_setTraceDetailsExpanded(true);
+ }
+ 
++void KsMainWindow::visitOriginalTraceRow(size_t row, QWidget *origin)
++{
++	if (_data.size() <= 0 || row >= static_cast<size_t>(_data.size()))
++		return;
++	clearTraceDetailsReturn();
++	const int index = _traceDetailsPages.indexOf(origin);
++	if (index >= 0 && origin != &_view && origin == _traceDetailsPages.currentWidget()) {
++		_traceReturnPage = origin;
++		if (auto *focus = QApplication::focusWidget(); focus && (focus == origin || origin->isAncestorOf(focus)))
++			_traceReturnFocus = focus;
++		const auto label = tr("Back to %1").arg(_traceDetailsTabs.tabText(index));
++		_traceDetailsReturn.setText(label);
++		_traceDetailsReturn.setAccessibleName(label);
++		_traceDetailsReturn.show();
++	}
++	showTraceDetailsTab(&_view);
++	revealTraceRow(row);
++}
++
++void KsMainWindow::clearTraceDetailsReturn(QWidget *origin)
++{
++	if (origin && origin != _traceReturnPage)
++		return;
++	_traceReturnPage.clear();
++	_traceReturnFocus.clear();
++	_traceDetailsReturn.hide();
++}
++
+ void KsMainWindow::_setTraceDetailsExpanded(bool expanded)
+ {
+ 	if (expanded == !_traceDetailsPages.isHidden())
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+index 81f3a3ddd316..90dcbc76f90f 100644
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -15,6 +15,7 @@
+ // Qt
+ #include <QMainWindow>
+ #include <QLocalServer>
++#include <QPointer>
+ #include <QStackedWidget>
+ #include <QTabBar>
+ #include <QToolButton>
+@@ -128,6 +129,10 @@ public:
+ 	void addTraceDetailsTab(QWidget *page, const QString &title);
+ 	void showTraceDetailsTab(QWidget *page);
+ 
++#define KS_HAS_TRACE_DETAILS_RETURN 1
++	void visitOriginalTraceRow(size_t row, QWidget *origin);
++	void clearTraceDetailsReturn(QWidget *origin = nullptr);
++
+ signals:
+ 	void traceRowsLoading();
+ 	void traceRowsLoaded();
+@@ -143,6 +148,8 @@ private:
+ 	QTabBar		_traceDetailsTabs;
+ 	QStackedWidget	_traceDetailsPages;
+ 	QToolButton	_traceDetailsToggle;
++	QToolButton	_traceDetailsReturn;
++	QPointer<QWidget> _traceReturnPage, _traceReturnFocus;
+ 	int		_traceDetailsHeight = 0;
+ 	int		_traceDetailsAvailable = 0;
+ 	bool		_traceDetailsInitialized = false;

@@ -1,0 +1,246 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index a07c8d8fd91a..48c4d6bd53cf 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -124,6 +124,7 @@ KsMainWindow::KsMainWindow(QWidget *parent)
+ 
+ 	connect(&_view,		&KsTraceViewer::select,
+ 		&_graph,	&KsTraceGraph::markEntry);
++	connect(&_view, &KsTraceViewer::showInTimeline, this, &KsMainWindow::revealTraceRow);
+ 
+ 	connect(&_view,		&KsTraceViewer::addTaskPlot,
+ 		&_graph,	&KsTraceGraph::addTaskPlot);
+diff --git a/src/KsModels.cpp b/src/KsModels.cpp
+index 38466f7f9f67..5bfd77b5a195 100644
+--- a/src/KsModels.cpp
++++ b/src/KsModels.cpp
+@@ -378,6 +378,10 @@ void KsGraphModel::shiftBackward(size_t n)
+  */
+ void KsGraphModel::jumpTo(size_t ts)
+ {
++	const auto time = static_cast<int64_t>(ts);
++	if (_histo.min < time && time < _histo.max)
++		return;
++
+ 	beginResetModel();
+ 	ksmodel_jump_to(&_histo, ts);
+ 	endResetModel();
+diff --git a/src/KsTraceViewer.cpp b/src/KsTraceViewer.cpp
+index 13264b3fcdd3..cba451501526 100644
+--- a/src/KsTraceViewer.cpp
++++ b/src/KsTraceViewer.cpp
+@@ -51,6 +51,29 @@ void KsTableView::mousePressEvent(QMouseEvent *e) {
+ 	QTableView::mousePressEvent(e);
+ }
+ 
++void KsTableView::keyPressEvent(QKeyEvent *event)
++{
++	const auto previous = currentIndex();
++	const bool wasSelected = selectionModel() && selectionModel()->isSelected(previous);
++	QTableView::keyPressEvent(event);
++	switch (event->key()) {
++	case Qt::Key_Up:
++	case Qt::Key_Down:
++	case Qt::Key_Home:
++	case Qt::Key_End:
++	case Qt::Key_PageUp:
++	case Qt::Key_PageDown: {
++		const auto current = currentIndex();
++		if (current.isValid() && selectionModel()->isSelected(current) &&
++		    (!wasSelected || previous.row() != current.row()))
++			emit rowNavigated(current);
++		break;
++	}
++	default:
++		break;
++	}
++}
++
+ /**
+  * Reimplemented the handler for Auto-scrolling. With this we disable
+  * the Horizontal Auto-scrolling.
+@@ -165,7 +188,7 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
+ 	connect(&_selectionModel,	&QItemSelectionModel::selectionChanged,
+ 		lamSelectionChanged);
+ 
+-	_graphFollowsCheckBox.setToolTip(tr("Move the timeline to the selected event"));
++	_graphFollowsCheckBox.setToolTip(tr("Move the active marker to the selected event and keep it in view"));
+ 	_graphFollowsCheckBox.setCheckState(Qt::Checked);
+ 	connect(&_graphFollowsCheckBox,	&QCheckBox::stateChanged,
+ 		this,			&KsTraceViewer::_graphFollowsChanged);
+@@ -193,8 +216,8 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
+ 	connect(&_view,	&QWidget::customContextMenuRequested,
+ 		this,	&KsTraceViewer::_onCustomContextMenu);
+ 
+-	connect(&_view,	&QTableView::clicked,
+-		this,	&KsTraceViewer::_clicked);
++	connect(&_view, &QTableView::clicked, this, &KsTraceViewer::_eventActivated);
++	connect(&_view, &KsTableView::rowNavigated, this, &KsTraceViewer::_eventActivated);
+ 
+ 	/* Set the layout. */
+ 	_layout.addWidget(&_searchBar);
+@@ -220,6 +243,9 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
+ 		[this](const QItemSelection &selection) {
+ 			if (!selection.isEmpty() && _filteredRow >= 0)
+ 				_dismissFilteredEvent();
++			if (_searchFSM.getState() == search_state_t::Done_s ||
++			    _searchFSM.getState() == search_state_t::Paused_s)
++				_updateSearchCount();
+ 		});
+ 	_layout.addWidget(&_filteredEvent);
+ 	_layout.addWidget(&_view);
+@@ -344,6 +370,8 @@ void KsTraceViewer::_onCustomContextMenu(const QPoint &point)
+ 		 */
+ 		size_t row = _proxyModel.mapRowFromSource(i.row());
+ 		KsQuickContextMenu menu(_mState, _data, row, this);
++		auto *show = menu.addAction(tr("Show in timeline"), this, [this, row] { emit showInTimeline(row); });
++		show->setObjectName(QStringLiteral("trace-event-show-in-timeline"));
+ 		emit prepareEventContextMenu(&menu, row);
+ 
+ 		/*
+@@ -384,11 +412,8 @@ void KsTraceViewer::_searchEditText(const QString &text)
+ 
+ void KsTraceViewer::_graphFollowsChanged(int state)
+ {
+-	int row = selectedRow();
+-
+ 	_graphFollows = (bool) state;
+-	if (_graphFollows && row != KS_NO_ROW_SELECTED)
+-		emit select(row); // Send a signal to the Graph widget.
++	_followEvent(selectedRow());
+ }
+ 
+ void KsTraceViewer::_search()
+@@ -442,13 +467,15 @@ void KsTraceViewer::_showSearchMatch(bool backward)
+ 		match = begin;
+ 	const int found = *match;
+ 	showRow(found, true);
+-	_updateSearchCount();
+-	if (_graphFollows)
+-		emit select(found);
++	_followEvent(found);
+ }
+ 
+ void KsTraceViewer::_updateSearchCount()
+ {
++	if (_matchList.isEmpty() && _searchFSM.getState() == search_state_t::Done_s) {
++		_searchFSM._searchCountLabel.setText(tr("No matches"));
++		return;
++	}
+ 	const int row = selectedRow();
+ 	const auto begin = _matchList.cbegin(), end = _matchList.cend();
+ 	const auto match = std::lower_bound(begin, end, row);
+@@ -474,20 +501,15 @@ void KsTraceViewer::_searchContinue()
+ 	_searchTimer.start();
+ }
+ 
+-void KsTraceViewer::_clicked(const QModelIndex& i)
++void KsTraceViewer::_eventActivated(const QModelIndex &index)
+ {
+-	/*
+-	 * Use the index of the proxy model to retrieve the value
+-	 * of the row number in the base model.
+-	 */
+-	size_t row = _proxyModel.mapRowFromSource(i.row());
+-
+-	if (_searchFSM.getState() == search_state_t::Done_s ||
+-	    _searchFSM.getState() == search_state_t::Paused_s)
+-		_updateSearchCount();
++	_followEvent(_proxyModel.mapRowFromSource(index.row()));
++}
+ 
+-	if (_graphFollows)
+-		emit select(row); // Send a signal to the Graph widget.
++void KsTraceViewer::_followEvent(int row)
++{
++	if (_graphFollows && row >= 0)
++		emit select(row);
+ }
+ 
+ /** Make a given row of the table visible. */
+@@ -618,9 +640,6 @@ void KsTraceViewer::markSwitch()
+ 		_view.clearSelection();
+ 	}
+ 
+-	if (_searchFSM.getState() == search_state_t::Done_s ||
+-	    _searchFSM.getState() == search_state_t::Paused_s)
+-		_updateSearchCount();
+ }
+ 
+ /**
+@@ -651,22 +670,6 @@ void KsTraceViewer::_fitInfoColumn()
+ 	_view.setColumnWidth(column, std::max(_infoContentWidth, width - otherColumns));
+ }
+ 
+-/**
+- * Reimplemented event handler used to move the active marker.
+- */
+-void KsTraceViewer::keyReleaseEvent(QKeyEvent *event)
+-{
+-	if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
+-		int row = selectedRow();
+-		if (row >= 0)
+-			emit select(row); // Send a signal to the Graph widget.
+-
+-		return;
+-	}
+-
+-	QWidget::keyReleaseEvent(event);
+-}
+-
+ void KsTraceViewer::_resizeToContents()
+ {
+ 	int col, rows, columnSize, markRow = selectedRow();
+@@ -731,7 +734,7 @@ void KsTraceViewer::_searchBatch()
+ 
+ 	_searchFSM.handleInput(sm_input_t::Finish);
+ 	if (_matchList.isEmpty()) {
+-		_searchFSM._searchCountLabel.setText(tr("No matches"));
++		_updateSearchCount();
+ 		return;
+ 	}
+ 
+diff --git a/src/KsTraceViewer.hpp b/src/KsTraceViewer.hpp
+index 75b477706459..bdb9506e6f96 100644
+--- a/src/KsTraceViewer.hpp
++++ b/src/KsTraceViewer.hpp
+@@ -60,6 +60,12 @@ public:
+ 	void mousePressEvent(QMouseEvent *event) override;
+ 
+ 	void scrollTo(const QModelIndex &index, ScrollHint hint) override;
++
++signals:
++	void rowNavigated(const QModelIndex &index);
++
++protected:
++	void keyPressEvent(QKeyEvent *event) override;
+ };
+ 
+ /**
+@@ -84,8 +90,6 @@ public:
+ 
+ 	void resizeEvent(QResizeEvent* event) override;
+ 
+-	void keyReleaseEvent(QKeyEvent *event);
+-
+ 	void markSwitch();
+ 
+ 	void showRow(size_t r, bool mark);
+@@ -109,6 +113,7 @@ public:
+ signals:
+ 	/** Signal emitted when new row is selected. */
+ 	void select(size_t);
++	void showInTimeline(size_t row);
+ 
+ 	void prepareEventContextMenu(QMenu *menu, size_t row);
+ 
+@@ -191,7 +196,8 @@ private:
+ 
+ 	void _searchContinue();
+ 
+-	void _clicked(const QModelIndex& i);
++	void _eventActivated(const QModelIndex &index);
++	void _followEvent(int row);
+ 
+ 	void _onCustomContextMenu(const QPoint &);
+ 

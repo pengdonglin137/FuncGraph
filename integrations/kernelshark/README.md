@@ -55,7 +55,11 @@ The timeline zooms to 1 ns per logical pixel. Names go inside slices when they f
 
 Click a function slice or a wait to select the recorded event and matching call and update **Selection Details**. The tab opens if the details panel is already expanded; a collapsed panel stays collapsed. Double-click to zoom. A/B markers stay put. A scheduling-only trace can show off-CPU intervals without function calls; blocked location and I/O wait require matching `sched_blocked_reason` evidence. After discovering tasks across the whole recording, the view skips unrelated ranges when indexing an uncached task. It shows complete intervals only.
 
-Native filters that only change event visibility keep the FuncGraph lanes, inspection, and task filters in place. **Events** retains the selected row if it is still visible. To filter the FuncGraph lanes themselves, use their **CPU** and **Call depth** controls. 原生筛选仅改变事件可见性时，FuncGraph 保留轨道、详情和任务筛选；事件仍可见时，**Events** 保留选中行。要筛选 FuncGraph 轨道本身，请使用工具栏的 CPU 和 **Call depth**。
+Native filters that only change event visibility keep the FuncGraph lanes, inspection, and task filters in place. **Events** keeps manual column widths and any selection that is still visible. The search settings stay in place; press Enter to search the new visible rows. To filter the FuncGraph lanes themselves, use their **CPU** and **Call depth** controls. 原生筛选仅改变事件可见性时，FuncGraph 保留轨道、详情和任务筛选；**Events** 保留手调列宽和仍可见的选中行。搜索条件不变，按 Enter 在新的可见行中重新查找。要筛选 FuncGraph 轨道本身，请使用工具栏的 **CPU** 和 **Call depth**。
+
+**Events** searches only visible rows. You can still navigate the timeline while it searches. Use **Pause** and **Resume** to continue from the same row, or edit the query to stop the current search. Changing filters or reloading the trace also cancels the search. On narrow windows the result controls wrap onto a second row. **Events** 只搜索可见行，期间仍可操作时间轴。可用暂停和继续从原处接着查；修改搜索条件、切换筛选或重载记录会停止本次搜索。窄窗口会把结果控件移到第二行。
+
+Turn off **Follow in timeline** to browse by mouse, keyboard, or search without moving the timeline or A/B markers. To locate one event without re-enabling automatic following, right-click it and choose **Show in timeline**. This brings the event into view at the current zoom and keeps both markers. 关闭 **Follow in timeline** 后，用鼠标、键盘或搜索浏览事件都不会移动时间轴或 A/B。需要单次定位时，右击目标事件并选择 **Show in timeline**；仅在需要时平移，不改缩放、A/B 或跟随开关。
 
 If wait phases share a pixel, the gray pixel zooms in on click. At maximum zoom it opens a menu to pick the exact phase and its original event.
 
@@ -68,6 +72,8 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 Right-click an individual slice to explicitly open **Selection Details**, fit the interval, or jump to a recorded event via **Original events**. Function slices also let you copy the full name. Opening the menu does not select the slice or move A/B markers.
 
 If the Events filter hides the requested original row, **Events** shows a dismissible preview above the table with its exact row number and selectable fields. The filter and A/B markers stay unchanged. If the row becomes visible again, Events selects it unless you dismissed the preview or chose another row. 如果原始事件被筛选隐藏，**Events** 会在表格上方预览该行的准确行号和可复制字段，不改变筛选或 A/B。该行恢复可见时自动选回；关闭预览或选择其他行会取消这次跳转。
+
+When you open an original event from **Selection Details**, click **Back to Selection Details** beside the Events tab to return to the same call or wait and the same detail pane. Returning does not move the timeline or A/B. 从 **Selection Details** 打开原始事件后，点击 **Events** 页签旁的 **Back to Selection Details** 可回到同一个调用或等待及原来的详情子页，不移动时间轴或 A/B。
 
 首次展开任务时分批建立索引。切回某个任务会恢复该任务的 CPU、深度、纵向滚动位置和上次检查的函数或等待段，不改动水平时间范围、原始事件选择、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看位置仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
@@ -232,11 +238,13 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
 
-同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态及可见的选中行，实际重载则重建索引。
+同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态、可见的选中行和手调列宽，搜索结果随可见行刷新；实际重载则重建索引。
 
-同一样本用 `--filtered-original-event` 验证通过 **Original events** 预览被筛选的返回事件，以及取消筛选、关闭预览和重载时的行为。
+同一样本用 `--filtered-original-event` 验证通过 **Original events** 预览被筛选的返回事件，可返回原详情；也检查取消筛选、关闭预览和重载时的行为。
 
 可用跨度足够缩放的记录，将第二份记录参数换成 `--event-table-keys`，单独验证点击事件后的键盘操作和搜索框输入。
+
+用 `container(repeated_child=True, child_duration=48, child_spacing=20000)` 和 `--event-follow` 验证键盘选行遵守跟随开关、搜索序号同步、单次定位不动 A/B，以及跟随已在视口内的事件不重置时间模型。
 
 验证纳秒缩放和窄切片标签（在 12 ns/px 时也可借用空位、靠右时放在左侧、选中后突出显示）：分别用 `container(repeated_child=True, child_duration=6)` 和 `container(repeated_child=True, child_duration=48, child_name='child_with_a_long_kernel_symbol')` 生成记录，把第二份记录参数换成 `--zoom-precision`。用 `container(repeated_child=True, child_duration=6, child_name='child_with_a_long_kernel_symbol', child_spacing=96)` 和 `--cramped-labels` 验证空隙不足时省略长名、不遮盖相邻切片、悬停仍显示全名。
 
@@ -251,6 +259,12 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 验证等待阶段共用像素时不会误跳转：生成 `container(sched=True, sched_only=True, blocked_reason=True)`，使用 `--wait-pixel`。再用 `wake_at_switch_out=True` 生成同时间戳样本，用同一选项验证缩放上限处的阶段菜单。
 
 验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮，并报告 Off-CPU 栅格绘制的 p50 和 p90（不含打开记录、建立索引、更新时间模型或 OpenGL 合成）。
+
+同一密集样本用 `--dense-event-filters` 验证 Events 在筛选前后仍映射到准确的原始行，并报告应用、清除筛选的端到端 p50 耗时（含 Qt 视图刷新）。
+
+用 `--dense-event-search` 在同一样本的 **Info** 列搜索，验证搜索期间 UI 仍能处理事件、暂停后继续不会漏匹配、结果首尾可以循环跳转，以及修改筛选后不会出现旧结果。
+
+用 `--compact-event-search` 验证同一搜索在窄窗口自动换行、暂停后拉宽窗口不丢进度或查询；可设置 `FG_EVENT_SEARCH_SCREENSHOT=/path/to/events.png` 保存窄窗口截图。
 
 同一个含阻塞原因的调度样本可用 `--inspect-wait` 验证 Events 反查及切出／切入 PID。 Use `--inspect-wait` with that scheduling-only fixture to verify event-to-wait navigation and the switch-out/in PID choices.
 

@@ -26,6 +26,11 @@
 | `0020-distinguish-visibility-from-row-changes.patch` | 区分原生筛选和事件行变更。筛选时保留仍可见的事件选中项，重载或修改时钟偏移时通知插件更新。 |
 | `0021-avoid-event-table-content-fit-on-resize.patch` | 事件表尺寸变化时不重新扫描单元格内容，宽度变化只调整 `Info` 列的填充空间。 |
 | `0022-preview-filtered-original-events.patch` | Events 在不更改筛选的情况下预览被隐藏的目标事件，并在其恢复可见时重新选中原始行。 |
+| `0023-refresh-event-visibility-without-rebuilding-table.patch` | 原生筛选只刷新 Events 的可见行，不重建表格或重新测量列宽；保留搜索条件，废弃旧可见行上的搜索结果。 |
+| `0024-run-events-search-in-bounded-batches.patch` | Events 分批搜索，不阻塞界面或从工作线程访问 Qt 模型；支持暂停、继续，以及筛选或重载时取消搜索。 |
+| `0025-adapt-events-search-layout-to-window-width.patch` | Events 搜索栏在窄窗口换成两行，查询、导航和进度控件不需要通过溢出菜单访问。 |
+| `0026-unify-events-timeline-follow-navigation.patch` | 键盘选行与鼠标、搜索共用跟随开关；右键可单次定位且保留 A/B；跟随视口内的事件无需重置时间模型。 |
+| `0027-return-to-details-after-viewing-original-events.patch` | 从详情查看原始事件后，Events 页签旁提供返回入口，保留原来的详情内容与阅读位置。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

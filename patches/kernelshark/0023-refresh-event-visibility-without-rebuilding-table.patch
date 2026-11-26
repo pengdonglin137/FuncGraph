@@ -1,0 +1,141 @@
+diff --git a/src/KsTraceViewer.cpp b/src/KsTraceViewer.cpp
+index cef5f3577fa1..3e90d41c8c4e 100644
+--- a/src/KsTraceViewer.cpp
++++ b/src/KsTraceViewer.cpp
+@@ -299,16 +299,33 @@ void  KsTraceViewer::setTopRow(size_t r)
+ /** Update the content of the table. */
+ void KsTraceViewer::update(KsDataStore *data, KsDataStore::UpdateKind kind)
+ {
+-	const bool visibilityOnly = kind == KsDataStore::UpdateKind::Visibility;
+-	const ssize_t selected = visibilityOnly ? (_filteredRow >= 0 ? _filteredRow : selectedRow()) : -1;
++	if (kind == KsDataStore::UpdateKind::Visibility) {
++		if (_searching)
++			_visibilityRefreshPending = true;
++		else
++			_refreshVisibility();
++		return;
++	}
++
++	_visibilityRefreshPending = false;
+ 	_dismissFilteredEvent();
+ 	/* The Proxy model has to be updated first! */
+ 	_proxyModel.fill(data);
+ 	_model.update(data);
+ 	_data = data;
+-	if (!visibilityOnly && _mState->activeMarker()._isSet)
++	if (_mState->activeMarker()._isSet)
+ 		showRow(_mState->activeMarker()._pos, true);
+ 	_resizeToContents();
++}
++
++void KsTraceViewer::_refreshVisibility()
++{
++	_visibilityRefreshPending = false;
++	const ssize_t selected = _filteredRow >= 0 ? _filteredRow : selectedRow();
++	_searchReset();
++	_matchList.clear();
++	_it = _matchList.end();
++	_proxyModel.invalidate();
+ 	if (selected >= 0)
+ 		revealRow(selected);
+ }
+@@ -368,11 +385,14 @@ void KsTraceViewer::_graphFollowsChanged(int state)
+ 
+ 	_graphFollows = (bool) state;
+ 	if (_graphFollows && row != KS_NO_ROW_SELECTED)
+-		emit select(*_it); // Send a signal to the Graph widget.
++		emit select(row); // Send a signal to the Graph widget.
+ }
+ 
+ void KsTraceViewer::_search()
+ {
++	if (_searching)
++		return;
++
+ 	if (!_searchDone()) {
+ 		/*
+ 		 * The search is not done. This means that the search settings
+@@ -398,6 +418,9 @@ void KsTraceViewer::_search()
+ 
+ void KsTraceViewer::_next()
+ {
++	if (_searching)
++		return;
++
+ 	if (!_searchDone()) {
+ 		_search();
+ 		return;
+@@ -433,6 +456,9 @@ void KsTraceViewer::_next()
+ 
+ void KsTraceViewer::_prev()
+ {
++	if (_searching)
++		return;
++
+ 	if (!_searchDone()) {
+ 		_search();
+ 		return;
+@@ -479,6 +505,9 @@ void KsTraceViewer::_searchStop()
+ 
+ void KsTraceViewer::_searchContinue()
+ {
++	if (_searching)
++		return;
++
+ 	_proxyModel._searchStop = false;
+ 	_searchItems();
+ }
+@@ -491,7 +520,7 @@ void KsTraceViewer::_clicked(const QModelIndex& i)
+ 	 */
+ 	size_t row = _proxyModel.mapRowFromSource(i.row());
+ 
+-	if (_searchDone() && _matchList.count()) {
++	if (!_searching && _searchDone() && _matchList.count()) {
+ 		_setSearchIterator(row);
+ 		_updateSearchCount();
+ 	}
+@@ -740,6 +769,7 @@ size_t KsTraceViewer::_searchItems()
+ 		return 0;
+ 	}
+ 
++	_searching = true;
+ 	if (_proxyModel.rowCount({}) < KS_SEARCH_SHOW_PROGRESS_MIN) {
+ 		/*
+ 		 * This is a small data-set. Do a single-threaded search
+@@ -760,9 +790,14 @@ size_t KsTraceViewer::_searchItems()
+ 			_searchItemsMT();
+ 	}
+ 
+-	count = _matchList.count();
++	_searching = false;
+ 	_searchFSM.handleInput(sm_input_t::Finish);
++	if (_visibilityRefreshPending) {
++		_refreshVisibility();
++		return 0;
++	}
+ 
++	count = _matchList.count();
+ 	if (count == 0) // No items have been found. Do nothing.
+ 		return 0;
+ 
+diff --git a/src/KsTraceViewer.hpp b/src/KsTraceViewer.hpp
+index 98ec737a4ea7..6ed7b796b373 100644
+--- a/src/KsTraceViewer.hpp
++++ b/src/KsTraceViewer.hpp
+@@ -146,6 +146,8 @@ private:
+ 	QCheckBox	_graphFollowsCheckBox;
+ 
+ 	bool		_graphFollows;
++	bool		_searching = false;
++	bool		_visibilityRefreshPending = false;
+ 
+ 	QList<int>		_matchList;
+ 
+@@ -169,6 +171,7 @@ private:
+ 	};
+ 
+ 	void _searchReset();
++	void _refreshVisibility();
+ 
+ 	void _resizeToContents();
+ 	void _fitInfoColumn();
