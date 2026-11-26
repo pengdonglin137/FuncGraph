@@ -1,8 +1,16 @@
+#include <algorithm>
+#include <csignal>
 #include <cstdlib>
+#include <functional>
+#include <limits>
 #include <memory>
+#include <unistd.h>
 
+#include <QAbstractListModel>
+#include <QCache>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -13,18 +21,27 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMap>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
+#include <QProgressBar>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QStandardItemModel>
 #include <QStatusBar>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
 
 #include "KsMainWindow.hpp"
 #include "libkshark-tepdata.h"
 #include "preset.hpp"
+#include "report.hpp"
 
 #ifdef KS_HAS_FUNCGRAPH_BRIDGE
 void installCallTree(KsMainWindow *window);
@@ -36,6 +53,176 @@ void installTimeline(KsMainWindow *window);
 namespace {
 const auto title = QStringLiteral("Analyze with FuncGraph");
 const auto jobName = QStringLiteral("funcgraph-report-job");
+
+class ReportJob : public QProcess {
+public:
+    explicit ReportJob(KsMainWindow *window)
+        : QProcess(window), window(window), directory(QDir::tempPath() + QStringLiteral("/funcgraph-kernelshark-XXXXXX"))
+    {
+        setObjectName(jobName);
+        setProcessChannelMode(QProcess::MergedChannels);
+        connect(this, &QProcess::readyReadStandardOutput, this, &ReportJob::collect);
+        connect(this, &QProcess::started, this, [this] {
+            if (cancelled)
+                stopProcess();
+        });
+        connect(this, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                finish(false, errorString());
+        });
+        connect(this, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int code, QProcess::ExitStatus status) {
+            collect();
+            finish(status == QProcess::NormalExit && code == 0 && QFileInfo(outputPath()).isFile(),
+                   QString::fromLocal8Bit(log));
+        });
+    }
+
+    ~ReportJob() override
+    {
+        disconnect(this, nullptr, this, nullptr);
+        if (state() != QProcess::NotRunning) {
+            stopProcess();
+            waitForFinished(1000);
+        }
+        delete indicator;
+    }
+
+    QString prepare()
+    {
+        if (!directory.isValid())
+            return directory.errorString();
+        if (!QDir(directory.path()).mkdir(QStringLiteral("work")))
+            return QStringLiteral("Could not create the temporary report workspace.");
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("TMPDIR"), directory.filePath(QStringLiteral("work")));
+        env.insert(QStringLiteral("FG_REPORT_PROGRESS"), QStringLiteral("1"));
+        setProcessEnvironment(env);
+        return {};
+    }
+
+    QString outputPath() const { return directory.filePath(QStringLiteral("report.html")); }
+
+    void showProgress()
+    {
+        QTimer::singleShot(150, this, [this] {
+            if (state() == QProcess::NotRunning)
+                return;
+            indicator = new QWidget(window->statusBar());
+            auto *layout = new QHBoxLayout(indicator);
+            layout->setContentsMargins(4, 0, 4, 0);
+            progressLabel = new QLabel(stage, indicator);
+            progressLabel->setObjectName(QStringLiteral("funcgraph-report-progress"));
+            auto *bar = new QProgressBar(indicator);
+            bar->setRange(0, 0);
+            bar->setTextVisible(false);
+            bar->setAccessibleName(QStringLiteral("FuncGraph report progress"));
+            bar->setFixedWidth(48);
+            auto *cancel = new QPushButton(QStringLiteral("Cancel"), indicator);
+            cancel->setObjectName(QStringLiteral("funcgraph-report-cancel"));
+            cancel->setAccessibleName(QStringLiteral("Cancel FuncGraph report"));
+            connect(cancel, &QPushButton::clicked, this, [this, cancel] {
+                cancelled = true;
+                cancel->setEnabled(false);
+                setStage(QStringLiteral("Stopping FuncGraph report…"));
+                if (state() == QProcess::Running)
+                    stopProcess();
+            });
+            layout->addWidget(progressLabel);
+            layout->addWidget(bar);
+            layout->addWidget(cancel);
+            window->statusBar()->addPermanentWidget(indicator);
+            indicator->show();
+        });
+    }
+
+protected:
+    void setupChildProcess() override
+    {
+        if (::setsid() < 0)
+            ::_exit(126);
+    }
+
+private:
+    void stopProcess()
+    {
+        const auto pid = static_cast<pid_t>(processId());
+        if (pid <= 0 || ::kill(-pid, SIGKILL) != 0)
+            QProcess::kill();
+    }
+
+    void setStage(const QString &text)
+    {
+        stage = text;
+        if (progressLabel)
+            progressLabel->setText(stage);
+    }
+
+    void collect()
+    {
+        const auto chunk = readAllStandardOutput();
+        log.append(chunk);
+        if (log.size() > 8192)
+            log.remove(0, log.size() - 8192);
+        if (cancelled)
+            return;
+        const QByteArray prefix("funcgraph-progress:");
+        for (int start = 0; start < chunk.size();) {
+            const int end = chunk.indexOf('\n', start);
+            const int length = (end < 0 ? chunk.size() : end) - start;
+            progressLine.append(chunk.constData() + start, std::min(length, 65 - progressLine.size()));
+            if (end < 0)
+                break;
+            if (progressLine.size() <= 64 && progressLine.startsWith(prefix)) {
+                const auto step = progressLine.mid(prefix.size()).trimmed();
+                if (step == "read")
+                    setStage(QStringLiteral("Reading trace…"));
+                else if (step == "parse")
+                    setStage(QStringLiteral("Parsing events…"));
+                else if (step == "timeline")
+                    setStage(QStringLiteral("Building Timeline…"));
+                else if (step == "render")
+                    setStage(QStringLiteral("Writing HTML report…"));
+            }
+            progressLine.clear();
+            start = end + 1;
+        }
+    }
+
+    void finish(bool success, const QString &detail)
+    {
+        delete indicator;
+        if (cancelled) {
+            directory.remove();
+            window->statusBar()->showMessage(QStringLiteral("FuncGraph report cancelled."), 5000);
+        } else if (success) {
+            const auto output = outputPath();
+            QDir(directory.filePath(QStringLiteral("work"))).removeRecursively();
+            directory.setAutoRemove(false);
+            const bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(output));
+            const auto message = opened ? QStringLiteral("FuncGraph report: %1")
+                                        : QStringLiteral("Report saved at %1 (could not open browser)");
+            window->statusBar()->showMessage(message.arg(output), 15000);
+        } else {
+            directory.remove();
+            window->statusBar()->clearMessage();
+            auto *error = new QMessageBox(QMessageBox::Warning, title, QStringLiteral("FuncGraph could not generate the report."),
+                                          QMessageBox::Ok, window);
+            error->setAttribute(Qt::WA_DeleteOnClose);
+            error->setDetailedText(detail);
+            error->open();
+        }
+        deleteLater();
+    }
+
+    KsMainWindow *window;
+    QTemporaryDir directory;
+    QPointer<QWidget> indicator;
+    QPointer<QLabel> progressLabel;
+    QByteArray log, progressLine;
+    QString stage = QStringLiteral("Preparing FuncGraph report…");
+    bool cancelled = false;
+};
 
 struct TraceBuffer {
     int streamId;
@@ -72,41 +259,115 @@ TraceFiles openTraceFiles()
     return files;
 }
 
-void populateFilters(int streamId, QComboBox *cpu, QComboBox *task)
+class ReportTaskModel : public QAbstractListModel {
+public:
+    explicit ReportTaskModel(QObject *parent) : QAbstractListModel(parent) {}
+
+    void setBuffer(kshark_context *context, int streamId)
+    {
+        int *ids = nullptr;
+        const auto available = context ? kshark_get_task_pids(context, streamId, &ids) : 0;
+        beginResetModel();
+        stream = streamId;
+        pids.reset(ids);
+        count = ids && available > 0 ? int(available) : 0;
+        if (count)
+            std::sort(ids, ids + count);
+        labels.clear();
+        endResetModel();
+    }
+
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : count + 1; }
+
+    int rowForPid(int pid) const
+    {
+        if (!count)
+            return -1;
+        const auto *first = pids.get(), *end = first + count;
+        const auto *found = std::lower_bound(first, end, pid);
+        return found != end && *found == pid ? int(found - first) + 1 : -1;
+    }
+
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        if (!index.isValid() || index.row() < 0 || index.row() > count)
+            return {};
+        if (index.row() == 0)
+            return role == Qt::DisplayRole ? QVariant(QStringLiteral("All tasks")) : QVariant();
+        const int pid = pids.get()[index.row() - 1];
+        if (role == Qt::UserRole)
+            return pid;
+        if (role != Qt::DisplayRole && role != Qt::ToolTipRole)
+            return {};
+        if (const auto *cached = labels.object(pid))
+            return *cached;
+        const std::unique_ptr<char, decltype(&std::free)> name(kshark_comm_from_pid(stream, pid), &std::free);
+        const auto comm = QString::fromLocal8Bit(name.get());
+        const auto label = comm.isEmpty() ? QStringLiteral("PID %1").arg(pid)
+                                          : QStringLiteral("%1 (PID %2)").arg(comm).arg(pid);
+        labels.insert(pid, new QString(label));
+        return label;
+    }
+
+private:
+    std::unique_ptr<int, decltype(&std::free)> pids{nullptr, &std::free};
+    mutable QCache<int, QString> labels{256};
+    int stream = -1, count = 0;
+};
+
+class ReportTaskListStyle : public QProxyStyle {
+public:
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget, QStyleHintReturn *result) const override
+    {
+        if (hint == SH_ComboBox_Popup)
+            return 0;
+        return QProxyStyle::styleHint(hint, option, widget, result);
+    }
+};
+
+void populateFilters(int streamId, QComboBox *cpu, QComboBox *task, ReportTaskModel *tasks)
 {
     cpu->clear();
     cpu->addItem(QStringLiteral("All CPUs"));
-    task->clear();
-    task->addItem(QStringLiteral("All tasks"));
 
     kshark_context *context = nullptr;
-    if (!kshark_instance(&context))
-        return;
-
-    auto *stream = kshark_get_data_stream(context, streamId);
-    if (!stream)
-        return;
-
-    for (int index = 0; index < stream->n_cpus; ++index)
-        cpu->addItem(QStringLiteral("CPU %1").arg(index), index);
-
-    int *pids = nullptr;
-    const auto count = kshark_get_task_pids(context, streamId, &pids);
-    const std::unique_ptr<int, decltype(&std::free)> ownedPids(pids, &std::free);
-    QMap<int, QString> tasks;
-    for (ssize_t index = 0; pids && index < count; ++index) {
-        const int pid = pids[index];
-        const std::unique_ptr<char, decltype(&std::free)> name(kshark_comm_from_pid(streamId, pid), &std::free);
-        tasks[pid] = name ? QString::fromLocal8Bit(name.get()) : QString();
+    if (kshark_instance(&context)) {
+        if (const auto *stream = kshark_get_data_stream(context, streamId)) {
+            for (int index = 0; index < stream->n_cpus; ++index)
+                cpu->addItem(QStringLiteral("CPU %1").arg(index), index);
+        }
     }
-    for (auto it = tasks.cbegin(); it != tasks.cend(); ++it) {
-        const QString label = it.value().isEmpty() ? QStringLiteral("PID %1").arg(it.key())
-            : QStringLiteral("%1 (PID %2)").arg(it.value()).arg(it.key());
-        task->addItem(label, it.key());
-    }
+    tasks->setBuffer(context, streamId);
+    task->setCurrentIndex(0);
 }
 
-ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files)
+QString inputRange(const std::optional<TimelineReportScope::Range> &range, int streamId)
+{
+    kshark_context *context = nullptr;
+    if (!range || !kshark_instance(&context))
+        return {};
+    const auto *stream = kshark_get_data_stream(context, streamId);
+    if (!stream)
+        return {};
+    int64_t offset = 0;
+    if (stream->calib && stream->calib_array) {
+        if (stream->calib != kshark_offset_calib || stream->calib_array_size != 1)
+            return {};
+        offset = stream->calib_array[0];
+    }
+    const auto subtract = [offset](int64_t timestamp) -> std::optional<int64_t> {
+        if ((offset > 0 && timestamp < std::numeric_limits<int64_t>::min() + offset) ||
+            (offset < 0 && timestamp > std::numeric_limits<int64_t>::max() + offset))
+            return std::nullopt;
+        return timestamp - offset;
+    };
+    const auto start = subtract(range->first), end = subtract(range->second);
+    if (!start || !end || *end < 0 || *start > *end)
+        return {};
+    return QStringLiteral("%1ns:%2ns").arg(std::max<int64_t>(0, *start)).arg(*end);
+}
+
+ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const TimelineReportScope *scope)
 {
     QDialog dialog(window);
     dialog.setWindowTitle(title);
@@ -115,6 +376,18 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files)
 
     auto *file = new QComboBox(&dialog);
     file->addItems(files.keys());
+    if (scope) {
+        const auto origin = std::find_if(files.cbegin(), files.cend(), [scope](const auto &buffers) {
+            return std::any_of(buffers.cbegin(), buffers.cend(), [scope](const TraceBuffer &buffer) {
+                return buffer.streamId == scope->stream;
+            });
+        });
+        if (origin == files.cend()) {
+            window->statusBar()->showMessage(QStringLiteral("The Timeline buffer is not available for HTML reports."), 5000);
+            return {};
+        }
+        file->setCurrentText(origin.key());
+    }
     file->setEnabled(files.size() > 1);
     form->addRow(QStringLiteral("Trace file:"), file);
 
@@ -124,13 +397,47 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files)
     form->addRow(QStringLiteral("Trace buffer:"), buffer);
     auto *cpu = new QComboBox(&dialog);
     auto *task = new QComboBox(&dialog);
+    task->setObjectName(QStringLiteral("funcgraph-report-task"));
+    auto *listStyle = new ReportTaskListStyle;
+    listStyle->setParent(task);
+    task->setStyle(listStyle);
+    task->setMaxVisibleItems(16);
+    auto *tasks = new ReportTaskModel(&dialog);
+    auto *taskList = new QListView(task);
+    taskList->setUniformItemSizes(true);
+    task->setView(taskList);
+    task->setModel(tasks);
     task->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     task->setMinimumContentsLength(24);
+    auto *taskPane = new QWidget(&dialog);
+    auto *taskLayout = new QVBoxLayout(taskPane);
+    taskLayout->setContentsMargins(0, 0, 0, 0);
+    auto *taskRow = new QHBoxLayout;
+    taskRow->addWidget(task, 1);
+    auto *taskPid = new QLineEdit(taskPane);
+    taskPid->setObjectName(QStringLiteral("funcgraph-report-task-pid"));
+    taskPid->setAccessibleName(QStringLiteral("Find task by PID"));
+    taskPid->setPlaceholderText(QStringLiteral("Find PID…"));
+    taskPid->setToolTip(QStringLiteral("Enter an exact PID from this buffer, or select a task from the list."));
+    taskPid->setClearButtonEnabled(true);
+    taskPid->setMaximumWidth(taskPid->fontMetrics().horizontalAdvance(QLatin1Char('0')) * 11 + 36);
+    taskRow->addWidget(taskPid);
+    taskLayout->addLayout(taskRow);
+    auto *pidError = new QLabel(taskPane);
+    pidError->setObjectName(QStringLiteral("funcgraph-report-task-pid-error"));
+    pidError->setTextFormat(Qt::PlainText);
+    pidError->setWordWrap(true);
+    pidError->hide();
+    taskLayout->addWidget(pidError);
     form->addRow(QStringLiteral("CPU:"), cpu);
-    form->addRow(QStringLiteral("Task:"), task);
-    const auto refreshFilters = [buffer, cpu, task] {
-        if (buffer->currentIndex() >= 0)
-            populateFilters(buffer->currentData().toInt(), cpu, task);
+    auto *taskLabel = new QLabel(QStringLiteral("&Task:"), &dialog);
+    taskLabel->setBuddy(task);
+    form->addRow(taskLabel, taskPane);
+    const auto refreshFilters = [buffer, cpu, task, tasks, taskPid] {
+        if (buffer->currentIndex() >= 0) {
+            populateFilters(buffer->currentData().toInt(), cpu, task, tasks);
+            taskPid->clear();
+        }
     };
     const auto refreshBuffers = [&files, file, buffer, refreshFilters] {
         const QSignalBlocker blocker(buffer);
@@ -143,12 +450,42 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files)
     };
     QObject::connect(buffer, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshFilters);
     QObject::connect(file, &QComboBox::currentTextChanged, &dialog, refreshBuffers);
-    refreshBuffers();
 
+    QComboBox *openingView = nullptr;
+    std::function<void()> refreshOpeningView;
+    if (scope) {
+        openingView = new QComboBox(&dialog);
+        openingView->setObjectName(QStringLiteral("funcgraph-report-opening-view"));
+        openingView->addItem(QStringLiteral("Current Timeline view"), inputRange(scope->view, scope->stream));
+        openingView->addItem(QStringLiteral("Between markers A/B"), inputRange(scope->markers, scope->stream));
+        openingView->addItem(QStringLiteral("Fit report"), QStringLiteral("fit"));
+        auto *hint = new QLabel(&dialog);
+        hint->setWordWrap(true);
+        refreshOpeningView = [openingView, hint, buffer, scope] {
+            const bool original = buffer->currentIndex() >= 0 && buffer->currentData().toInt() == scope->stream;
+            auto *model = qobject_cast<QStandardItemModel *>(openingView->model());
+            for (int row = 0; row < 2; ++row)
+                model->item(row)->setEnabled(original && !openingView->itemData(row).toString().isEmpty());
+            if (!model->item(openingView->currentIndex())->isEnabled())
+                openingView->setCurrentIndex(2);
+            if (!original)
+                hint->setText(QStringLiteral("Timeline ranges apply to the original buffer only."));
+            else if (openingView->itemData(0).toString().isEmpty())
+                hint->setText(QStringLiteral("The current Timeline timestamps cannot be mapped to this trace file."));
+            else if (!scope->markers)
+                hint->setText(QStringLiteral("Set both A and B to use a marker range. The opening view does not discard events."));
+            else
+                hint->setText(QStringLiteral("The opening view does not discard events."));
+        };
+        QObject::connect(buffer, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshOpeningView);
+        QObject::connect(file, &QComboBox::currentTextChanged, &dialog, refreshOpeningView);
+        form->addRow(QStringLiteral("Open Timeline at:"), openingView);
+        form->addRow(QString(), hint);
+    }
     auto *range = new QLineEdit(&dialog);
     range->setPlaceholderText(QStringLiteral("Entire trace; e.g. +2ms:+10ms"));
     range->setToolTip(QStringLiteral("Use timestamps in seconds or offsets relative to the first timestamp."));
-    form->addRow(QStringLiteral("Time range:"), range);
+    form->addRow(scope ? QStringLiteral("Time filter (optional):") : QStringLiteral("Time range:"), range);
 
     auto *graph = new QLineEdit(&dialog);
     graph->setPlaceholderText(QStringLiteral("All function roots; e.g. ^vfs_read$"));
@@ -183,10 +520,50 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files)
     form->addRow(note);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Generate Report"));
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    auto *generate = buttons->button(QDialogButtonBox::Ok);
+    generate->setText(QStringLiteral("Generate Report"));
+    const auto showPidError = [pidError, taskPid, generate](const QString &message) {
+        pidError->setText(message);
+        pidError->setVisible(!message.isEmpty());
+        taskPid->setAccessibleDescription(message);
+        generate->setEnabled(message.isEmpty());
+    };
+    QObject::connect(taskPid, &QLineEdit::textChanged, &dialog, [task, tasks, showPidError](const QString &input) {
+        const auto text = input.trimmed();
+        bool numeric = false;
+        const int pid = text.toInt(&numeric);
+        const int row = numeric && pid >= 0 ? tasks->rowForPid(pid) : -1;
+        task->setCurrentIndex(row >= 0 ? row : 0);
+        if (text.isEmpty() || row >= 0)
+            showPidError({});
+        else if (!numeric || pid < 0)
+            showPidError(QStringLiteral("Enter a non-negative integer PID."));
+        else
+            showPidError(QStringLiteral("PID %1 is not in this trace buffer.").arg(pid));
+    });
+    QObject::connect(task, qOverload<int>(&QComboBox::activated), &dialog, [taskPid, showPidError] {
+        const QSignalBlocker blocker(taskPid);
+        taskPid->clear();
+        showPidError({});
+    });
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&dialog, generate] {
+        if (generate->isEnabled())
+            dialog.accept();
+    });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
+    refreshBuffers();
+    if (scope) {
+        buffer->setCurrentIndex(buffer->findData(scope->stream));
+        const int row = tasks->rowForPid(scope->pid);
+        if (row < 0) {
+            window->statusBar()->showMessage(QStringLiteral("The selected Timeline task is no longer in this buffer."), 5000);
+            return {};
+        }
+        task->setCurrentIndex(row);
+        openingView->setCurrentIndex(openingView->itemData(0).toString().isEmpty() ? 2 : 0);
+        refreshOpeningView();
+    }
     dialog.resize(580, dialog.sizeHint().height());
     if (dialog.exec() != QDialog::Accepted)
         return {};
@@ -205,13 +582,15 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files)
               files.value(request.input).at(buffer->currentIndex()).instance);
     addOption(request.reportOptions, QStringLiteral("--cpu"), cpu->currentData().toString());
     addOption(request.reportOptions, QStringLiteral("--pid"), task->currentData().toString());
+    if (openingView)
+        addOption(request.reportOptions, QStringLiteral("--initial-timeline-range"), openingView->currentData().toString());
     addOption(request.reportOptions, QStringLiteral("--time-range"), range->text().trimmed());
     addOption(request.reportOptions, QStringLiteral("--graph"), graph->text().trimmed());
     addOption(request.reportOptions, QStringLiteral("--vmlinux"), vmlinux->text());
     return request;
 }
 
-void analyzeTrace(KsMainWindow *window)
+void analyzeTrace(KsMainWindow *window, const TimelineReportScope *scope)
 {
     if (window->findChild<QProcess *>(jobName)) {
         window->statusBar()->showMessage(QStringLiteral("FuncGraph is already generating a report."), 5000);
@@ -231,58 +610,31 @@ void analyzeTrace(KsMainWindow *window)
         return;
     }
 
-    const ReportRequest request = chooseReport(window, files);
+    const ReportRequest request = chooseReport(window, files, scope);
     if (request.input.isEmpty())
         return;
 
-    auto directory = std::make_shared<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/funcgraph-kernelshark-XXXXXX"));
-    if (!directory->isValid()) {
-        QMessageBox::warning(window, title, directory->errorString());
+    auto *process = new ReportJob(window);
+    const auto error = process->prepare();
+    if (!error.isEmpty()) {
+        delete process;
+        QMessageBox::warning(window, title, error);
         return;
     }
 
-    const QString output = directory->filePath(QStringLiteral("report.html"));
-    auto *process = new QProcess(window);
-    auto log = std::make_shared<QByteArray>();
-    process->setObjectName(jobName);
-    process->setProcessChannelMode(QProcess::MergedChannels);
-    const auto collect = [process, log] {
-        log->append(process->readAllStandardOutput());
-        if (log->size() > 8192)
-            log->remove(0, log->size() - 8192);
-    };
-    QObject::connect(process, &QProcess::readyReadStandardOutput, window, collect);
-    QObject::connect(process, &QProcess::errorOccurred, window, [window, process](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-            const QString detail = process->errorString();
-            process->deleteLater();
-            window->statusBar()->clearMessage();
-            QMessageBox::warning(window, title, detail);
-        }
-    });
-    QObject::connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), window,
-        [window, process, directory, output, log, collect](int code, QProcess::ExitStatus status) {
-            collect();
-            process->deleteLater();
-            if (status == QProcess::NormalExit && code == 0 && QFileInfo(output).isFile()) {
-                directory->setAutoRemove(false);
-                window->statusBar()->showMessage(QStringLiteral("FuncGraph report: %1").arg(output), 15000);
-            } else {
-                window->statusBar()->clearMessage();
-                QMessageBox error(QMessageBox::Warning, title, QStringLiteral("FuncGraph could not generate the report."),
-                                  QMessageBox::Ok, window);
-                error.setDetailedText(QString::fromLocal8Bit(*log));
-                error.exec();
-            }
-        });
-    window->statusBar()->showMessage(QStringLiteral("Generating FuncGraph report…"));
-    QStringList arguments{QStringLiteral("--open"), QStringLiteral("--report-mode"), QStringLiteral("single-windowed"),
-                          QStringLiteral("-o"), output};
+    QStringList arguments{QStringLiteral("--report-mode"), QStringLiteral("single-windowed"),
+                          QStringLiteral("-o"), process->outputPath()};
     arguments << request.wrapperOptions << request.input;
     if (!request.reportOptions.isEmpty())
         arguments << QStringLiteral("--") << request.reportOptions;
     process->start(program, arguments);
+    process->showProgress();
 }
+}
+
+void analyzeTimeline(KsMainWindow *window, const TimelineReportScope &scope)
+{
+    analyzeTrace(window, &scope);
 }
 
 extern "C" void *KSHARK_MENU_PLUGIN_INITIALIZER(void *gui)
@@ -294,6 +646,6 @@ extern "C" void *KSHARK_MENU_PLUGIN_INITIALIZER(void *gui)
     installTimeline(window);
 #endif
 #endif
-    window->addPluginMenu(QStringLiteral("Tools/") + title, analyzeTrace);
+    window->addPluginMenu(QStringLiteral("Tools/") + title, [](KsMainWindow *window) { analyzeTrace(window, nullptr); });
     return nullptr;
 }

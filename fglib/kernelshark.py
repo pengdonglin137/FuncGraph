@@ -14,21 +14,30 @@ from types import SimpleNamespace
 
 from . import config
 from .highlight import highlight_c_code
+from .util import build_source_url, source_browser_url
 
 
-def source_frames(output):
+SOURCE_CONTEXT_LINES = 12
+
+
+def source_frames(output, base_url=None):
     frames = []
     for line in output.splitlines():
-        location = re.fullmatch(r'(.+ at (?!\?\?:).+:(\d+))(?: \(discriminator \d+\))?', line.strip())
+        code = re.fullmatch(r'(?:>(\d+)<| (\d+) )\t(.*)', line)
+        if code:
+            if frames and len(frames[-1]['code']) < SOURCE_CONTEXT_LINES * 2 + 1:
+                number = int(code[1] or code[2])
+                frames[-1]['code'].append([number, highlight_c_code(code[3][:2048].expandtabs(4))])
+            continue
+        location = re.fullmatch(r'(.+? at (?!\?\?:)(.+):(\d+))(?: \(discriminator \d+\))?', line.strip())
         if location:
             if len(frames) == 16:
                 break
-            frames.append({'location': location[1], 'line': int(location[2]), 'code': []})
-            continue
-        code = re.fullmatch(r'(?:>(\d+)<| (\d+) )\t(.*)', line)
-        if frames and code and len(frames[-1]['code']) < 11:
-            number = int(code[1] or code[2])
-            frames[-1]['code'].append([number, highlight_c_code(code[3][:2048].expandtabs(4))])
+            path, number = location[2], int(location[3])
+            frame = {'location': location[1], 'line': number, 'code': []}
+            if base_url and number > 0 and not os.path.isabs(path) and '..' not in path.split('/'):
+                frame['url'] = build_source_url(base_url, path, number)
+            frames.append(frame)
     return frames
 
 
@@ -43,7 +52,8 @@ class Metadata:
             raise config.ConfigError(f"config file '{path}' not found")
         parser = build_parser()
         self.environment = os.environ.copy()
-        options = {'vmlinux', 'kernel-src', 'btf', 'no-btf', 'path-prefix', 'entry-offset'}
+        options = {'vmlinux', 'kernel-src', 'btf', 'no-btf', 'path-prefix', 'entry-offset',
+                   'base-url', 'source-browser', 'source-browser-rev'}
         for key, value in values.items():
             key = key.strip().lower().replace('_', '-')
             if key in config.ENV_KEYS:
@@ -51,6 +61,9 @@ class Metadata:
         config.apply(parser, {key: value for key, value in values.items()
                               if key.strip().lower().replace('_', '-') in options}, path)
         self.settings = parser.parse_args([])
+        self.base_url = self.settings.base_url
+        if self.base_url is None:
+            self.base_url = source_browser_url(self.settings.source_browser or 'github', self.settings.source_browser_rev)
         self.database = None
         self.image = os.path.abspath(self.settings.vmlinux) if self.settings.vmlinux else None
         root = self.settings.kernel_src
@@ -138,8 +151,9 @@ class Metadata:
             self._schedule_expiration(self.resolver_idle_seconds)
         lines = format_locations(result, self.source_root, self.source_options, self.source_dir)
         output = io.StringIO()
-        print_source_code(lines, self.source_root, self.source_options, output=output, cwd=self.source_dir)
-        return source_frames(output.getvalue())
+        print_source_code(lines, self.source_root, self.source_options, output=output, cwd=self.source_dir,
+                          context_lines=SOURCE_CONTEXT_LINES)
+        return source_frames(output.getvalue(), self.base_url)
 
     def inspect(self, request):
         name = request.get('function', '')
@@ -159,7 +173,7 @@ class Metadata:
                     argument_types = self.database.function_types(name) or {}
                     if 'argc' in argument_types:
                         result['argument_count'] = argument_types['argc']
-        site = request.get('return_site', '')
+        site = request.get('call_site', request.get('return_site', ''))
         if re.fullmatch(r'[\w.$]+\+0x[\da-f]+/0x[\da-f]+', site):
             result['caller_source'] = self.lookup_source(site)
         if self.source_error:

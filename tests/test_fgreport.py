@@ -112,6 +112,40 @@ class FgreportTest(unittest.TestCase):
         self.assertTrue(frames[0]['code'][0][1].startswith('    '))
         self.assertEqual(frames[1]['code'], [])
 
+        listing = '\n'.join(f'{">" if line == 13 else " "}{line}{"<" if line == 13 else " "}\tline {line}'
+                            for line in range(1, 26))
+        frames = source_frames('caller at fs/read write.c:13\n' + listing +
+                               '\nroot at /unknown/root.c:25\nother at kernel/other.c:0\n',
+                               'https://github.com/torvalds/linux/blob/v6.18')
+        self.assertEqual(frames[0]['url'], 'https://github.com/torvalds/linux/blob/v6.18/fs/read%20write.c#L13')
+        self.assertEqual([line[0] for line in frames[0]['code']], list(range(1, 26)))
+        self.assertNotIn('url', frames[1])
+        self.assertNotIn('url', frames[2])
+
+    def test_kernelshark_source_browser_matches_report_preset(self):
+        from fglib.cli import parse_args
+        from fglib.kernelshark import Metadata, source_frames
+
+        path = self.env['FG_CONFIG']
+        with open(path, 'w', encoding='utf-8') as output:
+            output.write('[preset github]\nsource-browser-rev = v6.18\n'
+                         '[preset elixir]\nsource-browser = elixir\nsource-browser-rev = v6.18\n'
+                         '[preset vendor]\nsource-browser = elixir\n'
+                         'base-url = https://github.com/vendor/linux/blob/trace-build\n')
+        for preset, prefix in (
+            ('github', 'https://github.com/torvalds/linux/blob/v6.18'),
+            ('elixir', 'https://elixir.bootlin.com/linux/v6.18/source'),
+            ('vendor', 'https://github.com/vendor/linux/blob/trace-build'),
+        ):
+            with self.subTest(preset=preset):
+                metadata = Metadata(path, preset)
+                self.addCleanup(metadata.close)
+                report = parse_args(['--config', path, '--preset', preset, 'trace.dat'])
+                self.assertEqual(metadata.base_url, report.base_url)
+                frame, = source_frames('caller at fs/read write.c:18\n', metadata.base_url)
+                self.assertEqual(frame['url'], prefix + '/fs/read%20write.c#L18')
+                self.assertEqual(frame['code'], [])
+
     def test_kernelshark_reuses_symbols_and_recovers_source_worker(self):
         try:
             import fastfaddr2line as resolver
@@ -122,7 +156,7 @@ class FgreportTest(unittest.TestCase):
         image = os.path.join(self.tmp.name, 'vmlinux')
         with open(image, 'w'), open(self.env['FG_CONFIG'], 'w', encoding='utf-8') as config_file:
             config_file.write(f'[preset test]\nvmlinux = {image}\nkernel-src = {self.tmp.name}\n'
-                              'path-prefix = /build/kernel\nentry-offset = 4\nno-btf = true\n')
+                              'path-prefix = /build/kernel\nentry-offset = 4\nno-btf = true\nsource-browser-rev = v6.18\n')
         with open(os.path.join(self.tmp.name, 'fixture.c'), 'w', encoding='utf-8') as source:
             source.write('int caller(void) {\n    return 1;\n}\n')
         old, replacement, after_idle = mock.Mock(), mock.Mock(), mock.Mock()
@@ -137,7 +171,7 @@ class FgreportTest(unittest.TestCase):
                 mock.patch.object(kernelshark.time, 'monotonic', return_value=800.0) as clock:
             metadata = kernelshark.Metadata(self.env['FG_CONFIG'], 'test')
             self.addCleanup(metadata.close)
-            request = {'function': 'child', 'return_site': 'caller+0x8/0x10'}
+            request = {'function': 'child', 'call_site': 'caller+0x7/0x10', 'return_site': 'caller+0x8/0x10'}
             first = metadata.inspect(request)
             self.assertEqual(first['source'][0]['location'], 'child at fixture.c:1')
             self.assertEqual(first['caller_source'], [])
@@ -149,8 +183,10 @@ class FgreportTest(unittest.TestCase):
             self.assertEqual(second['source'], first['source'])
             caller = second['caller_source'][0]
             self.assertEqual(caller['location'], 'caller at fixture.c:2')
+            self.assertEqual(caller['url'], 'https://github.com/torvalds/linux/blob/v6.18/fixture.c#L2')
             self.assertIn('return</span>', caller['code'][1][1])
             self.assertEqual([call.kwargs['entry_offset'] for call in match.call_args_list], [4, 0, 0])
+            self.assertEqual([call.args[1] for call in match.call_args_list], [0, 7, 7])
             self.assertEqual(start.call_count, 2)
             replacement.query.assert_called_once_with(40)
             interval, expire, args = timer.call_args.args

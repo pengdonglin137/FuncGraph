@@ -174,6 +174,8 @@ def build_parser():
     parser.add_argument('--base-url', help='Custom base URL for source code links; overrides built-in browser settings')
     parser.add_argument('--module-url', action='append', help='Module URL mapping (can be specified multiple times, format: url:mod1,mod2)')
     parser.add_argument('--output', default='ftrace_viz.html', help='Output HTML file path (single/single-windowed) or dedicated report directory (sidecar/auto)')
+    parser.add_argument('--initial-timeline-range', metavar='START:END|fit',
+                        help='Open Timeline fitted to absolute timestamps (e.g. 1200ns:2600ns) or all calls; keeps all events')
     parser.add_argument('--report-mode', choices=('single', 'single-windowed', 'sidecar', 'auto'),
                         help=f'default: offline HTML, gzip-windowed with Timeline and {LARGE_OFFLINE_TEXT_ROWS:,}+ Text rows; '
                              'single: always render full Text; single-windowed: offline HTML with on-demand Text; '
@@ -254,6 +256,15 @@ def build_parser():
     return parser
 
 
+def parse_initial_range(spec):
+    if spec == 'fit':
+        return ()
+    start, end, relative_start, relative_end = prefilter.parse_range(spec)
+    if start is None or end is None or relative_start or relative_end or start > end:
+        raise ValueError('expected two ordered absolute timestamps, or fit')
+    return start, end
+
+
 def validate_args(args):
     """Check paths/URLs; exits on fatal errors, warns otherwise."""
     if bool(args.uftrace) == bool(args.ftrace_file):
@@ -289,6 +300,14 @@ def validate_args(args):
     if args.keep_source and not (args.timeline and args.no_text_view):
         print('Error: --keep-source needs --timeline and --no-text-view', file=sys.stderr)
         sys.exit(1)
+    if args.initial_timeline_range is not None:
+        try:
+            if not args.timeline:
+                raise ValueError('requires --timeline')
+            parse_initial_range(args.initial_timeline_range)
+        except ValueError as error:
+            print(f'Error: --initial-timeline-range: {error}', file=sys.stderr)
+            sys.exit(1)
     if args.time_range:
         try:
             prefilter.parse_range(args.time_range)
@@ -528,6 +547,11 @@ def resolve_offline_mode(args, text_rows, has_timeline):
 def main():
     args = parse_args()
     validate_args(args)
+    show_progress = os.environ.get('FG_REPORT_PROGRESS') == '1'
+
+    def progress(step):
+        if show_progress:
+            print(f'funcgraph-progress:{step}', file=sys.stderr, flush=True)
 
     # 检查gawk可用性并决定是否使用--list选项
     gawk_available = check_gawk_available()
@@ -584,6 +608,7 @@ def main():
     
     # 解析ftrace文件
     start_time = time.time()
+    progress('read')
     try:
         if args.uftrace:
             raw_lines, note = inputs.read_uftrace_directory(args.uftrace, args.uftrace_bin), None
@@ -594,6 +619,7 @@ def main():
         sys.exit(1)
     if note:
         print(f"Input: {note}")
+    progress('parse')
     pre = prefilter.Filter(pids=args.pid, comms=args.comm, cpus=args.cpu, time_range=args.time_range,
                            graph=args.graph, notrace=args.notrace)
     structured_data = None
@@ -631,8 +657,15 @@ def main():
     # 构建时间轴数据（可选）
     timeline_json = None
     if args.timeline:
+        progress('timeline')
         timeline_json = build_timeline_data(parsed_lines, vmlinux_path, module_dirs, args, structured_data,
                                             module_index=module_index, rettype_resolver=rettype_resolver)
+        if timeline_json is not None and args.initial_timeline_range is not None:
+            initial_range = parse_initial_range(args.initial_timeline_range)
+            if initial_range and (timeline_json['mode'] != 'abs' or not timeline_json.get('uftrace', {}).get('aligned', True)):
+                print('Warning: initial Timeline range requires a shared absolute trace clock', file=sys.stderr)
+                initial_range = ()
+            timeline_json['initial_range'] = [time - timeline_json['t0'] for time in initial_range]
 
     if args.export:
         from . import export, timeline as tlmod
@@ -690,6 +723,7 @@ def main():
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
     try:
+        progress('render')
         report_output, vmlinux_time, module_time = write_html(
             args.output,
             text_lines,

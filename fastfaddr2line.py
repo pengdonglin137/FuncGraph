@@ -710,14 +710,14 @@ def _find_source_file(file_path, kernel_src_root, options, cwd=None):
             return path
     return None
 
-def _print_code_context(full_path, line_num, output=None):
+def _print_code_context(full_path, line_num, output=None, context_lines=5):
     """Print source code context around a specific line."""
     with open(full_path, "r") as f:
         all_lines = f.readlines()
 
     # 计算上下文范围
-    start = max(0, line_num - 6)
-    end = min(len(all_lines), line_num + 5)
+    start = max(0, line_num - context_lines - 1)
+    end = min(len(all_lines), line_num + context_lines)
 
     # 打印上下文 - 使用制表符对齐
     for j in range(start, end):
@@ -728,7 +728,7 @@ def _print_code_context(full_path, line_num, output=None):
             # 非当前行：行号前后加空格
             print(f" {j+1} \t{all_lines[j].rstrip()}", file=output)
 
-def print_source_code(lines, kernel_src_root, options, *, output=None, cwd=None):
+def print_source_code(lines, kernel_src_root, options, *, output=None, cwd=None, context_lines=5):
     """以对齐格式打印源码上下文"""
     if not lines:
         return
@@ -787,7 +787,7 @@ def print_source_code(lines, kernel_src_root, options, *, output=None, cwd=None)
                 print(f"  源文件未找到: {file_path}", file=output)
                 continue
 
-            _print_code_context(full_path, line_num, output)
+            _print_code_context(full_path, line_num, output, context_lines)
 
         except Exception as e:
             print(f"  读取源码出错: {str(e)}", file=output)

@@ -285,6 +285,30 @@ class NativeRawTest(unittest.TestCase):
         self.path.write_bytes(container(**options))
         return inputs.read_lines([str(self.path)])[0]
 
+    def test_initial_timeline_range_keeps_enclosing_calls(self):
+        data = timeline.build_timeline(self.decode()).to_data()
+        names = [data['strings'][index] for index in data['cols']['name']]
+        self.assertIn('root', names)
+        child = names.index('child')
+        start = sum(data['cols']['start'][:child + 1])
+        stop = start + data['cols']['dur'][child]
+        origin = data['t0']
+        report = self.path.with_suffix('.html')
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config',
+                   '--timeline', '--report-mode=single-windowed', '--output', str(report), str(self.path)]
+        for scope, expected in ((f'{origin + start}ns:{origin + stop}ns', [start, stop]), ('fit', [])):
+            with self.subTest(scope=scope):
+                env = dict(os.environ, FG_REPORT_PROGRESS='1' if scope != 'fit' else '0')
+                result = subprocess.run(command + [f'--initial-timeline-range={scope}'], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                stages = [line.split(':', 1)[1] for line in result.stderr.splitlines() if line.startswith('funcgraph-progress:')]
+                self.assertEqual(stages, ['read', 'parse', 'timeline', 'render'] if scope != 'fit' else [])
+                html = report.read_text()
+                self.assertIn('data-default-view="timeline"', html)
+                actual = helpers.json_script(html, 'tlData')
+                self.assertEqual(actual['initial_range'], expected)
+                self.assertEqual(actual['cols'], data['cols'])
+
     def test_preempt_baselines_are_inferred_per_graph_record_kind(self):
         for endian in ('<', '>'):
             for width in (4, 8):

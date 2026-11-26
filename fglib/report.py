@@ -431,7 +431,8 @@ class HtmlGenerator:
     # ---- Optional views (Timeline, Compare): tabs, containers, CSS, data, scripts ----
     def _early_view_script(self):
         names = ' '.join(view[0] for view in self._views())
-        default = 'timeline' if self.timeline_json and self.timeline_json.get('no_text') else 'text'
+        default = 'timeline' if self.timeline_json and ('initial_range' in self.timeline_json or
+                                                        self.timeline_json.get('no_text')) else 'text'
         startup = ' data-inline-text="true"' if self._inline_text_startup() else ''
         return (f'    <script data-views="{names}" data-default-view="{default}"{startup}>\n'
                 + read_asset(VIEWS_EARLY_JS) + '    </script>\n')

@@ -11,7 +11,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               sched_only=False, sched_scale=1, interleaved_task=False, extra_graph_tasks=0,
               dense_interleaved=False, dense_sparse=False, dense_tree=False, dense_depth=0,
               child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
-              child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0):
+              child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
+              entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -19,10 +20,11 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         return packed(layout, len(data)) + data
 
     def event_format(name, identifier, fields, printing):
-        common = [('unsigned short', 'common_type', 0, 2),
-                  ('unsigned char', 'common_flags', 2, 1),
-                  ('unsigned char', 'common_preempt_count', 3, 1),
-                  ('int', 'common_pid', 4, 4)]
+        common = [('unsigned short', 'common_type', 0, 2)]
+        if scheduling_fields:
+            common.extend([('unsigned char', 'common_flags', 2, 1),
+                           ('unsigned char', 'common_preempt_count', 3, 1)])
+        common.append(('int', 'common_pid', 4, 4))
         def field_text(field):
             datatype, field_name, offset, size = field
             return f'\tfield:{datatype} {field_name};\toffset:{offset};\tsize:{size};\tsigned:0;\n'
@@ -58,7 +60,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                                 '"prev_comm=%s prev_pid=%d prev_prio=%d prev_state=%s ==> '
                                 'next_comm=%s next_pid=%d next_prio=%d", REC->prev_comm, '
                                 'REC->prev_pid, REC->prev_prio, '
-                                'REC->prev_state ? "D" : "R", REC->next_comm, '
+                                'REC->prev_state == 256 ? "R+" : (REC->prev_state ? "D" : "R"), REC->next_comm, '
                                 'REC->next_pid, REC->next_prio')
         wakeup = event_format('sched_wakeup', 14, [('char', 'comm[16]', 8, 16),
                              ('int', 'pid', 24, 4), ('int', 'prio', 28, 4), ('int', 'target_cpu', 32, 4)],
@@ -109,10 +111,10 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         if dynamic_args or relative_args:
             values += packed('I', len(arguments) << 16 | (0 if relative_args else 8 + len(values) + 4))
         values += arguments
-        return packed('HBBi', 11, 0, entry_preempt, pid) + values
+        return packed('HBBi', 11, entry_flags, entry_preempt, pid) + values
 
     def exit_data(address, depth, start, end, returned, pid=42):
-        return (packed('HBBi', 12, 0, exit_preempt, pid) + packed(word, address_base + address) +
+        return (packed('HBBi', 12, exit_flags, exit_preempt, pid) + packed(word, address_base + address) +
                 packed('IIQQ', depth, 0, base + start, base + end) +
                 (packed(word, returned) if retval else b''))
 
@@ -164,7 +166,14 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         scheduled.extend([(200 if wake_at_switch_out else 225,
                            packed('HBBi', 14, 0, wakeup_preempt, 43) + b'worker\0'.ljust(16, b'\0') +
                            packed('iii', 42, 120, 0)), (250, switching_data(43, 42, 0))])
-        records.extend((timestamp * sched_scale, entry) for timestamp, entry in scheduled)
+        if wait_search:
+            scheduled.extend([(400, switching_data(42, 43, 256)), (500, switching_data(43, 42, 0)),
+                              (800, switching_data(42, 43, 0)), (1000, switching_data(43, 42, 0))])
+        scheduled = [(timestamp * sched_scale, entry) for timestamp, entry in scheduled]
+        if switch_out_before_return:
+            records[:0] = scheduled
+        else:
+            records.extend(scheduled)
         records.sort(key=lambda item: item[0])
     for index in range(extra_graph_tasks):
         start, pid = 1000 + index * 30, 51 + index
@@ -289,7 +298,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                 if slot % 4 < 2:
                     events.append((start + 8, packed('HBBi', 14, 0, wakeup_preempt, 43) + b'worker\0'.ljust(16, b'\0') +
                                    packed('iii', 42, 120, cpu)))
-                events.append((start + 16, switching_data(43, 42, 0)))
+                end = start + 16 + (slot % 8 if wait_search else 0)
+                events.append((end, switching_data(43, 42, 0)))
             payload = make_page(events).ljust(4096, b'\0')[8:]
             assert len(payload) == 4088
             return b''.join(packed('Q', base + index * 40 * 32) + payload for index in range(dense_wait_pages))

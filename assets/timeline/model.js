@@ -512,6 +512,13 @@ for (const event of PROCESS_EVENTS) {
 if (!Number.isFinite(tMin)) tMin = 0;
 if (!Number.isFinite(tMax) || tMax <= tMin) tMax = tMin + 1;
 if (!Number.isFinite(initialStart)) { initialStart = tMin; initialEnd = tMax; }
+if (D.initial_range?.length === 2) {
+    const [start, end] = D.initial_range;
+    if (end >= tMin && start <= tMax) {
+        initialStart = Math.max(tMin, Math.min(start, tMax - 1));
+        initialEnd = Math.min(tMax, end);
+    }
+}
 initialEnd = Math.max(initialStart + 1, initialEnd);
 const OPEN_OFF = new Set(D.offcpu.filter(record => record[2] === null));
 for (const r of D.offcpu) if (r[2] === null) r[2] = tMax;

@@ -127,6 +127,7 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | `--comm RE[,RE]` | Select tasks with regular expressions on `comm`. |
 | `--cpu N[,N]` | Select call trees by the CPU at entry; descendants or exits may still appear on other CPUs after migration so the call tree stays intact. |
 | `--time-range START:END` | Select on call start time: absolute seconds or offsets from the first timestamp, e.g. `+2ms:+5ms`. Either endpoint can be omitted. |
+| `--initial-timeline-range START:END` / `--initial-timeline-range fit` | Open the report on Timeline. Use absolute timestamps, such as `1200ns:2600ns`, or `fit` for the overview. Does not filter events. Requires `--timeline`. |
 | `--graph RE[,RE]` | Keep call trees rooted at matching functions. |
 | `--notrace RE[,RE]` | Drop call trees rooted at matching functions. |
 

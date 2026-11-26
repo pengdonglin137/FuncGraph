@@ -1,8 +1,8 @@
 # Analyze with FuncGraph from KernelShark / 从 KernelShark 打开 FuncGraph
 
-Open a `trace.dat` in the bundled KernelShark to inspect function calls beside its CPU/task plots and event list. Use the separate browser report for wait-chain analysis, source links, and portable HTML.
+Open a `trace.dat` in the bundled KernelShark to inspect function calls and jump to source beside its CPU/task plots and event list. Use the separate browser report for wait-chain analysis and portable HTML.
 
-在仓库版 KernelShark 里直接看调用树，和 CPU／任务图、事件列表联动。需要等待链、源码链接或离线分享时，再生成浏览器报告。两个入口都读同一份 `trace.dat`，不需要转换。
+在仓库版 KernelShark 里直接看调用树、跳转源码，和 CPU／任务图、事件列表联动。需要等待链或离线分享时，再生成浏览器报告。两个入口都读同一份 `trace.dat`，不需要转换。
 
 ## Build the bundled UI / 构建仓库自带的界面
 
@@ -47,6 +47,8 @@ Gray groups count the calls under the current CPU filter. Hover to see the count
 
 The timeline zooms to 1 ns per logical pixel. Names go inside slices when they fit. Narrow slices can use nearby space at any scale, with an ellipsis when only a prefix fits. Labels do not widen slices or their hit areas. Hover or open Selection Details to read the full name and duration.
 
+切片标签不显示 `.isra.N`、`.constprop.N`、`.llvm.*` 等已知编译器后缀。悬停、复制函数名和源码解析仍使用记录中的原始符号。
+
 - **单击**函数切片或等待段，同步原始事件与匹配的调用，并更新 **Selection Details**。详情面板已展开时自动切到该标签；已收起时保持收起。**双击**放大该段。展开、缩放和定位都不移动已有的 A/B 标记。
 - **Off-CPU** 区分阻塞、抢占或其他可运行等待；有观测到唤醒时，另标出唤醒后到重新上 CPU 的一段。多个阶段挤在同一像素时显示灰块：单击放大，到达上限后可从菜单选择阶段，不会跳到其他阶段的事件。只有记录了匹配的 `sched_blocked_reason` 才显示阻塞位置和 I/O wait；缺失就是未知。纯调度记录仍能看等待段，不需要 `function_graph`。
 - 原生轨道宽度按事件时间戳绘制，表示经过时间（可包含等待），不是 CPU 自身耗时。首次发现任务时分批扫描整份记录；之后切换到未缓存的任务，只扫描可能含有相关调用、调度或丢失事件的范围。工具栏显示进度；只绘制完整的调用和等待区间，数据缺失时提示 **partial data**。源码交叉浏览、跨记录对比和分享仍使用 HTML 报告。
@@ -54,6 +56,10 @@ The timeline zooms to 1 ns per logical pixel. Names go inside slices when they f
 Click a function slice or a wait to select the recorded event and matching call and update **Selection Details**. The tab opens if the details panel is already expanded; a collapsed panel stays collapsed. Double-click to zoom. A/B markers stay put. A scheduling-only trace can show off-CPU intervals without function calls; blocked location and I/O wait require matching `sched_blocked_reason` evidence. After discovering tasks across the whole recording, the view skips unrelated ranges when indexing an uncached task. It shows complete intervals only.
 
 If wait phases share a pixel, the gray pixel zooms in on click. At maximum zoom it opens a menu to pick the exact phase and its original event.
+
+等待详情中的 **Call at switch-out** 可跳到该任务切出时仍在执行的最深层完整调用，继续查看调用栈和源码。它表示切出时的调用上下文，不一定是阻塞原因；**Blocked at** 仍单独显示 `sched_blocked_reason`。用详情区左上角的返回箭头 **Back to wait** 回到原等待阶段及其选中的事件，不移动 A/B，也不修改筛选。没有匹配调用（例如纯调度记录）时不显示该链接。
+
+In wait details, **Call at switch-out** opens the deepest complete call that was still active when the task switched out. This is execution context, not proof of the blocking cause; **Blocked at** reports `sched_blocked_reason` separately. Use the **Back to wait** arrow in Selection Details to return to the original wait phase and event without changing A/B or filters. The link is omitted when no matching call is recorded.
 
 右击单个函数切片或等待段，可显式打开 **Selection Details**（即使详情区已收起），或选择 **Fit this interval** 放大该段。用 **Original events** 直接跳到记录中的入口、返回或调度事件；缺失的事件不会出现在菜单中。函数切片还可复制全名。打开菜单本身不改变选择或 A/B 标记。
 
@@ -67,11 +73,39 @@ The first visit indexes a task in batches. Returning restores that task's CPU an
 
 时间标尺固定在轨道顶部。缩放时自动调整刻度间隔和显示精度，拖动时间轴时，同一刻度随时间移动。在标尺上用 `W` / `S`，可以鼠标所在时间为中心缩放。 The time ruler stays visible above the scrolling tracks, adjusts tick spacing and precision as you zoom, and can anchor keyboard zoom.
 
-**查找函数**：展开任务后，点工具栏的 **Find calls** 或按 `Ctrl+F`。输入函数名的一部分即可查找当前任务、入口 CPU 和深度范围内的完整调用，不限于屏幕上的时间范围。用 **Next** / **Previous**（输入框内 `Enter` / `Shift+Enter`）逐条定位，`Esc` 关闭查找。跳转会滚到对应调用层并更新详情，不移动 A/B 标记。
+**查找函数**：展开任务后，点工具栏的 **Find** 或按 `Ctrl+F`。在 **All calls** 模式输入部分函数名，或从 **Any duration** 选择最短耗时，即可查找当前任务、入口 CPU 和深度范围内的完整调用，不限于屏幕上的时间范围。点 **Results**（或在输入框按 `↓`）查看函数、时间、CPU、深度、入口／返回和耗时，单击结果或用方向键选中后按 `Enter` 跳转。也可用 **Next** / **Previous**（输入框内 `Enter` / `Shift+Enter`）逐条定位。`Esc` 先关闭结果列表，再按一次关闭查找。跳转不移动 A/B 标记。
 
-**Find calls** (`Ctrl+F`) searches complete calls by case-insensitive function name within the selected task, entry CPU, and depth, including calls outside the viewport. Use **Next** / **Previous** or `Enter` / `Shift+Enter` in the search field to jump to a call without moving A/B; `Esc` closes the search.
+**Find** (`Ctrl+F`) searches the whole selected task, including events outside the viewport. In **All calls**, enter part of a function name or choose a minimum duration from **Any duration**. The current entry CPU and depth filters apply. Open **Results** (or press `↓` in the search field) to see the function, time, CPU, depth, event, and duration. Click a result or select one with the arrow keys and press `Enter`. **Next** / **Previous** or `Enter` / `Shift+Enter` in the field steps through matches. Jumps leave A/B unchanged. `Esc` closes the list first, then the search bar.
 
-窄窗口仍可直接选择任务和 CPU，也保留 **Find calls**。调用深度和配色收进 **View** 菜单；调回宽窗口时恢复独立下拉框，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
+窄窗口仍可直接选择任务和 CPU，也保留 **Find**。调用深度和配色收进 **View** 菜单；调回宽窗口时恢复独立下拉框，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
+
+配色、重调度标记开关，以及函数和等待详情分隔线的位置会在重启后保留。选 **View → Reset display preferences** 恢复默认值，不改变当前任务筛选、内核预设或 A/B。
+
+Slice colors, the reschedule overlay and both detail divider ratios persist across restarts. **View → Reset display preferences** restores their defaults without changing filters, the kernel preset or A/B.
+
+打开 **View → Reschedule samples**，可在切片上定位记录到重调度请求的事件：左上角琥珀色标记是入口，右下角是返回。标记不代表这段时间一直有请求，也不表示任务被切出。灰色调用组需放大后查看单次调用；单独的版本相关 `0x02` 不添加标记。默认关闭，不改变配色或筛选。
+
+**View → Reschedule samples** adds amber marks to calls with an observed reschedule request: upper left for entry, lower right for return. These marks are individual samples, not intervals or switch-outs. Zoom into gray groups for individual calls. The overlay is off by default and does not change filters or slice colors. The version-dependent `0x02` bit does not produce a mark on its own.
+
+要在整段记录中定位，不必先开启标记或反复缩放。打开 **Find**，在下拉框选择 **Resched: any / entry / return**，用 **Results** 或 **Next / Previous** 跳到当前任务、入口 CPU 和调用深度范围内的原始事件。列表中的 CPU 是该事件的 CPU；如果调用期间任务迁移，它可能与筛选所用的入口 CPU 不同。函数名可留空，也可与下拉筛选组合。入口和返回各算一个事件；只匹配已配对调用中明确记录的请求。
+
+To navigate rather than scan visually, choose **Resched: any / entry / return** in **Find**. **Results** or **Next / Previous** takes you to the original events, including those outside the viewport. The name is optional; the current task, entry CPU, and depth filters still apply. The list shows the matched event's CPU, which can differ from the entry CPU if a task migrates. Entry and return count separately, and only complete calls with recorded requests match.
+
+**找长等待**：选择 **Find → Off-CPU: any**，再从 **Duration** 选一个门槛，例如 **≥ 1 ms**。也可限定为 **blocked**（阻塞）、**preempted**（抢占）或 **runnable**（未被标记为抢占的可运行等待）。输入框可选填已记录的阻塞位置。结果显示切出 CPU、状态和从切出到切入的总耗时；选择结果会打开完整等待和精确的切出事件。纯调度 trace 同样可用，不需要函数调用数据。
+
+**Find long waits:** Choose **Find → Off-CPU: any**, then select a minimum such as **≥ 1 ms**. Narrow the search to **blocked**, **preempted**, or **runnable** (not marked as preempted), or enter a recorded blocked location. Results show the switch-out CPU, task state, and full switch-out-to-switch-in duration. Selecting a result opens that interval and the exact switch-out event. No function trace is required.
+
+**限定查找时间**：默认 **Whole task**。选 **In view** 保存当前视口范围；平移、缩放或跳转结果都不会改范围，需用旁边的刷新按钮重新取当前视口。选 **Between A/B** 则使用两个标记之间的范围，移动标记会更新结果，A/B 先后不限。边界时间也计入：调用或等待只要与范围相交就会匹配，耗时仍按完整区间；重调度只看入口或返回事件本身的时间。
+
+**Limit the time range:** **Whole task** is the default. **In view** snapshots the viewport; pans, zooms and result jumps do not change the search range. Use the adjacent refresh button to capture the current view again. **Between A/B** follows both markers in either order. Boundaries are inclusive: calls and waits match on overlap and keep their full duration, while reschedule samples match by the entry or return event time.
+
+查找结果让时间轴缩放或滚动后，点击 **Find** 旁的 **Back to view**（窄窗显示左箭头），可回到第一次跳转前的时间范围和滚动位置。关闭 **Find** 后仍可返回；当前事件、详情和 A/B 保持不变。切换任务或重新加载记录会清除返回位置。
+
+After a result changes the zoom or scroll position, select **Back to view** next to **Find** (a left arrow in narrow windows) to restore the view before the first such jump. This works even after closing **Find** and preserves the selected event, details, and A/B. Switching tasks or reloading the trace clears the saved view.
+
+在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。默认 **Trace time** 按事件时间排列。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序不改变匹配范围或 A/B 标记。
+
+Choose **Results → Order → Longest first** to put the longest calls or waits at the top. **Trace time** is the default. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Sorting does not change the matches or A/B markers.
 
 ### Trace Details / 详情面板
 
@@ -89,11 +123,17 @@ The timeline stays full-width. **Events**, **Call Tree**, and **Selection Detail
 
 从事件表反查时，在函数入口或返回事件上右键，选择 **Inspect call in FuncGraph**。它会展开对应任务的时间轴并打开该次调用的详情；切片超出当前视口或太窄时自动调整时间范围，已清楚可见时不改变缩放。操作保留原始事件、A/B 标记和筛选。若入口或返回缺失，状态栏会提示没有完整调用。 In **Events**, right-click a function entry or return and choose **Inspect call in FuncGraph**. It opens the task timeline and details, fitting the slice only if it is off-screen or too narrow. It selects the exact event you clicked and leaves A/B and filters unchanged. Unpaired events report that no complete call was recorded.
 
-选中函数后，标题显示函数名和执行上下文（如任务或 IRQ）。顶部摘要固定显示耗时、可复制的原始返回值、CPU、调用深度和任务／PID；切换标签或滚动参数时仍然可见。宽窗口中，左栏的 **Arguments** 列出参数名和采集值，**Context & Timing** 显示父调用、返回地址和精确时间，**Call Stack** 显示已记录的调用链。右栏默认更宽，可同时对照 **Function Source** 或 **Caller Source**，带行号、语法高亮和整行定位标记。滚动代码时，源码位置固定在顶部，可点 **Copy** 复制位置。宽窗口可拖动栏间分隔线；窄窗口自动合为一组全宽标签。通过 **Original events** 菜单可打开入口或返回事件，不移动 A/B 标记。
+选中函数后，顶部摘要固定显示执行上下文、耗时、返回值、CPU、调用深度和任务／PID。宽窗口中，左栏可查看参数、时间和调用栈；右栏的 **Source** 合并了 **Call Site** 和 **Definition**，优先显示调用位置；调用位置不可用时，自动定位到可用的函数定义。顶部按钮可在两段之间跳转。每处最多显示目标行前后各 12 行。调用位置用记录的返回地址减 1 解析；没有记录返回地址时，**Call Site** 会提示，不用函数定义冒充调用位置。窄窗口将 **Source** 放入全宽标签组。
 
-The function name and execution context sit above a summary of elapsed time, selectable raw return value, CPU, depth, and task/PID. The summary stays visible when switching tabs or scrolling. In a wide window, **Arguments** separates parameter names from captured values. Parent, return address, and timing are in **Context & Timing**; recorded frames are in **Call Stack**. The wider right pane shows **Function Source** or **Caller Source** with line numbers, syntax coloring, and full-line highlighting. The resolved location stays above the scrolling code; use **Copy** to copy it. Drag the divider to resize the panes; narrow windows use one full-width tab group. Use **Original events** to reveal the entry or return record without moving A/B.
+点击 **Source** 工具栏的文件位置或 **Open on GitHub**，即可在浏览器打开当前的调用行或定义行。也可以直接点击源码片段的行号。链接沿用 FuncGraph HTML 的 `source-browser`、`source-browser-rev` 和 `base-url`，默认指向 GitHub 上的 `torvalds/linux`。建议把 `source-browser-rev` 设为与 `vmlinux` 对应的 tag 或 commit；厂商内核可用 `base-url` 覆盖内置站点，指向对应仓库的 `/blob/<ref>`。没有本地源码时，只要能解析出仓库相对路径和行号，仍可点击 **Open this line online**。
+
+The function name and execution context sit above a summary of elapsed time, selectable raw return value, CPU, depth, and task/PID. The summary stays visible when switching tabs or scrolling. In a wide window, **Arguments** separates parameter names from captured values. Parent, return address, and timing are in **Context & Timing**; recorded frames are in **Call Stack**. **Source** opens the **Call Site** if resolved, or **Definition** if only that location is available, with syntax coloring and full-line highlighting. Click the file location, **Open on GitHub**, or an individual line number to open that line. If the local file is missing but the location is resolved, use **Open this line online**. Links use the same preset options as the HTML report: pin `source-browser-rev` to the traced kernel's tag or commit. A custom `base-url` overrides the built-in browser; for a GitHub fork, point it to the repository's `/blob/<ref>`. Use **Copy** to copy the resolved location. Drag the divider to resize the panes; narrow windows use one full-width tab group. Use **Original events** to reveal the entry or return record without moving A/B.
 
 如果当前预设能确定参数数量，多采集的寄存器槽默认折叠；点击 **Extra slots (not parameters)** 可查看原始值。 When the preset identifies the parameter count, surplus captured slots are collapsed by default; click **Extra slots (not parameters)** to inspect their raw values.
+
+在 **Context & Timing → Scheduling samples** 中，可比较函数入口和返回事件记录的抢占深度、`Need resched` 与 `Preempt resched`。深度是追踪器采样值，可能包含追踪自身的开销；这些值不代表整个调用期间的状态，也不同于 **Off-CPU → Preempted**（调度切出观察）。缺少字段时显示 **Not recorded**，不把未知当成零或未设置。版本相关的 `0x02` 位只显示原始状态，不猜测它是延迟重调度还是旧版 IRQ 标志。
+
+**Context & Timing → Scheduling samples** compares recorded preemption depth and the `Need resched` and `Preempt resched` flags at function entry and return. These are event snapshots, not continuous state or evidence of a scheduler switch-out. The sampled depth can include tracer overhead. Missing fields show **Not recorded**, and the version-dependent `0x02` bit is shown without guessing its meaning.
 
 参数值保留十六进制原值；BTF 无法对应的槽位才标为 `argN`，超出已解析形参数量的槽位单列。经过时间来自事件时间戳，与追踪器记录的耗时分别显示。 Argument values are kept in hexadecimal. Unresolved slots use `argN`; slots beyond the resolved parameter count are listed separately. Event elapsed time and tracer-reported duration are shown separately.
 
@@ -120,7 +160,7 @@ bash integrations/kernelshark/run.sh --preset my-kernel /path/to/trace.dat
 
 The picker updates source locations (function and recorded return site), the BTF prototype, and available argument names for the selected slice without changing the trace selection, viewport, or A/B markers. Lookup runs in the background; captured values remain available if metadata cannot be resolved. Native lookup uses `vmlinux`, BTF and source settings, not HTML-specific filters or render options. **Analyze with FuncGraph** starts with the same preset choice and lets you override it.
 
-请为记录选择同一次内核构建对应的 `vmlinux`。可以在启动时选择，也可以在 **Selection Details** 查看函数时通过 **Preset** 切换；当前切片的函数源码位置、返回地址源码位置、BTF 原型和可用的参数名会后台更新，不改动选中事件、视口或 A/B 标记。元数据无法解析时，仍可查看原始字段。HTML 专用的过滤和显示选项不会应用到原生视图。打开 **Analyze with FuncGraph** 时会带入当前选择，也可为该次导出单独修改。
+请为记录选择同一次内核构建对应的 `vmlinux`。可以在启动时选择，也可以在 **Selection Details** 查看函数时通过 **Preset** 切换；当前切片的调用位置、函数定义、BTF 原型和可用的参数名会后台更新，不改动选中事件、视口或 A/B 标记。元数据无法解析时，仍可查看原始字段。HTML 专用的过滤和显示选项不会应用到原生视图。打开 **Analyze with FuncGraph** 时会带入当前选择，也可为该次导出单独修改。
 
 返回最近查看过的调用时，已解析的源码和原型可直接显示，不必等待另一项查询完成。修改配置或重新打开 trace 会清空界面中的预览缓存。 Recently resolved previews can reopen without waiting for another lookup. Changing the config or opening a trace invalidates the GUI preview cache.
 
@@ -183,6 +223,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 验证纳秒缩放和窄切片标签（在 12 ns/px 时也可借用空位、靠右时放在左侧、选中后突出显示）：分别用 `container(repeated_child=True, child_duration=6)` 和 `container(repeated_child=True, child_duration=48, child_name='child_with_a_long_kernel_symbol')` 生成记录，把第二份记录参数换成 `--zoom-precision`。用 `container(repeated_child=True, child_duration=6, child_name='child_with_a_long_kernel_symbol', child_spacing=96)` 和 `--cramped-labels` 验证空隙不足时省略长名、不遮盖相邻切片、悬停仍显示全名。
 
+用 `container(repeated_child=True, child_duration=48, child_name='child_with_a_long_kernel_symbol.isra.3.constprop.2.llvm.deadbeef.cold')` 和 `--clone-label` 验证切片省略编译器后缀，但悬停和复制保留原始符号。
+
 用前述 48 ns 样本和 `--cursor-time` 验证指针读数、标尺两端避让，以及平移、缩放、拖选和重载后的行为。可设置 `QT_SCALE_FACTOR=1.25` 检查高 DPI，或用 `FG_TIMELINE_SCREENSHOT=/path/to/cursor.png` 保存截图。
 
 验证不可再分开的调用：生成 `container(repeated_child=True, tied_child_calls=15)`，使用 `--tied-calls` 验证分页、CPU 筛选和准确的事件跳转。
@@ -195,7 +237,15 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 同一个含阻塞原因的调度样本可用 `--inspect-wait` 验证 Events 反查及切出／切入 PID。 Use `--inspect-wait` with that scheduling-only fixture to verify event-to-wait navigation and the switch-out/in PID choices.
 
-验证函数查找时，用 `container(repeated_child=True)` 生成样本并传入 `--find-calls`。
+用 `container(sched=True, blocked_reason=True, child_duration=99, switch_out_before_return=True)` 生成混合样本，运行 `--inspect-wait-call=child` 验证切出时的调用链接和返回路径。改用 `switch_out_before_return=False` 和 `--inspect-wait-call=root`，验证同一时间戳下，先返回的子调用不会被选中。
+
+同一混合样本可用 `--display-preferences` 完成跨进程测试：拖动两个分隔线、重启验证设置、在窄窗重置，再次重启检查默认值。测试使用独立的配置目录。
+
+验证函数查找时，用 `container(repeated_child=True)` 生成样本并传入 `--find-calls`，覆盖视口快照、范围边界、多次跳转后返回，以及关闭查找后仍能恢复时间范围与纵向位置。
+
+使用 `container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, wait_search=True)` 和 `--find-waits` 验证状态、耗时阈值、排序、跨范围等待及原始事件跳转。使用 `container(sched=True, sched_only=True, dense_wait_pages=12000, wait_search=True)` 和 `--find-waits=dense` 验证多 CPU 筛选及大结果集排序。
+验证按原始事件顺序查找重调度采样时，用 `container(repeated_child=True, entry_flags=0x04, exit_flags=0x20)` 和 `--find-reschedule`。只带 `0x02` 或缺少字段的样本可用 `--find-reschedule=missing` 验证无结果。
+在密集查找样本中追加 `entry_flags=0x04, exit_flags=0x20`，用 `--dense-search=reschedule` 检查大记录上的计数和入口／返回跳转。
 同一份样本可用 `--compact-toolbar` 验证 640 逻辑像素下的任务、CPU、显示选项和查找控件。
 同一份样本也可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
 
@@ -223,6 +273,8 @@ PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import c
 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
   "$PWD/build/ks-deep-paint.dat" --deep-paint
 ```
+
+可用 `FG_DEEP_PAINT_FRAME=/path/to/frame.png` 保存顶部、平移、缩放和底部的对照帧。批绘制按设备像素对齐，包括非整数缩放。验证 1.5× 时，可设置 `QT_SCALE_FACTOR=1.5` 并将 Xvfb 屏幕改为 `2400x1500x24`，保持逻辑视口大小不变。 Set `FG_DEEP_PAINT_FRAME=/path/to/frame.png` to save top, pan, zoom, and bottom frames. Span batching aligns to device pixels at both integer and fractional scales. To test at 1.5×, set `QT_SCALE_FACTOR=1.5` and use a `2400x1500x24` Xvfb screen to keep the logical viewport size unchanged.
 
 用 `--dense-search` 测量从输入到结果就绪（含输入防抖）、以及从点击 **Next** 到原始事件选中的时间。测试覆盖无匹配、稀疏匹配和密集匹配，并检查当前任务的精确计数、时间顺序和 A/B 标记。 Run `--dense-search` to measure results-ready latency (including typing debounce) and the first jump to a raw event for absent, sparse, and common names.
 
@@ -252,6 +304,20 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 ```
 
 The test resizes the viewport just after a slice click and verifies that the original event is still selected. Use `--function-details=preset` with the same fixture to also test switching presets, source highlighting, and retaining the selected call when the layout changes. 测试会在点击切片后立即调整视口高度，验证仍能选中对应原始事件。用同一个样本加 `--function-details=preset` 还可验证切换预设、源码高亮，以及在宽窄布局切换时保留选中调用。
+
+验证抢占与重调度采样，包括字段缺失时的显示 / Verify recorded and missing scheduling samples:
+
+```bash
+PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-scheduling.dat").write_bytes(container(retaddr=True, dynamic_args=True, entry_flags=4, exit_flags=34, entry_preempt=0xa3, exit_preempt=0x40)); Path("build/ks-no-scheduling.dat").write_bytes(container(args=False, retval=False, scheduling_fields=False))'
+for mode in scheduling no-scheduling; do
+  xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
+    "$PWD/build/ks-$mode.dat" "--function-details=$mode"
+done
+xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
+  "$PWD/build/ks-scheduling.dat" --reschedule-markers=recorded
+xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
+  "$PWD/build/ks-no-scheduling.dat" --reschedule-markers=unmarked
+```
 
 Test task switching, view restoration after cache eviction, and invalidation on reload / 验证任务切换、索引淘汰后恢复查看位置，以及重载时清除状态：
 
@@ -295,6 +361,10 @@ cmake --build build/kernelshark-plugin
 
 ## Use / 使用
 
+Already inspecting a task in **FuncGraph Timeline**? Click **HTML report…** in its toolbar. The dialog preselects the trace file, buffer, task and preset. The report opens on the current time viewport by default; use **Between markers A/B** when both markers are set, or **Fit report** for an overview. This controls the starting zoom, not which calls are retained. Use the separate **Time filter** only if you want to cut down the report. CPU, depth and color settings are not copied.
+
+已在 **FuncGraph Timeline** 查看任务时，点击工具栏的 **HTML report…**，无需重新选择记录、缓冲区、任务和预设。HTML 默认打开到当前可见时间范围，也可选 **Between markers A/B** 或 **Fit report**。这是初始缩放，不会裁掉时间范围外的调用；需要缩小报告数据量时，再填写 **Time filter**。不会继承 CPU、调用深度或配色设置。
+
 Install FuncGraph and its [raw decoder dependencies](../../docs/raw-input.md#optional-dependencies), or use `fgreport` from this checkout:
 
 ```bash
@@ -302,17 +372,17 @@ FUNCGRAPH_FGREPORT="$PWD/fgreport" \
   kernelshark -p "$PWD/build/kernelshark-plugin/plugin-funcgraph.so" -i /path/to/sched.dat
 ```
 
-Choose **Tools → Analyze with FuncGraph**. Select a trace, then optionally select CPU and task (PID) from dropdowns. To narrow the report further, enter a time range (e.g. `+2ms:+10ms`, relative to the first trace timestamp) or a function-root regex (e.g. `^vfs_read$`). You can name a preset, skip preset selection, or browse for a matching `vmlinux`. Skipping preset selection does not disable configuration defaults.
+Choose **Tools → Analyze with FuncGraph**. Select a trace, then optionally select a CPU and task from the dropdowns. If you know the task's PID, enter it in **Find PID…** to select it directly. Clearing the field restores **All tasks**; a PID that is not in the selected buffer blocks report generation until corrected or cleared. To narrow the report further, enter a time range (e.g. `+2ms:+10ms`, relative to the first trace timestamp) or a function-root regex (e.g. `^vfs_read$`). You can name a preset, skip preset selection, or browse for a matching `vmlinux`. Skipping preset selection does not disable configuration defaults.
 
 If a trace has multiple non-empty buffers, choose one under **Trace buffer**. The main buffer is selected by default if it has records; otherwise a named buffer is selected. CPU and task choices follow the selected buffer. Buffers are not merged.
 
-Click **Generate Report** to open the offline HTML report in your browser. Filters apply before report generation; the trace file and KernelShark view are not changed. KernelShark’s current filters and markers are not carried over. The status bar shows the report’s temporary path; copy it elsewhere to keep it. For other options, such as output mode or destination, use `fgreport` directly.
+Click **Generate Report** to build the offline HTML in the background. For longer jobs, the status bar shows the current stage and a **Cancel** button. You can keep using the Timeline while the report runs. Cancel stops the job and removes its incomplete output. On success, KernelShark opens the report and shows its temporary path; copy the file elsewhere to keep it. Filters apply before generation without changing the trace or the KernelShark view. The **Tools** entry does not carry over the current filters or markers. For other options, such as output mode or destination, use `fgreport` directly.
 
-点击 **Tools → Analyze with FuncGraph**，选中要分析的记录，就可以用下拉框选择 CPU 和任务（PID）。还可填写时间范围（如 `+2ms:+10ms`，相对首条时间戳）、函数根正则（如 `^vfs_read$`），指定预设或浏览选择 `vmlinux`。勾选 **Do not select a preset** 只跳过预设选择，不会忽略配置默认值。
+点击 **Tools → Analyze with FuncGraph**，选中记录后可用下拉框选择 CPU 和任务。已知 PID 时可在 **Find PID…** 直接输入，无需滚动列表。清空输入框会恢复 **All tasks**；当前缓冲区中没有该 PID 时，需更正或清空才能生成报告。还可填写时间范围（如 `+2ms:+10ms`，相对首条时间戳）、函数根正则（如 `^vfs_read$`），指定预设或浏览选择 `vmlinux`。勾选 **Do not select a preset** 只跳过预设选择，不会忽略配置默认值。
 
 如果文件有多个非空缓冲区，用 **Trace buffer** 选择要分析的一个。主缓冲区有记录时默认选主缓冲区，否则会选中一个命名缓冲区。CPU 和任务下拉列表随之更新，不会混合多个缓冲区的数据。
 
-点击 **Generate Report** 后，浏览器会打开离线 HTML 报告。这里的筛选在生成报告前应用；不会继承 KernelShark 当前视图的筛选或标记，也不会修改原始记录。状态栏显示临时报告路径，要长期保留请复制到别处。其他参数（如输出模式和目标路径）仍可直接用 `fgreport`。参见[二进制采集与解码依赖](../../docs/raw-input.cn.md)。
+点击 **Generate Report** 后，离线 HTML 在后台生成，不影响继续操作 Timeline。耗时较长时，状态栏显示处理阶段及 **Cancel**；取消后会停止任务并清理未完成的文件。成功后会打开报告，并在状态栏显示临时路径，要长期保留请复制到别处。报告筛选不修改原始记录或 KernelShark 视图。**Tools** 入口不继承当前视图的筛选或 A/B 标记。其他参数（如输出模式和目标路径）仍可直接用 `fgreport`。参见[二进制采集与解码依赖](../../docs/raw-input.cn.md)。
 
 用 `-DFG_KERNELSHARK_SMOKE=ON` 构建的 `report-smoke` 可验证菜单选中的缓冲区和实际 HTML 输出。最后一个必填参数是预期默认缓冲区名（主缓冲区用 `-`）；可再传一个缓冲区名测试手动切换：
 
@@ -320,3 +390,7 @@ Click **Generate Report** to open the offline HTML report in your browser. Filte
 ks="$PWD/build/kernelshark-upstream/current"
 xvfb-run -a "$ks/plugin/report-smoke" "$ks/plugin/plugin-funcgraph.so" "$PWD/fgreport" /path/to/trace.dat my-instance
 ```
+
+大任务列表可用 `container(extra_graph_tasks=50000)` 测试：在上述命令前设置 `FG_TEST_REPORT_PID=49000`，缓冲区参数用 `-`。测试会记录对话框和列表的打开时间，滚动并点击该 PID，再核对报告参数与 HTML 输出。再加 `FG_TEST_REPORT_PID_INPUT=1` 可验证直接输入、清空和无效 PID 的行为。
+
+For the large-task fixture, set `FG_TEST_REPORT_PID=49000` and pass `-` for the main buffer. The test times dialog and picker opening, scrolls to the PID, clicks it, and checks the report arguments and HTML output. Also set `FG_TEST_REPORT_PID_INPUT=1` to exercise exact input, clearing and invalid PIDs.

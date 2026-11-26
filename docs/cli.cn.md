@@ -127,6 +127,7 @@
 | `--comm RE[,RE]` | 按任务名 `comm` 的正则表达式选任务。 |
 | `--cpu N[,N]` | 按 CPU 选择调用树的入口；为保留完整调用树，后续迁移到其他 CPU 的子调用或退出行也可能保留。 |
 | `--time-range START:END` | 按调用起点选区间。可用绝对秒数或相对首个时间戳的偏移，如 `+2ms:+5ms`；任一端可留空。 |
+| `--initial-timeline-range START:END` / `--initial-timeline-range fit` | 打开报告时直接进入 Timeline。可指定绝对时间戳（如 `1200ns:2600ns`），或用 `fit` 查看概览。不裁剪事件，需要 `--timeline`。 |
 | `--graph RE[,RE]` | 保留匹配函数为根的调用树。 |
 | `--notrace RE[,RE]` | 排除匹配函数为根的调用树。 |
 
