@@ -33,6 +33,8 @@ Open a trace-cmd recording in the repository build. Right-click a task track (or
 
 **Call depth** defaults to **All levels** and shows the number of available call levels for the selected task. Scroll down to see deeper lanes, or choose a smaller number for a compact view. **Call depth** 默认显示全部可用层级，并标出当前任务的层数。向下滚动可看更深的调用，也可主动选择较少层数，让时间轴更紧凑。
 
+Very tall timelines keep every level scrollable while using a viewport-sized OpenGL surface. 深层时间轴不必分配整张画布大小的 OpenGL 缓冲区，仍可滚动到任意已记录层级。
+
 打开 **Task** 下拉框后，可输入任务名的一部分或精确 PID。勾选 **Function events only** 可暂时隐藏没有函数入口事件的任务；查看纯调度记录时请取消勾选。用鼠标单击结果，或用方向键与 `Enter` 确认；`Esc` 关闭且不切换任务。
 
 Open **Task** to search by a substring of the task name or an exact PID. **Function events only** hides tasks without recorded function entry events; uncheck it for scheduling-only traces. Click a result or use the arrow keys and `Enter`. `Esc` closes the picker without switching tasks.
@@ -76,6 +78,8 @@ Right-click an individual slice to explicitly open **Selection Details**, fit th
 If the Events filter hides the requested original row, **Events** shows a dismissible preview above the table with its exact row number and selectable fields. The filter and A/B markers stay unchanged. If the row becomes visible again, Events selects it unless you dismissed the preview or chose another row. 如果原始事件被筛选隐藏，**Events** 会在表格上方预览该行的准确行号和可复制字段，不改变筛选或 A/B。该行恢复可见时自动选回；关闭预览或选择其他行会取消这次跳转。
 
 When you open an original event from **Selection Details**, click **Back to Selection Details** beside the Events tab to return to the same call or wait and the same detail pane. Returning does not move the timeline or A/B. 从 **Selection Details** 打开原始事件后，点击 **Events** 页签旁的 **Back to Selection Details** 可回到同一个调用或等待及原来的详情子页，不移动时间轴或 A/B。
+
+When you inspect a call or wait from the **Events** context menu, **Back to Events** returns to the exact row you clicked, even if you browse other calls in the meantime. If filters now hide that row, it opens the preview instead. Search settings, the timeline view, and A/B stay put. 从 **Events** 右键反查调用或等待后，点 **Back to Events** 返回当时点击的原始行，即使后来查看了其他调用。如果该行已被筛选隐藏，就显示预览；搜索条件、时间轴视图和 A/B 不变。
 
 首次展开任务时分批建立索引。切回某个任务会恢复该任务的 CPU、深度、纵向滚动位置和上次检查的函数或等待段，不改动水平时间范围、原始事件选择、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看位置仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
@@ -141,6 +145,8 @@ The timeline stays full-width. **Events**, **Call Tree**, and **Selection Detail
 
 The function name and execution context sit above a summary of elapsed time, selectable raw return value, CPU, depth, and task/PID. The summary stays visible when switching tabs or scrolling. In a wide window, **Arguments** separates parameter names from captured values. Parent, return address, and timing are in **Context & Timing**; recorded frames are in **Call Stack**. **Source** opens the **Call Site** if resolved, or **Definition** if only that location is available, with syntax coloring and full-line highlighting. Click the file location, **Open on GitHub**, or an individual line number to open that line. If the local file is missing but the location is resolved, use **Open this line online**. Links use the same preset options as the HTML report: pin `source-browser-rev` to the traced kernel's tag or commit. A custom `base-url` overrides the built-in browser; for a GitHub fork, point it to the repository's `/blob/<ref>`. Use **Copy** to copy the resolved location. Drag the divider to resize the panes; narrow windows use one full-width tab group. Use **Original events** to reveal the entry or return record without moving A/B.
 
+When the title and actions do not fit side by side, **Preset**, **Locate**, and **Original events** move below the title. Short titles keep the actions inline so more of the details stays visible. 标题和操作按钮并排放不下时，**Preset**、**Locate** 和 **Original events** 移到下一行；短标题仍单行显示，为详情内容保留高度。
+
 如果当前预设能确定参数数量，多采集的寄存器槽默认折叠；点击 **Extra slots (not parameters)** 可查看原始值。 When the preset identifies the parameter count, surplus captured slots are collapsed by default; click **Extra slots (not parameters)** to inspect their raw values.
 
 在 **Context & Timing → Scheduling samples** 中，可比较函数入口和返回事件记录的抢占深度、`Need resched` 与 `Preempt resched`。深度是追踪器采样值，可能包含追踪自身的开销；这些值不代表整个调用期间的状态，也不同于 **Off-CPU → Preempted**（调度切出观察）。缺少字段时显示 **Not recorded**，不把未知当成零或未设置。版本相关的 `0x02` 位只显示原始状态，不猜测它是延迟重调度还是旧版 IRQ 标志。
@@ -154,6 +160,8 @@ The function name and execution context sit above a summary of elapsed time, sel
 切换宽窄布局时，详情记住上次浏览的窗格，包括源码和等待的 **Related events**，即使焦点已回到时间轴也一样。调用栈只在查看新调用时自动定位；来回切换标签或收起详情，不会打断手动滚动后的阅读位置。
 
 Click a linked parent or frame in **Context & Timing** or **Call Stack** to inspect that invocation and select it in the timeline and event list. The stack scrolls to the selected frame. Use the back arrow next to the title to return to the call you were inspecting. CPU and depth filters stay unchanged; the status bar indicates when they hide the target slice. Incomplete frames are shown without a link.
+
+**Call Stack** loads when opened. Deep stacks show the selected frame and its nearest ancestors first, up to 64 frames per page. Use **Older frames** and **Newer frames** to browse the entire recorded stack without selecting another call. **Call Stack** 在打开时才加载；深栈先显示选中帧及其附近的父帧，每页最多 64 帧。可用 **Older frames** 和 **Newer frames** 浏览全部已记录栈帧，不改变选中的调用。
 
 **Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page. Descendants and incomplete calls are not listed. The detail links leave A/B and the timeline filters unchanged.
 
@@ -284,8 +292,10 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 同一份样本可用 `--compact-toolbar` 验证 640 逻辑像素下的任务、CPU、显示选项和查找控件。
 同一份样本也可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
 
-验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。
+验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。同时检查返回时选中准确的原始行、保留查找条件和视口，以及重载后清除返回入口。
 同一个样本也可用 `--inspect-tree` 验证从调用树打开切片、自动缩放和保留筛选。 Use `--inspect-tree` with the same fixture to test navigation, selective zoom and filter preservation from the call tree.
+
+用 `container(retaddr=True, child_name='child_with_a_long_kernel_symbol_and_suffix')` 和 `--selection-header` 验证窄窗口长标题下的按钮换行、焦点保留与短标题恢复单行。设置 `FG_SELECTION_HEADER_SCREENSHOT` 可保存窄窗截图。
 
 验证密集调用的索引、绘制性能和交互。`Indexed stream` 统计从展开任务到轨道可用的时间（不含打开记录）；`Paint` 只统计函数轨道绘制，不含整个窗口合成；`Hover gap` 测量在两个切片行之间判定未命中的时间，不含等待提示出现的延迟：
 
@@ -329,6 +339,9 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 验证深层时间轴时，可用首条事件所属任务有 31 个完整调用层级的记录，并把第二份记录参数换成 `--all-levels=31`。
 用 `container(repeated_child=True)` 生成的同类记录可运行 `--stack-reading`，验证窄屏详情中的筛选提示、显式调整筛选后返回深层切片，以及保留调用栈阅读位置和原始事件选中项。
+
+用 `container(stack_frames=1024, args=False)` 和 `--deep-stack-pages` 验证深栈按需加载、分页可访问最外层帧、精确跳转和重载清理，并测量在 **Arguments** 页反查相邻深层调用的耗时。
+同一样本用 `--tall-timeline` 验证超高画布仍只分配视口大小的帧缓冲区、各层切片与底部原生轨道精确命中，以及标尺和 A/B 不受滚动影响。设置 `QT_SCALE_FACTOR=1.25` 可复测高 DPI；设置 `FG_TALL_TIMELINE_FRAME` 可保存各位置的帧缓冲区截图。
 
 验证详情和事件跳转时，可生成带返回地址、参数和返回值的嵌套调用样本。其中穿插另一个任务的事件，验证索引跳过无关事件后仍能精确配对：
 

@@ -1,0 +1,225 @@
+diff --git a/src/KsGLWidget.cpp b/src/KsGLWidget.cpp
+index 605ab5be7640..25a395c0f5d1 100644
+--- a/src/KsGLWidget.cpp
++++ b/src/KsGLWidget.cpp
+@@ -145,6 +145,7 @@ void KsGLWidget::paintGL()
+ 		ksplot_resize_opengl(width(), QWidget::height());
+ 		glViewport(0, 0, qRound(width() * devicePixelRatioF()),
+ 			   qRound(QWidget::height() * devicePixelRatioF()));
++		glTranslatef(0, -_renderTop, 0);
+ 	};
+ 	restorePlotState();
+ 
+@@ -155,11 +156,11 @@ void KsGLWidget::paintGL()
+ 
+ 	render();
+ 
+-	if (!_taskExtensionRect.isEmpty()) {
++	const auto extension = taskExtensionRect();
++	if (extension.intersects(rect())) {
+ 		QPainter painter(this);
+-		painter.setClipRect(QRect(0, _taskExtensionRect.y(), width(),
+-					  _taskExtensionRect.height()));
+-		emit paintTaskExtension(&painter, _taskExtensionRect);
++		painter.setClipRect(QRect(0, extension.y(), width(), extension.height()));
++		emit paintTaskExtension(&painter, extension);
+ 		painter.end();
+ 		restorePlotState();
+ 	}
+@@ -219,6 +220,14 @@ void KsGLWidget::setTaskExtension(int stream, int pid, int height)
+ 	_taskExtensionRect = {};
+ }
+ 
++void KsGLWidget::setRenderTop(int top)
++{
++	if (_renderTop != top) {
++		_renderTop = top;
++		QWidget::update();
++	}
++}
++
+ int KsGLWidget::taskExtensionHeight() const
+ {
+ 	auto stream = _streamPlots.constFind(_extensionStream);
+@@ -376,7 +385,7 @@ void KsGLWidget::mouseDoubleClickEvent(QMouseEvent *event)
+ 	double distance, distanceMin = FONT_HEIGHT;
+ 
+ 	for (auto const &s: _shapes) {
+-		distance = s->distance(event->pos().x(), event->pos().y());
++		distance = s->distance(event->pos().x(), event->pos().y() + _renderTop);
+ 		if (distance < distanceMin) {
+ 			distanceMin = distance;
+ 			pluginClicked = s;
+@@ -1235,7 +1244,7 @@ void KsGLWidget::_rangeBoundStretched(int x)
+ 	QPoint pos;
+ 
+ 	pos.rx() = x;
+-	pos.ry() = this->height();
++	pos.ry() = QWidget::height();
+ 
+ 	/*
+ 	 * Stretch the rubber band between the origin position and the current
+@@ -1340,6 +1349,7 @@ int KsGLWidget::_posInRange(int x)
+ bool KsGLWidget::getPlotInfo(const QPoint &point, int *sd, int *cpu, int *pid)
+ {
+ 	int base, n;
++	const int contentY = point.y() + _renderTop;
+ 
+ 	*sd = *cpu = *pid = -1;
+ 
+@@ -1347,8 +1357,7 @@ bool KsGLWidget::getPlotInfo(const QPoint &point, int *sd, int *cpu, int *pid)
+ 		n = it.value()._cpuList.count();
+ 		for (int i = 0; i < n; ++i) {
+ 			base = it.value()._cpuGraphs[i]->base();
+-			if (base - KS_GRAPH_HEIGHT < point.y() &&
+-			    point.y() < base) {
++			if (base - KS_GRAPH_HEIGHT < contentY && contentY < base) {
+ 				*sd = it.key();
+ 				*cpu = it.value()._cpuList[i];
+ 
+@@ -1359,8 +1368,7 @@ bool KsGLWidget::getPlotInfo(const QPoint &point, int *sd, int *cpu, int *pid)
+ 		n = it.value()._taskList.count();
+ 		for (int i = 0; i < n; ++i) {
+ 			base = it.value()._taskGraphs[i]->base();
+-			if (base - KS_GRAPH_HEIGHT < point.y() &&
+-			    point.y() < base) {
++			if (base - KS_GRAPH_HEIGHT < contentY && contentY < base) {
+ 				*sd = it.key();
+ 				*pid = it.value()._taskList[i];
+ 
+@@ -1372,7 +1380,7 @@ bool KsGLWidget::getPlotInfo(const QPoint &point, int *sd, int *cpu, int *pid)
+ 	for (auto const &c: _comboPlots) {
+ 		for (auto const &p: c) {
+ 			base = p.base();
+-			if (base - KS_GRAPH_HEIGHT < point.y() && point.y() < base) {
++			if (base - KS_GRAPH_HEIGHT < contentY && contentY < base) {
+ 				*sd = p._streamId;
+ 				if (p._type & KSHARK_CPU_DRAW)
+ 					*cpu = p._id;
+diff --git a/src/KsGLWidget.hpp b/src/KsGLWidget.hpp
+index 189d0edfa237..9abcf2261103 100644
+--- a/src/KsGLWidget.hpp
++++ b/src/KsGLWidget.hpp
+@@ -187,9 +187,10 @@ public:
+ #define KS_HAS_TASK_TRACK_EXTENSION 1
+ #define KS_HAS_TASK_EXTENSION_GEOMETRY 1
+ 	void setTaskExtension(int stream, int pid, int height);
+-	QRect taskExtensionRect() const {return _taskExtensionRect;}
++	QRect taskExtensionRect() const {return _taskExtensionRect.translated(0, -_renderTop);}
+ 	int taskExtensionHeight() const;
+ 	int taskExtensionTop() const;
++	void setRenderTop(int top);
+ 	void setExternalTimeRuler(QWidget *ruler) { _externalTimeRuler = ruler; }
+ 	int timePlotLeft() const { return _bin0Offset(); }
+ 	int markerLineTop() const { return _externalTimeRuler ? 0 : _vMargin * 3 / 2 + 2; }
+@@ -258,6 +259,7 @@ signals:
+ 
+ private:
+ 	int _extensionStream = -1, _extensionPid = -1, _extensionHeight = 0;
++	int _renderTop = 0;
+ 	QRect _taskExtensionRect;
+ 	QMap<int, QVector<KsPlot::Graph *>>	_graphs;
+ 
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+index 5415e722ea36..ca7f60336e18 100644
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -200,7 +200,7 @@ KsTraceGraph::KsTraceGraph(QWidget *parent)
+   _labelI4("", this),
+   _labelI5(new PointerInfoLabel(this)),
+   _scrollArea(this),
+-  _glWindow(&_scrollArea),
++  _glWindow(&_scrollCanvas),
+   _timeRuler(new TimeRuler(&_glWindow, this)),
+   _mState(nullptr),
+   _data(nullptr),
+@@ -261,7 +261,10 @@ KsTraceGraph::KsTraceGraph(QWidget *parent)
+ 
+ 	_scrollArea.setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+ 	_scrollArea.setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+-	_scrollArea.setWidget(&_glWindow);
++	_scrollArea.setWidget(&_scrollCanvas);
++	_scrollArea.viewport()->installEventFilter(this);
++	connect(_scrollArea.verticalScrollBar(), &QScrollBar::valueChanged,
++		this, &KsTraceGraph::_movePlotSurface);
+ 	_glWindow.setExternalTimeRuler(_timeRuler);
+ 	connect(_glWindow.model(), &QAbstractItemModel::modelReset, _timeRuler,
+ 		[this] { _timeRuler->update(); });
+@@ -703,10 +706,30 @@ void KsTraceGraph::scrollToTaskExtensionLane(int offset)
+ 					  0, 14);
+ }
+ 
++void KsTraceGraph::_resizePlotSurface()
++{
++	const int logicalHeight = _glWindow.height();
++	const int viewportHeight = qMax(1, _scrollArea.viewport()->height());
++	const int width = _scrollArea.maximumViewportSize().width();
++	const bool largeSurface = logicalHeight * _glWindow.devicePixelRatioF() > 2048;
++	const int surfaceHeight = largeSurface ? qMin(logicalHeight, viewportHeight) : logicalHeight;
++	_glWindow.resize(width, surfaceHeight);
++	_scrollCanvas.resize(width, logicalHeight);
++	_movePlotSurface();
++}
++
++void KsTraceGraph::_movePlotSurface()
++{
++	const int maxTop = qMax(0, _scrollCanvas.height() - static_cast<QWidget *>(&_glWindow)->height());
++	const int top = qBound(0, _scrollArea.verticalScrollBar()->value(), maxTop);
++	_glWindow.setRenderTop(top);
++	_glWindow.move(0, top);
++}
++
+ /** Update the geometry of the widget. */
+ void KsTraceGraph::updateGeom()
+ {
+-	int saWidth, saHeight, dwWidth, hMin;
++	int saWidth, saHeight, hMin;
+ 	const bool showRuler = !_glWindow.isEmpty();
+ 	_timeRuler->setVisible(showRuler);
+ 	const int rulerHeight = showRuler ? _timeRuler->height() : 0;
+@@ -724,13 +747,7 @@ void KsTraceGraph::updateGeom()
+ 
+ 	_scrollArea.resize(saWidth, saHeight);
+ 
+-	/*
+-	 * Calculate the width of the Draw Window, taking into account the size
+-	 * of the scroll bar.
+-	 */
+-	dwWidth = _scrollArea.maximumViewportSize().width();
+-
+-	_glWindow.resize(dwWidth, _glWindow.height());
++	_resizePlotSurface();
+ 
+ 	/* Set the minimum height of the Graph widget. */
+ 	hMin = qMin(_glWindow.height(), KS_GRAPH_HEIGHT + _glWindow.vSpacing()) +
+@@ -762,6 +779,9 @@ void KsTraceGraph::resizeEvent(QResizeEvent* event)
+  */
+ bool KsTraceGraph::eventFilter(QObject* obj, QEvent* evt)
+ {
++	if (obj == _scrollArea.viewport() && evt->type() == QEvent::Resize)
++		_resizePlotSurface();
++
+ 	/* Desable all mouse events for the OpenGL wiget when busy. */
+ 	if (obj == &_glWindow && this->isBusy() &&
+ 	    (evt->type() == QEvent::MouseButtonDblClick ||
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+index 6b4fdde85f01..be8b9448d84d 100644
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -90,6 +90,8 @@ signals:
+ 	void deselect();
+ 
+ private:
++	void _resizePlotSurface();
++	void _movePlotSurface();
+ 
+ 	void _zoomIn();
+ 
+@@ -135,6 +137,7 @@ private:
+ 	ssize_t _pointerRow = -1;
+ 
+ 	KsGraphScrollArea	_scrollArea;
++	QWidget			_scrollCanvas;
+ 
+ 	KsGLWidget	_glWindow;
+ 

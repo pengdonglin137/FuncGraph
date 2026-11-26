@@ -282,10 +282,12 @@ void expandTask(KsMainWindow &window, int stream, int pid, int timeoutMs = 5000)
     require(status && (status->text().startsWith(QStringLiteral("Finding tasks")) ||
                        status->text().startsWith(QStringLiteral("Indexing")) ||
                        window.graphPtr()->glPtr()->taskExtensionHeight() > 0), "no indexing feedback");
-    const auto *graph = window.graphPtr()->glPtr();
+    auto *graph = window.graphPtr()->glPtr();
     waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "task lanes did not render", timeoutMs);
 #ifdef KS_HAS_TASK_EXTENSION_GEOMETRY
-    require(graph->taskExtensionTop() == graph->taskExtensionRect().top(), "layout and painted task lane positions differ");
+    auto *scroll = window.graphPtr()->findChild<QScrollArea *>();
+    require(scroll && graph->taskExtensionTop() == graph->mapTo(scroll->widget(), graph->taskExtensionRect().topLeft()).y(),
+            "layout and painted task lane positions differ");
 #endif
     qInfo("Indexed stream %d, PID %d in %lld ms", stream, pid, static_cast<long long>(elapsed.elapsed()));
 }
@@ -812,15 +814,15 @@ void verifyAllLevels(KsMainWindow &window, int expected, [[maybe_unused]] bool v
                 !filterHint->isVisible() && !showFiltered->isVisible(), "stack reading or empty selection UI is missing");
         mouse(graph, QEvent::MouseButtonPress, painted);
         mouse(graph, QEvent::MouseButtonRelease, painted);
-        waitFor([&] { return panel->isVisible() && stack->toPlainText().contains(QStringLiteral("boundary")); },
-                "no details for the deep boundary call");
-        tabs->setCurrentWidget(stack);
+        waitFor([&] { return panel->isVisible(); }, "no details for the deep boundary call");
+        tabs->setCurrentWidget(stack->parentWidget());
+        require(stack->toPlainText().contains(QStringLiteral("boundary")), "deep boundary call was not in the stack");
         auto *bar = stack->verticalScrollBar();
         waitFor([&] { return bar->maximum() > 100 && bar->value() == bar->maximum(); }, "new call did not reveal its selected frame");
         const auto readingPosition = bar->maximum() / 3;
         bar->setValue(readingPosition);
         tabs->setCurrentIndex(0);
-        tabs->setCurrentWidget(stack);
+        tabs->setCurrentWidget(stack->parentWidget());
         require(bar->value() == readingPosition, "returning to the stack reset the reading position");
         toggle->click();
         window.showTraceDetailsTab(panel);
@@ -828,10 +830,10 @@ void verifyAllLevels(KsMainWindow &window, int expected, [[maybe_unused]] bool v
         const auto wide = window.size();
         window.resize(840, wide.height());
         waitFor([&] { return tabs->indexOf(sourcePage) >= 0; }, "stack did not switch to the narrow layout");
-        require(tabs->currentWidget() == stack && bar->value() == readingPosition, "narrow layout reset the stack position");
+        require(tabs->currentWidget() == stack->parentWidget() && bar->value() == readingPosition, "narrow layout reset the stack position");
         window.resize(wide);
         waitFor([&] { return tabs->indexOf(sourcePage) < 0; }, "stack did not restore the wide layout");
-        require(tabs->currentWidget() == stack && bar->value() == readingPosition, "wide layout reset the stack position");
+        require(tabs->currentWidget() == stack->parentWidget() && bar->value() == readingPosition, "wide layout reset the stack position");
         qInfo("PASS stack reading: reveal the newly selected frame, preserve manual scroll across tabs, collapse and resize");
 
         auto *table = window.viewPtr()->findChild<KsTableView *>();
@@ -895,7 +897,7 @@ void verifyAllLevels(KsMainWindow &window, int expected, [[maybe_unused]] bool v
         require(histo->min <= first->ts && histo->max >= last->ts && histo->max > away && graph->hasFocus() &&
                 scroll->viewport()->rect().contains(graph->mapTo(scroll->viewport(), restored)),
                 "Locate did not bring the selected call's time and depth back into view");
-        require(tabs->currentWidget() == stack && bar->value() == currentReadingPosition && selectedRow() == 0 &&
+        require(tabs->currentWidget() == stack->parentWidget() && bar->value() == currentReadingPosition && selectedRow() == 0 &&
                 window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == data->size() - 1,
                 "Locate changed the details reading position, Events selection, or A/B markers");
         require(!window.statusBar()->currentMessage().contains(QStringLiteral("filter hides")),
@@ -1923,6 +1925,86 @@ void clickSourceLocation(QLabel *location, SourceUrlReceiver &receiver, const QS
 }
 #endif
 
+void verifyTallTimeline(KsMainWindow &window)
+{
+    constexpr int frames = 1024;
+    const auto *data = window.traceDataStore();
+    require(data->size() == 2 * frames, "expected the tall timeline fixture");
+    auto *host = window.graphPtr();
+    auto *graph = host->glPtr();
+    auto *scroll = host->findChild<QScrollArea *>();
+    auto *ruler = host->findChild<QWidget *>(QStringLiteral("trace-time-ruler"));
+    auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+    require(scroll && ruler && depth, "missing timeline controls");
+    auto **rows = data->rows();
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    expandTask(window, rows[0]);
+    host->comboReDraw(1, {1, rows[0]->stream_id, KSHARK_CPU_DRAW, rows[0]->cpu});
+    require(depth->currentText() == QStringLiteral("All levels (1024)") && scroll->verticalScrollBar()->maximum() > 16000,
+            "the logical timeline did not keep all levels");
+    waitFor([&] { return static_cast<QWidget *>(graph)->height() == scroll->viewport()->height(); },
+            "the tall timeline still allocated a full-height GL widget");
+    const int rowHeight = (graph->taskExtensionHeight() - 3) / (frames + 1);
+    const auto rulerPosition = ruler->mapToGlobal(QPoint());
+    for (const int level : {frames - 1, frames / 2, 0, frames - 1}) {
+        const auto start = rows[level]->ts, end = rows[data->size() - level - 1]->ts;
+        showRange(graph, start - 100, end + 100);
+        const int offset = (level + 1) * rowHeight + rowHeight / 2;
+        host->scrollToTaskExtensionLane(offset);
+        QApplication::processEvents();
+        const auto image = graph->grabFramebuffer();
+        const QPoint point(xAt(graph, start + (end - start) * 3 / 4), graph->taskExtensionRect().top() + offset);
+        require(image.height() == qRound(scroll->viewport()->height() * graph->devicePixelRatioF()) &&
+                graph->rect().contains(point) && scroll->viewport()->rect().contains(graph->mapTo(scroll->viewport(), point)),
+                "the scrolled lane was not in the viewport-sized framebuffer");
+        const auto color = image.pixelColor(point * graph->devicePixelRatioF());
+        if (const auto snapshot = qEnvironmentVariable("FG_TALL_TIMELINE_FRAME"); !snapshot.isEmpty())
+            require(image.save(QStringLiteral("%1.%2.png").arg(snapshot).arg(level)), "could not save a scrolled framebuffer");
+        require(color.saturation() > 35 && color.lightness() > 128, "the scrolled lane did not paint the expected slice");
+        QToolTip::hideText();
+        QHelpEvent hover(QEvent::ToolTip, point, graph->mapToGlobal(point));
+        QApplication::sendEvent(graph, &hover);
+        require(QToolTip::text().startsWith(level == 0 ? QStringLiteral("root\n") : QStringLiteral("child\n")),
+                "hit testing used the wrong scroll offset");
+        mouse(graph, QEvent::MouseButtonPress, point);
+        mouse(graph, QEvent::MouseButtonRelease, point);
+        waitFor([&] { return window.viewPtr()->selectedRow() == level; }, "click did not select the exact raw row");
+        require(ruler->mapToGlobal(QPoint()) == rulerPosition, "scrolling moved the pinned ruler");
+        require(window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == data->size() - 1,
+                "click changed the A/B markers");
+    }
+    graph->model()->update(const_cast<KsDataStore *>(data));
+    auto *histo = graph->model()->histo();
+    const auto range = std::make_pair(histo->min, histo->max);
+    auto *bar = scroll->verticalScrollBar();
+    bar->setValue(bar->maximum());
+    graph->grabFramebuffer();
+    const int comboY = graph->_comboPlots.first().first().base() - KS_GRAPH_HEIGHT / 2;
+    int nativeBin = 0;
+    ssize_t expectedRow = -1;
+    for (; size_t(nativeBin) < histo->n_bins; ++nativeBin) {
+        expectedRow = ksmodel_first_index_at_cpu(histo, nativeBin, rows[0]->stream_id, rows[0]->cpu);
+        if (expectedRow >= 0)
+            break;
+    }
+    require(expectedRow >= 0, "fixture has no visible native CPU event in the current time window");
+    const auto local = graph->mapFrom(scroll->widget(), QPoint(graph->timePlotLeft() + nativeBin, comboY));
+    int stream = -1, cpu = -1, pid = -1;
+    size_t rawRow = 0;
+    require(graph->rect().contains(local), "the native combo plot was outside the scrolled viewport");
+    require(graph->getPlotInfo(local, &stream, &cpu, &pid) && stream == rows[0]->stream_id && cpu == rows[0]->cpu && pid == -1,
+            "scrolled native combo plot did not map back to its CPU");
+    require(graph->find(local, 0, false, &rawRow) && rawRow == size_t(expectedRow),
+            "scrolled native combo plot did not map back to its exact event");
+    depth->setCurrentIndex(depth->findData(1));
+    QApplication::processEvents();
+    require(static_cast<QWidget *>(graph)->height() < scroll->viewport()->height() &&
+            graph->taskExtensionRect().top() == graph->taskExtensionTop() &&
+            std::make_pair(histo->min, histo->max) == range, "reducing depth did not restore the normal surface and preserve horizontal zoom");
+    qInfo("PASS tall timeline: 1024 levels, viewport-sized framebuffer, exact slice and native event hits, ruler and A/B");
+}
+
 void verifyDeepPaint(KsMainWindow &window)
 {
     const auto *data = window.traceDataStore();
@@ -2866,7 +2948,7 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
     require(stack && overview && backToCall && details, "expected stack navigation in Selection Details");
     window.showTraceDetailsTab(details);
-    overview->setCurrentWidget(stack);
+    overview->setCurrentWidget(stack->parentWidget());
     const auto showsSelectedFrame = [stack] {
         const auto *bar = stack->verticalScrollBar();
         return bar->maximum() > 0 && bar->value() == bar->maximum();
@@ -3084,6 +3166,106 @@ void inspectFromEvents(KsMainWindow &window, ssize_t row, const QString &actionN
     require(examined, "test did not exercise the native Events menu");
 }
 
+void verifyStackPages(KsMainWindow &window, const QString &trace)
+{
+    constexpr int frames = 1024;
+    constexpr int last = frames - 1;
+    auto *stack = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-stack"));
+    auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    auto *depth = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-depth"));
+    require(stack && overview && depth && window.traceDataStore()->size() == 2 * frames, "expected the deep stack fixture");
+    inspectFromEvents(window, last, QStringLiteral("funcgraph-inspect-event"));
+    waitFor([&] { return depth->isVisible() && depth->text() == QString::number(last); }, "could not inspect the deepest frame");
+    std::vector<double> times;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        inspectFromEvents(window, last - 1 + (attempt % 2), QStringLiteral("funcgraph-inspect-event"));
+        times.push_back(elapsed.nsecsElapsed() / 1e6);
+    }
+    std::sort(times.begin(), times.end());
+    qInfo("Deep stack selection on Arguments: p50 %.2f ms, hidden document %d characters", times[times.size() / 2], stack->document()->characterCount() - 1);
+    require(stack->document()->isEmpty(), "selecting a call formatted the hidden stack");
+    auto *page = window.findChild<QWidget *>(QStringLiteral("funcgraph-call-stack-page"));
+    auto *older = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-older"));
+    auto *newer = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-newer"));
+    require(page && older && newer, "missing stack paging controls");
+    overview->setCurrentWidget(page);
+    const auto selected = [&] { return window.viewPtr()->selectedRow(); };
+    require(stack->toPlainText().contains(QStringLiteral("▸ 1023\nchild")) && !stack->toPlainText().contains(QStringLiteral("0\nroot")) &&
+            stack->document()->blockCount() < 160 && older->isEnabled() && !newer->isEnabled(), "first page did not bound layout to the deepest frames");
+    older->click();
+    const auto previous = stack->toPlainText();
+    require(!previous.contains(QStringLiteral("▸ 1023\nchild")) && newer->isEnabled() && selected() == last,
+            "paging changed the selected call or retained the wrong frames");
+    overview->setCurrentIndex(0);
+    overview->setCurrentWidget(page);
+    require(stack->toPlainText() == previous, "switching tabs lost the current stack page");
+    newer->click();
+    require(stack->toPlainText().contains(QStringLiteral("▸ 1023\nchild")), "could not page back to the selected frame");
+    for (int steps = 0; steps < frames && older->isEnabled(); ++steps)
+        older->click();
+    require(!older->isEnabled() && stack->toPlainText().contains(QStringLiteral("0\nroot")), "outermost frame was lost or access was limited");
+    clickTraceLink(stack, QStringLiteral("trace-call:0"));
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
+    require(selected() == 0 && back && back->isVisible(), "paging did not retain exact ancestor navigation");
+    back->click();
+    require(selected() == last && stack->toPlainText().contains(QStringLiteral("▸ 1023\nchild")), "Back lost the selected frame");
+    window.loadDataFile(trace);
+    require(stack->document()->isEmpty(), "trace reload retained stale frames");
+    qInfo("PASS deep stack: lazy bounded pages, all %d frames accessible, exact navigation and reload", frames);
+}
+
+void verifySelectionHeader(KsMainWindow &window)
+{
+    auto *header = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details-header"));
+    auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    auto *preset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
+    auto *locate = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-locate"));
+    auto *original = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-events"));
+    auto *summary = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details-summary"));
+    require(header && title && preset && locate && original && summary, "missing Selection Details header controls");
+    inspectFromEvents(window, 1, QStringLiteral("funcgraph-inspect-event"));
+    const auto symbol = QStringLiteral("child_with_a_long_kernel_symbol_and_suffix");
+    waitFor([&] { return header->isVisible() && title->text() == symbol; }, "long-symbol fixture did not open function details");
+    const auto rectInHeader = [header](const QWidget *widget) {
+        return QRect(widget->mapTo(header, QPoint()), widget->size());
+    };
+    const auto fits = [title] {
+        return title->contentsRect().width() >= title->fontMetrics().horizontalAdvance(title->text());
+    };
+    const auto oneRow = [&] { return rectInHeader(title).intersects(QRect(0, rectInHeader(preset).top(), header->width(), preset->height())); };
+    require(fits() && oneRow(), "wide header unnecessarily wrapped a function name that fits");
+    window.activateWindow();
+    preset->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return preset->hasFocus(); }, "preset picker could not receive focus");
+    const auto wide = window.size();
+    window.resize(640, wide.height());
+    waitFor([&] { return window.width() <= 650 && title->text() == symbol && fits() && !oneRow(); },
+            "narrow Selection Details header clipped the long function name instead of wrapping actions");
+    require(preset->hasFocus() && summary->isVisible() && window.viewPtr()->selectedRow() == 1,
+            "wrapping header actions lost focus, summary or the exact event");
+    waitFor([&] {
+        for (auto *control : {static_cast<QWidget *>(title), static_cast<QWidget *>(preset),
+                              static_cast<QWidget *>(locate), static_cast<QWidget *>(original)}) {
+            const auto rect = rectInHeader(control);
+            if (!control->isVisible() || !header->rect().contains(rect) || rect.height() < control->minimumSizeHint().height())
+                return false;
+        }
+        return true;
+    }, "wrapping the header clipped the title or an action vertically");
+    const auto screenshot = qEnvironmentVariable("FG_SELECTION_HEADER_SCREENSHOT");
+    if (!screenshot.isEmpty())
+        require(window.screen()->grabWindow(window.winId()).save(screenshot), "could not save Selection Details screenshot");
+    window.resize(wide);
+    waitFor([&] { return oneRow() && fits(); }, "wide header did not restore the inline controls");
+    window.resize(640, wide.height());
+    inspectFromEvents(window, 0, QStringLiteral("funcgraph-inspect-event"));
+    waitFor([&] { return title->text() == QStringLiteral("root") && oneRow() && fits(); },
+            "selecting a short name at the same width did not recover the extra body space");
+    qInfo("PASS Selection Details header: long name visible at 640 px, controls and focus kept, short name stays inline");
+}
+
 void verifyEventFollow(KsMainWindow &window)
 {
     auto *view = window.viewPtr();
@@ -3234,7 +3416,7 @@ void verifyEventCopy(KsMainWindow &window)
     qInfo("PASS Events copy: filtered source mapping, full fields, and unchanged timeline state");
 }
 
-void verifyEventInspection(KsMainWindow &window)
+void verifyEventInspection(KsMainWindow &window, const QString &trace)
 {
     auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
     auto *tasks = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
@@ -3267,6 +3449,13 @@ void verifyEventInspection(KsMainWindow &window)
     const auto *histo = graph->model()->histo();
     const auto exitTime = data->rows()[otherExit]->ts;
     const auto firstTime = data->rows()[0]->ts;
+    auto *view = window.viewPtr();
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    auto *searchBar = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    require(back && searchBar, "missing Events navigation controls");
+    auto *search = searchBar->findChild<QLineEdit *>();
+    require(search, "missing Events search field");
+    search->setText(QStringLiteral("boundary"));
     showRange(graph, firstTime, firstTime + 1000 * histo->n_bins);
     const auto overviewSpan = histo->max - histo->min;
     auto openMenu = [&](ssize_t row, bool supported) {
@@ -3282,6 +3471,15 @@ void verifyEventInspection(KsMainWindow &window)
     require(histo->min < exitTime && histo->max >= exitTime && histo->max - histo->min < overviewSpan,
             "return inspection left its slice too small to see");
     const auto visibleRange = std::make_pair(histo->min, histo->max);
+    require(back->isVisible() && back->text() == QStringLiteral("Back to Events"),
+            "cold call inspection did not offer a return to its original event");
+    view->revealRow(childEntry);
+    window.activateWindow();
+    back->click();
+    waitFor([&] { return view->isVisible() && view->eventTable()->hasFocus(); },
+            "returning to Events did not restore keyboard navigation");
+    require(selected() == otherExit && back->isHidden() && search->text() == QStringLiteral("boundary") &&
+            visibleRange == std::make_pair(histo->min, histo->max), "returning to Events lost the launch row, search, or viewport");
     openMenu(otherExit, true);
     require(visibleRange == std::make_pair(histo->min, histo->max), "reinspecting a visible call moved its viewport");
     openMenu(incomplete, true);
@@ -3302,11 +3500,16 @@ void verifyEventInspection(KsMainWindow &window)
     require(filteredRange == std::make_pair(histo->min, histo->max), "inspection zoomed to a filtered-out call");
     openMenu(incomplete, true);
     require(tabs->currentIndex() == 0 && title->text() == QStringLiteral("Selection details") &&
-            window.statusBar()->currentMessage().contains(QStringLiteral("no complete recorded call")),
+            back->isHidden() && window.statusBar()->currentMessage().contains(QStringLiteral("no complete recorded call")),
             "a saved inspection masked a new incomplete event in a cached task");
     require(window.traceMarkers()->markerAPos() == childEntry && window.traceMarkers()->markerBPos() == childExit,
             "Events inspection moved A/B markers");
-    qInfo("PASS Events context menu: cold start, exact entry and return, task switch, incomplete records and depth filter");
+    openMenu(otherExit, true);
+    waitFor([&] { return back->isVisible() && back->text() == QStringLiteral("Back to Events"); },
+            "could not reestablish the Events return before reload");
+    window.loadDataFile(trace);
+    require(back->isHidden(), "reloading a trace kept a return to an old Events row");
+    qInfo("PASS Events context menu: cold start, return to Events, exact entry and return, task switch, filters and reload");
 }
 
 void verifyWaitInspection(KsMainWindow &window)
@@ -3336,6 +3539,22 @@ void verifyWaitInspection(KsMainWindow &window)
     require(selected() == wake && selectedPid() == 42, "wake-up inspection followed the waker instead of the target");
     require(histo->min <= wakeTime && histo->max >= inTime, "wake inspection left its phase outside the horizontal viewport");
     const auto visibleRange = std::make_pair(histo->min, histo->max);
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(back && back->isVisible() && back->text() == QStringLiteral("Back to Events"),
+            "wake-up inspection did not offer a return to Events");
+    auto *store = const_cast<KsDataStore *>(data);
+    store->applyNegEventFilter(data->rows()[wake]->stream_id, {data->rows()[wake]->event_id});
+    back->click();
+    auto *view = window.viewPtr();
+    auto *preview = view->findChild<QWidget *>(QStringLiteral("trace-filtered-event"));
+    auto *previewTitle = view->findChild<QLabel *>(QStringLiteral("trace-filtered-event-title"));
+    require(view->isVisible() && back->isHidden() && preview && preview->isVisible() && previewTitle &&
+            previewTitle->text().contains(QStringLiteral("#%1").arg(wake)) && selected() < 0 &&
+            !(data->rows()[wake]->visible & KS_TEXT_VIEW_FILTER_MASK) &&
+            visibleRange == std::make_pair(histo->min, histo->max),
+            "returning to a hidden wake-up lost the exact preview or changed filters or time range");
+    store->clearAllFilters();
+    require(preview->isHidden() && selected() == wake, "clearing filters did not select the original wake-up row");
     inspectFromEvents(window, wake, QStringLiteral("funcgraph-inspect-wait"));
     require(visibleRange == std::make_pair(histo->min, histo->max), "reinspecting a visible wait moved its viewport");
     require(wait->toPlainText().contains(QStringLiteral("I/O wait\nYes")), "wait inspection lost its blocked reason");
@@ -3356,7 +3575,7 @@ void verifyWaitInspection(KsMainWindow &window)
     waitFor([&] { return wait->isVisible() && selectedPid() == 42; }, "switch-in did not reopen the waiting task");
     require(selected() == in && badge->text() == QStringLiteral("Woken · runnable") &&
             markers->markerAPos() == out && markers->markerBPos() == in, "switch-in inspection moved markers or lost the exact event");
-    qInfo("PASS Events wait inspection: cold wake-up, reason round trip, switch-out/in, missing wait and A/B");
+    qInfo("PASS Events wait inspection: cold wake-up, filtered return to Events, reason round trip, switch-out/in, missing wait and A/B");
 }
 
 void verifyDirectCalls(KsMainWindow &window, const QString &file)
@@ -4158,7 +4377,11 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
             "selecting a call rendered hidden details while the panel was collapsed");
     window.showTraceDetailsTab(details);
     const auto content = text->toPlainText();
-    const auto timing = context->toPlainText(), recordedStack = stack->toPlainText();
+    const auto timing = context->toPlainText();
+    require(stack->document()->isEmpty(), "opening Arguments laid out the hidden stack");
+    overviewTabs->setCurrentWidget(stack->parentWidget());
+    const auto recordedStack = stack->toPlainText();
+    overviewTabs->setCurrentWidget(argumentsPage);
     const auto expectedContext = testScheduling && !recorded ? QStringLiteral("Unknown context") : QStringLiteral("Task");
     require(title->text() == QStringLiteral("child") && task->text().contains(QStringLiteral("PID 42")) &&
             badge->text() == expectedContext && cpu->text() == QStringLiteral("0") &&
@@ -4227,7 +4450,7 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
             context->isVisible() && backToCall->isHidden() &&
             window.traceMarkers()->markerAPos() == rootEntry && window.traceMarkers()->markerBPos() == rootExit,
             "Back did not restore the selected child without changing A/B");
-    overviewTabs->setCurrentWidget(stack);
+    overviewTabs->setCurrentWidget(stack->parentWidget());
     require(stack->isVisible() && source->isVisible() && summary->isVisible(),
             "call stack should not replace the header or source pane");
     overviewTabs->setCurrentWidget(argumentsPage);
@@ -4912,6 +5135,11 @@ done
             window.close();
             return;
         }
+        if (option == QStringLiteral("--tall-timeline")) {
+            verifyTallTimeline(window);
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--deep-paint")) {
             verifyDeepPaint(window);
             window.close();
@@ -5021,6 +5249,16 @@ done
             return;
         }
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
+        if (option == QStringLiteral("--deep-stack-pages")) {
+            verifyStackPages(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--selection-header")) {
+            verifySelectionHeader(window);
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--direct-calls")) {
             verifyDirectCalls(window, QString::fromLocal8Bit(argv[2]));
             window.close();
@@ -5047,7 +5285,7 @@ done
             return;
         }
         if (option == QStringLiteral("--inspect-event")) {
-            verifyEventInspection(window);
+            verifyEventInspection(window, QString::fromLocal8Bit(argv[2]));
             window.close();
             return;
         }

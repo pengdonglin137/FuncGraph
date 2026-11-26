@@ -32,6 +32,8 @@
 | `0026-unify-events-timeline-follow-navigation.patch` | 键盘选行与鼠标、搜索共用跟随开关；右键可单次定位且保留 A/B；跟随视口内的事件无需重置时间模型。 |
 | `0027-return-to-details-after-viewing-original-events.patch` | 从详情查看原始事件后，Events 页签旁提供返回入口，保留原来的详情内容与阅读位置。 |
 | `0028-copy-exact-events-after-filtering.patch` | 修复筛选后双击单元格可能打开错误事件的问题；通过快捷键、行菜单或隐藏事件预览复制准确的事件字段。 |
+| `0029-return-to-raw-event-after-inspection.patch` | 从 Events 反查调用或等待后，可返回原始事件行；行被筛选隐藏时预览，不移动时间轴或标记。 |
+| `0030-bound-tall-timeline-framebuffer.patch` | 超高时间轴用逻辑画布保留全部滚动范围，OpenGL 只分配视口大小的缓冲区，同步原生轨道和 FuncGraph 的绘制及命中坐标。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

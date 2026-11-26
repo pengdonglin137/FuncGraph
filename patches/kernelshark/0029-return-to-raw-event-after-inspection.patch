@@ -1,0 +1,103 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index 9d2ad999b4b3..5ab537e29ef4 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -190,16 +190,19 @@ void KsMainWindow::_initTraceDetails()
+ 	addTraceDetailsTab(&_view, tr("Events"));
+ 	connect(&_traceDetailsTabs, &QTabBar::currentChanged, this, [this](int index) {
+ 		_traceDetailsPages.setCurrentIndex(index);
+-		if (_traceDetailsPages.currentWidget() != &_view)
++		if (_traceDetailsPages.currentWidget() != _traceReturnDestination)
+ 			clearTraceDetailsReturn();
+ 		_setTraceDetailsExpanded(true);
+ 	});
+ 	connect(&_traceDetailsReturn, &QToolButton::clicked, this, [this] {
+ 		const auto page = _traceReturnPage, focus = _traceReturnFocus;
++		const auto row = _traceReturnRow;
+ 		clearTraceDetailsReturn();
+ 		if (!page || _traceDetailsPages.indexOf(page) < 0)
+ 			return;
+ 		showTraceDetailsTab(page);
++		if (page == &_view && row >= 0)
++			_view.revealRow(row);
+ 		if (focus && focus->isVisible() && focus->isEnabled())
+ 			focus->setFocus(Qt::OtherFocusReason);
+ 		else
+@@ -247,24 +250,42 @@ void KsMainWindow::visitOriginalTraceRow(size_t row, QWidget *origin)
+ 	clearTraceDetailsReturn();
+ 	const int index = _traceDetailsPages.indexOf(origin);
+ 	if (index >= 0 && origin != &_view && origin == _traceDetailsPages.currentWidget()) {
+-		_traceReturnPage = origin;
+-		if (auto *focus = QApplication::focusWidget(); focus && (focus == origin || origin->isAncestorOf(focus)))
+-			_traceReturnFocus = focus;
+-		const auto label = tr("Back to %1").arg(_traceDetailsTabs.tabText(index));
+-		_traceDetailsReturn.setText(label);
+-		_traceDetailsReturn.setAccessibleName(label);
+-		_traceDetailsReturn.show();
++		auto *focus = QApplication::focusWidget();
++		if (focus && focus != origin && !origin->isAncestorOf(focus))
++			focus = nullptr;
++		_offerTraceDetailsReturn(origin, &_view, focus);
+ 	}
+ 	showTraceDetailsTab(&_view);
+ 	revealTraceRow(row);
+ }
+ 
++void KsMainWindow::offerReturnToEvent(size_t row, QWidget *destination)
++{
++	if (destination && destination != &_view && destination == _traceDetailsPages.currentWidget() &&
++	    _data.size() > 0 && row < static_cast<size_t>(_data.size()))
++		_offerTraceDetailsReturn(&_view, destination, _view.eventTable(), row);
++}
++
++void KsMainWindow::_offerTraceDetailsReturn(QWidget *page, QWidget *destination, QWidget *focus, ssize_t row)
++{
++	_traceReturnPage = page;
++	_traceReturnDestination = destination;
++	_traceReturnFocus = focus;
++	_traceReturnRow = row;
++	const auto label = tr("Back to %1").arg(_traceDetailsTabs.tabText(_traceDetailsPages.indexOf(page)));
++	_traceDetailsReturn.setText(label);
++	_traceDetailsReturn.setAccessibleName(label);
++	_traceDetailsReturn.show();
++}
++
+ void KsMainWindow::clearTraceDetailsReturn(QWidget *origin)
+ {
+ 	if (origin && origin != _traceReturnPage)
+ 		return;
+ 	_traceReturnPage.clear();
++	_traceReturnDestination.clear();
+ 	_traceReturnFocus.clear();
++	_traceReturnRow = -1;
+ 	_traceDetailsReturn.hide();
+ }
+ 
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+index 90dcbc76f90f..432f9a856ae0 100644
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -133,6 +133,9 @@ public:
+ 	void visitOriginalTraceRow(size_t row, QWidget *origin);
+ 	void clearTraceDetailsReturn(QWidget *origin = nullptr);
+ 
++#define KS_HAS_RETURN_TO_EVENT 1
++	void offerReturnToEvent(size_t row, QWidget *destination);
++
+ signals:
+ 	void traceRowsLoading();
+ 	void traceRowsLoaded();
+@@ -149,10 +152,12 @@ private:
+ 	QStackedWidget	_traceDetailsPages;
+ 	QToolButton	_traceDetailsToggle;
+ 	QToolButton	_traceDetailsReturn;
+-	QPointer<QWidget> _traceReturnPage, _traceReturnFocus;
++	QPointer<QWidget> _traceReturnPage, _traceReturnDestination, _traceReturnFocus;
++	ssize_t		_traceReturnRow = -1;
+ 	int		_traceDetailsHeight = 0;
+ 	int		_traceDetailsAvailable = 0;
+ 	bool		_traceDetailsInitialized = false;
++	void _offerTraceDetailsReturn(QWidget *page, QWidget *destination, QWidget *focus, ssize_t row = -1);
+ 
+ 	/** GUI session. */
+ 	KsSession	_session;

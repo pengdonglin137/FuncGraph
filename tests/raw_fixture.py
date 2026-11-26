@@ -13,7 +13,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
               entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
-              nested_tied_child=False):
+              nested_tied_child=False, stack_frames=0):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -185,6 +185,13 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                         (start + 10, exit_data(0x1200, 0, start, start + 10, 0, pid=pid))])
     if extra_graph_tasks:
         records.sort(key=lambda item: item[0])
+    if stack_frames:
+        assert not (extra_graph_tasks or dense_pages or dense_wait_pages or gap_wait or repeated_child or sched or kvm or kvm_only)
+        records = [(depth * 32, entry_data(0x1000 if depth == 0 else 0x1100, depth))
+                   for depth in range(stack_frames)]
+        for depth in reversed(range(stack_frames)):
+            start, end = depth * 32, (2 * stack_frames - depth) * 32
+            records.append((end, exit_data(0x1000 if depth == 0 else 0x1100, depth, start, end, 0)))
     def make_page(events, lost_count=0, start=0):
         payload = b''
         previous = start
@@ -235,7 +242,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                 pages.append(packed('Q', base + border) + fill[8:].ljust(4088, b'\0'))
         pages.append(make_page(pending).ljust(4096, b'\0'))
         page = b''.join(pages)
-    elif (extra_graph_tasks and
+    elif ((extra_graph_tasks or stack_frames) and
           header_size + (width if lost > 0 else 0) + sum(4 + len(data) for _, data in records) > 4096):
         assert not (repeated_child or instance or dense_pages or empty_top)
         pages, pending = [], []
