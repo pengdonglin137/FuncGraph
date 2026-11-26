@@ -9,6 +9,18 @@
 | `0003-task-track-extension.patch` | 在原生主图为所选任务预留可变高度的子轨道；提供上下文菜单、绘制和精确行选择通知。普通重绘不再重复发送 A/B 变化通知。 |
 | `0004-timeline-keyboard-navigation.patch` | 主图聚焦时支持 WASD、聚焦区间和全图适配；键盘缩放跟随鼠标指向的时间点，鼠标经过主图时不抢走搜索框的焦点。 |
 | `0005-tabbed-trace-details.patch` | 让原始事件和插件的调用树共用一个可折叠的底部标签面板，保留全宽时间轴。 |
+| `0006-share-timeline-keys-with-event-table.patch` | 选中事件后仍可使用时间轴快捷键，不抢搜索框焦点，方向键和 Home 继续操作事件表。 |
+| `0007-reveal-task-extension-lane.patch` | 搜索结果不在当前可见的深度时，滚动时间轴到对应调用层。 |
+| `0008-keep-time-ruler-above-scrolling-tracks.patch` | 将时间标尺移到滚动区外，在浏览深层调用时保持可见。 |
+| `0009-preserve-trace-details-splitter-space.patch` | 主图不再按轨道内容限制最大高度，收起再展开时按窗口可用空间恢复详情面板。 |
+| `0010-keep-time-ruler-labels-readable.patch` | 刻度对齐整时间，随缩放调整精度，按实际文字宽度避让。 |
+| `0011-reveal-task-extension-without-rendering.patch` | 按轨道布局定位展开的任务和搜索命中的调用层，不为滚动同步重建图形。 |
+| `0012-rebind-timeline-model-on-data-reload.patch` | 重新加载事件后，将直方图绑定到新的事件行，再刷新轨道。 |
+| `0013-extend-event-context-menu.patch` | 允许插件按原始事件行扩展事件表的右键菜单。 |
+| `0014-use-nanosecond-timeline-zoom.patch` | 放大时按整数分桶逐步缩小到 1 ns/像素；聚焦极短区间时不再预留过宽的边距。 |
+| `0015-share-selection-fit-with-event-table.patch` | 让时间轴和事件表的 `F` 都先交给插件定位选中区间，无活动区间时继续使用 A/B。 |
+| `0016-indicate-maximum-timeline-zoom.patch` | 时间标尺在放大上限显示 `Max · 1 ns/px`，不占用轨道高度。 |
+| `0017-keep-event-hover-responsive.patch` | 悬停同一原始事件时复用摘要，避免在鼠标事件内触发重绘；工具栏显示不下的内容可通过提示查看全文。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

@@ -1,0 +1,117 @@
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -9,6 +9,8 @@
+  *  @brief   KernelShark Trace Graph widget.
+  */
+ 
++#include <limits>
++
+ #include <QPainter>
+ #include <QScrollBar>
+ 
+@@ -43,10 +45,16 @@
+ 		const auto textColor = palette().color(QPalette::Text);
+ 		const auto lineColor = palette().color(QPalette::Mid);
+ 		const auto metrics = painter.fontMetrics();
+-		const int labelWidth = metrics.horizontalAdvance(formatTime(histo->max, 9)) + 20;
+-		const int divisions = qBound(1, plotWidth / labelWidth, 8);
+-		const int64_t step = (histo->max - histo->min) / divisions;
+-		const int decimals = step >= 10000000 ? 3 : step >= 10000 ? 6 : 9;
++		const int right = left + plotWidth;
++		const int labelGap = metrics.horizontalAdvance(QLatin1Char('0')) * 2;
++		const int labelWidth = qMax(metrics.boundingRect(formatTime(histo->min, 9)).width(),
++					    metrics.boundingRect(formatTime(histo->max, 9)).width());
++		const int intervals = qBound(1, plotWidth / (labelWidth + labelGap), 10);
++		const int64_t span = histo->max - histo->min;
++		if (span <= 0)
++			return;
++		const int64_t step = tickStep(1 + (span - 1) / intervals);
++		const int decimals = tickDecimals(step);
+ 		const auto unitLabel = tr("Time (s)");
+ 		if (left > metrics.horizontalAdvance(unitLabel) + 16) {
+ 			painter.setPen(textColor);
+@@ -54,31 +62,67 @@
+ 		}
+ 
+ 		painter.setPen(lineColor);
+-		painter.drawLine(left, baseline, left + plotWidth, baseline);
+-		for (int tick = 0; tick <= divisions; ++tick) {
+-			const int bin = int64_t(plotWidth) * tick / divisions;
+-			const int tickX = left + bin;
+-			const auto time = tick == divisions ? histo->max : histo->min + bin * histo->bin_size;
+-			const auto label = formatTime(time, decimals);
+-			const auto labelSize = metrics.horizontalAdvance(label);
+-			painter.setPen(lineColor);
+-			painter.drawLine(tickX, baseline, tickX, baseline + 5);
+-			if (tick == divisions && plotWidth < labelSize + labelWidth)
+-				continue;
+-			const int alignment = tick == 0 ? 0 : tick == divisions ? labelSize : labelSize / 2;
+-			painter.setPen(textColor);
+-			painter.drawText(tickX - alignment, baseline - 5, label);
++		painter.drawLine(left, baseline, right, baseline);
++		painter.drawLine(left, baseline, left, baseline + 5);
++		painter.drawLine(right, baseline, right, baseline + 5);
++		const auto remainder = histo->min % step;
++		const auto first = remainder > 0 ? step - remainder : -remainder;
++		int nextLabel = left;
++		for (auto offset = first; offset < span;) {
++			const int tickX = left + offset / histo->bin_size;
++			const auto label = formatTime(histo->min + offset, decimals);
++			const auto ink = metrics.boundingRect(label);
++			const int labelLeft = tickX - ink.width() / 2;
++			if (labelLeft >= nextLabel && labelLeft + ink.width() <= right) {
++				painter.setPen(lineColor);
++				painter.drawLine(tickX, baseline, tickX, baseline + 5);
++				painter.setPen(textColor);
++				painter.drawText(labelLeft - ink.left(), baseline - 5, label);
++				nextLabel = labelLeft + ink.width() + labelGap;
++			}
++			if (step >= span - offset)
++				break;
++			offset += step;
++		}
++		if (nextLabel == left) {
++			const auto label = formatTime(histo->min, 9);
++			const auto ink = metrics.boundingRect(label);
++			if (ink.width() <= plotWidth) {
++				painter.setPen(textColor);
++				painter.drawText(left - ink.left(), baseline - 5, label);
++			}
+ 		}
+ 	}
+ 
+ private:
++	static int64_t tickStep(int64_t target)
++	{
++		int64_t factor = 1;
++		while (factor <= target / 10)
++			factor *= 10;
++		for (const int scale : {1, 2, 5, 10})
++			if (factor <= std::numeric_limits<int64_t>::max() / scale && factor * scale >= target)
++				return factor * scale;
++		return target;
++	}
++
++	static int tickDecimals(int64_t step)
++	{
++		int decimals = 9;
++		for (; decimals > 0 && step % 10 == 0; step /= 10)
++			--decimals;
++		return decimals;
++	}
++
+ 	static QString formatTime(int64_t time, int decimals)
+ 	{
+ 		const auto magnitude = time < 0 ? uint64_t(-(time + 1)) + 1 : uint64_t(time);
+ 		constexpr uint64_t nsPerSecond = 1000000000;
++		const auto seconds = (time < 0 ? QStringLiteral("−") : QString()) + QString::number(magnitude / nsPerSecond);
++		if (!decimals)
++			return seconds;
+ 		const auto fraction = QStringLiteral("%1").arg(magnitude % nsPerSecond, 9, 10, QLatin1Char('0'));
+-		return (time < 0 ? QStringLiteral("−") : QString()) + QString::number(magnitude / nsPerSecond) +
+-		       QLatin1Char('.') + fraction.left(decimals);
++		return seconds + QLatin1Char('.') + fraction.left(decimals);
+ 	}
+ 
+ 	KsGLWidget *_graph;

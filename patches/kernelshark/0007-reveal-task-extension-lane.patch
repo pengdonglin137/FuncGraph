@@ -1,0 +1,31 @@
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -554,6 +554,16 @@ void KsTraceGraph::scrollToTaskExtension()
+ 		_scrollArea.verticalScrollBar()->setValue(rect.top() - KS_GRAPH_HEIGHT - 10);
+ }
+ 
++void KsTraceGraph::scrollToTaskExtensionLane(int offset)
++{
++	if (_glWindow.taskExtensionRect().isEmpty())
++		_glWindow.render();
++	const auto rect = _glWindow.taskExtensionRect();
++	if (!rect.isEmpty())
++		_scrollArea.ensureVisible(0, rect.top() + qBound(0, offset, rect.height() - 1),
++					  0, 14);
++}
++
+ /** Update the geometry of the widget. */
+ void KsTraceGraph::updateGeom()
+ {
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -74,6 +74,7 @@ public:
+ 	void updateGeom();
+ 	void scrollToTaskExtension();
++	void scrollToTaskExtensionLane(int offset);
+ 
+ 	void resizeEvent(QResizeEvent* event) override;
+ 
+ 	bool eventFilter(QObject* obj, QEvent* evt) override;

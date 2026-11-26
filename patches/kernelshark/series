@@ -3,3 +3,15 @@
 0003-task-track-extension.patch
 0004-timeline-keyboard-navigation.patch
 0005-tabbed-trace-details.patch
+0006-share-timeline-keys-with-event-table.patch
+0007-reveal-task-extension-lane.patch
+0008-keep-time-ruler-above-scrolling-tracks.patch
+0009-preserve-trace-details-splitter-space.patch
+0010-keep-time-ruler-labels-readable.patch
+0011-reveal-task-extension-without-rendering.patch
+0012-rebind-timeline-model-on-data-reload.patch
+0013-extend-event-context-menu.patch
+0014-use-nanosecond-timeline-zoom.patch
+0015-share-selection-fit-with-event-table.patch
+0016-indicate-maximum-timeline-zoom.patch
+0017-keep-event-hover-responsive.patch
