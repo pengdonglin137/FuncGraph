@@ -361,9 +361,21 @@ cmake --build build/kernelshark-plugin
 
 ## Use / 使用
 
-Already inspecting a task in **FuncGraph Timeline**? Click **HTML report…** in its toolbar. The dialog preselects the trace file, buffer, task and preset. The report opens on the current time viewport by default; use **Between markers A/B** when both markers are set, or **Fit report** for an overview. This controls the starting zoom, not which calls are retained. Use the separate **Time filter** only if you want to cut down the report. CPU, depth and color settings are not copied.
+Already inspecting a task in **FuncGraph Timeline**? Click **HTML report…** in its toolbar. The dialog preselects the trace file, buffer, task and preset. The report opens on the current time viewport by default; use **Between markers A/B** when both markers are set, or **Fit report** for an overview. This controls the starting zoom, not which calls are retained. To cut down the report, expand **Advanced options** and use **Time filter**. CPU, depth and color settings are not copied.
 
-已在 **FuncGraph Timeline** 查看任务时，点击工具栏的 **HTML report…**，无需重新选择记录、缓冲区、任务和预设。HTML 默认打开到当前可见时间范围，也可选 **Between markers A/B** 或 **Fit report**。这是初始缩放，不会裁掉时间范围外的调用；需要缩小报告数据量时，再填写 **Time filter**。不会继承 CPU、调用深度或配色设置。
+已在 **FuncGraph Timeline** 查看任务时，点击工具栏的 **HTML report…**，无需重新选择记录、缓冲区、任务和预设。HTML 默认打开到当前可见时间范围，也可选 **Between markers A/B** 或 **Fit report**。这是初始缩放，不会裁掉时间范围外的调用；需要缩小报告数据量时，展开 **Advanced options**，填写 **Time filter**。不会继承 CPU、调用深度或配色设置。
+
+When a function call is selected, **Open with selected call** opens its details in the HTML report without changing the initial time range. Uncheck it for an unselected overview. It is disabled when switching to another task or trace buffer. If a report filter removes the call, the viewer reports that it is absent instead of selecting a different call with the same name.
+
+选中函数调用后，**Open with selected call** 会在 HTML 中直接打开同一次调用的详情，不改变初始时间范围。想从未选中的概览开始，可取消勾选。切换到其他任务或缓冲区时，该选项不可用；调用被报告过滤掉时，页面会提示缺失，不会误选同名调用。
+
+Under **Report contents**, choose **Timeline only (smaller)** when you want to inspect or share calls and scheduling without the per-line Text tab. It keeps the same Timeline data and opening view, but skips resolved source snippets unless configured with `keep-source`. The default **Timeline + Text** keeps both views.
+
+只需查看或分享调用与调度时，在 **Report contents** 选择 **Timeline only (smaller)**。它保留相同的时间轴数据和初始范围，不生成逐行 Text，也不会预先解析源码片段（配置了 `keep-source` 时除外）。默认 **Timeline + Text** 仍保留两个视图。
+
+**Timeline + Text** automatically compresses the embedded Text and sources when at least 75,000 Text rows remain after filtering. All rows remain searchable. Set `windowed-compression = none` in your preset if the browser that opens the report does not support `DecompressionStream`.
+
+**Timeline + Text** 在筛选后仍有至少 75,000 行时，默认压缩内嵌 Text 和源码，不会删除可搜索的行。打开报告的浏览器不支持 `DecompressionStream` 时，可在预设中设 `windowed-compression = none`。
 
 Install FuncGraph and its [raw decoder dependencies](../../docs/raw-input.md#optional-dependencies), or use `fgreport` from this checkout:
 
@@ -372,13 +384,17 @@ FUNCGRAPH_FGREPORT="$PWD/fgreport" \
   kernelshark -p "$PWD/build/kernelshark-plugin/plugin-funcgraph.so" -i /path/to/sched.dat
 ```
 
-Choose **Tools → Analyze with FuncGraph**. Select a trace, then optionally select a CPU and task from the dropdowns. If you know the task's PID, enter it in **Find PID…** to select it directly. Clearing the field restores **All tasks**; a PID that is not in the selected buffer blocks report generation until corrected or cleared. To narrow the report further, enter a time range (e.g. `+2ms:+10ms`, relative to the first trace timestamp) or a function-root regex (e.g. `^vfs_read$`). You can name a preset, skip preset selection, or browse for a matching `vmlinux`. Skipping preset selection does not disable configuration defaults.
+Choose **Tools → Analyze with FuncGraph**. Select a trace, then optionally select a CPU and task from the dropdowns. Hover over the trace picker to see its full path. If you know the task's PID, enter it in **Find PID…** to select it directly. Clearing the field restores **All tasks**; a PID that is not in the selected buffer blocks report generation until corrected or cleared. Expand **Advanced options** to enter a time filter (e.g. `+2ms:+10ms`, relative to the first trace timestamp), a function-root regex (e.g. `^vfs_read$`), or a matching `vmlinux`. Collapsing the options leaves those overrides in effect.
+
+The **Preset** dropdown lists the presets known to `fgreport` and shows the name of the configured default. **No preset** skips the named preset but still applies `[default]` configuration. Picking a different preset for an HTML report does not change the native Timeline selection.
 
 If a trace has multiple non-empty buffers, choose one under **Trace buffer**. The main buffer is selected by default if it has records; otherwise a named buffer is selected. CPU and task choices follow the selected buffer. Buffers are not merged.
 
 Click **Generate Report** to build the offline HTML in the background. For longer jobs, the status bar shows the current stage and a **Cancel** button. You can keep using the Timeline while the report runs. Cancel stops the job and removes its incomplete output. On success, KernelShark opens the report and shows its temporary path; copy the file elsewhere to keep it. Filters apply before generation without changing the trace or the KernelShark view. The **Tools** entry does not carry over the current filters or markers. For other options, such as output mode or destination, use `fgreport` directly.
 
-点击 **Tools → Analyze with FuncGraph**，选中记录后可用下拉框选择 CPU 和任务。已知 PID 时可在 **Find PID…** 直接输入，无需滚动列表。清空输入框会恢复 **All tasks**；当前缓冲区中没有该 PID 时，需更正或清空才能生成报告。还可填写时间范围（如 `+2ms:+10ms`，相对首条时间戳）、函数根正则（如 `^vfs_read$`），指定预设或浏览选择 `vmlinux`。勾选 **Do not select a preset** 只跳过预设选择，不会忽略配置默认值。
+点击 **Tools → Analyze with FuncGraph**，选中记录后可用下拉框选择 CPU 和任务。将鼠标停在文件选择框上可看完整路径。已知 PID 时可在 **Find PID…** 直接输入，无需滚动列表。清空输入框会恢复 **All tasks**；当前缓冲区中没有该 PID 时，需更正或清空才能生成报告。展开 **Advanced options** 可填写时间过滤（如 `+2ms:+10ms`，相对首条时间戳）、函数根正则（如 `^vfs_read$`）或选择 `vmlinux`；折叠后这些设置仍生效。
+
+**Preset** 下拉框列出 `fgreport` 已配置的预设，并显示默认预设的名称。选择 **No preset** 只跳过命名预设，仍应用 `[default]` 配置。为 HTML 报告改选预设不会改变原生 Timeline 的预设。
 
 如果文件有多个非空缓冲区，用 **Trace buffer** 选择要分析的一个。主缓冲区有记录时默认选主缓冲区，否则会选中一个命名缓冲区。CPU 和任务下拉列表随之更新，不会混合多个缓冲区的数据。
 
@@ -390,6 +406,8 @@ Click **Generate Report** to build the offline HTML in the background. For longe
 ks="$PWD/build/kernelshark-upstream/current"
 xvfb-run -a "$ks/plugin/report-smoke" "$ks/plugin/plugin-funcgraph.so" "$PWD/fgreport" /path/to/trace.dat my-instance
 ```
+
+Set `FG_TEST_REPORT_TIMELINE_ONLY=1` to exercise the smaller report and verify that the browser opens directly on Timeline. 加 `FG_TEST_REPORT_TIMELINE_ONLY=1` 可验证仅生成时间轴的模式及打开时的默认视图。
 
 大任务列表可用 `container(extra_graph_tasks=50000)` 测试：在上述命令前设置 `FG_TEST_REPORT_PID=49000`，缓冲区参数用 `-`。测试会记录对话框和列表的打开时间，滚动并点击该 PID，再核对报告参数与 HTML 输出。再加 `FG_TEST_REPORT_PID_INPUT=1` 可验证直接输入、清空和无效 PID 的行为。
 

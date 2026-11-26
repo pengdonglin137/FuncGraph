@@ -1,5 +1,6 @@
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
@@ -17,11 +18,15 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
 
 #include "KsMainWindow.hpp"
@@ -119,10 +124,33 @@ int main(int argc, char **argv)
     const QString selectedInstance = argc == 6 ? rawInstance(QFile::decodeName(argv[5])) : defaultInstance;
     const QString trace = QFileInfo(QFile::decodeName(argv[3])).canonicalFilePath();
     require(!trace.isEmpty(), "trace fixture does not exist");
+    const auto secondTrace = qEnvironmentVariable("FG_TEST_REPORT_SECOND_TRACE");
+    require(secondTrace.isEmpty() || (QFileInfo(secondTrace).canonicalFilePath() == secondTrace && secondTrace != trace &&
+            QFileInfo(secondTrace).fileName() == QFileInfo(trace).fileName()), "second trace must be a different file with the same base name");
     bool hasPid = false;
     const auto requestedPid = qEnvironmentVariableIntValue("FG_TEST_REPORT_PID", &hasPid);
     const bool pidInputMode = qEnvironmentVariableIntValue("FG_TEST_REPORT_PID_INPUT") != 0;
     const auto scopeMode = qEnvironmentVariable("FG_TEST_REPORT_SCOPE");
+    const auto focusMode = qEnvironmentVariable("FG_TEST_REPORT_CALL");
+    require(focusMode.isEmpty() || !scopeMode.isEmpty(), "call handoff needs a Timeline scope");
+    const bool timelineOnly = qEnvironmentVariableIntValue("FG_TEST_REPORT_TIMELINE_ONLY") != 0;
+    const bool expectGzip = qEnvironmentVariableIntValue("FG_TEST_REPORT_EXPECT_GZIP") != 0;
+    const bool compactDialog = qEnvironmentVariableIntValue("FG_TEST_REPORT_COMPACT_DIALOG") != 0;
+    const auto presetMode = qEnvironmentVariable("FG_TEST_REPORT_PRESET");
+    require(presetMode.isEmpty() || QStringList{QStringLiteral("default"), QStringLiteral("named"),
+                QStringLiteral("inherited"), QStringLiteral("none"), QStringLiteral("environment"),
+                QStringLiteral("unavailable")}.contains(presetMode), "unexpected report preset test mode");
+    if (!presetMode.isEmpty() && presetMode != QStringLiteral("unavailable")) {
+        QFile config(workspace.filePath(QStringLiteral("presets.ini")));
+        require(config.open(QIODevice::WriteOnly), "could not create report preset fixture");
+        config.write("[fgreport]\npreset = alpha\n[default]\nno-btf = true\n[preset alpha]\n[preset beta]\n");
+        config.close();
+        qputenv("FG_CONFIG", QFile::encodeName(config.fileName()));
+        qunsetenv("FG_PRESET");
+        qunsetenv("FUNCGRAPH_KERNELSHARK_NO_PRESET");
+        if (presetMode == QStringLiteral("environment"))
+            qputenv("FG_PRESET", "beta");
+    }
     require(scopeMode.isEmpty() || (hasPid && !pidInputMode), "Timeline scope test needs FG_TEST_REPORT_PID");
     require(!pidInputMode || hasPid, "set FG_TEST_REPORT_PID to exercise exact PID entry");
     KsMainWindow window;
@@ -131,8 +159,11 @@ int main(int argc, char **argv)
     QTimer::singleShot(60000, &window, [] { qFatal("timed out waiting for the report"); });
     QTimer::singleShot(0, &window, [&] {
         window.loadDataFile(trace);
+        if (!secondTrace.isEmpty())
+            window.appendDataFile(secondTrace);
         QAction *analyze = nullptr;
         QString openingRange;
+        QString focusIdentity;
 #if defined(KS_HAS_FUNCGRAPH_BRIDGE) && defined(KS_HAS_TASK_TRACK_EXTENSION)
         ssize_t markerA = -1, markerB = -1;
         int64_t left = 0, right = 0;
@@ -189,6 +220,28 @@ int main(int argc, char **argv)
                 qWarning() << "Task" << task->currentData() << "expected" << choice << "status" << status->text();
             }
             require(analyze->isEnabled() && task->currentData().toList() == choice, "Timeline task did not become ready");
+#if defined(KS_HAS_EVENT_MENU_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
+            if (!focusMode.isEmpty()) {
+                for (ssize_t row = data->size() - 1; row >= 0; --row) {
+                    const auto *entry = data->rows()[row];
+                    if (entry->stream_id != streamId || entry->pid != requestedPid)
+                        continue;
+                    char *rawName = kshark_get_event_name(entry);
+                    const auto event = QString::fromLocal8Bit(rawName);
+                    std::free(rawName);
+                    if (!event.endsWith(QStringLiteral("funcgraph_entry")) && !event.endsWith(QStringLiteral("fgraph_retaddr_entry")))
+                        continue;
+                    QMenu eventMenu;
+                    window.viewPtr()->prepareEventContextMenu(&eventMenu, size_t(row));
+                    auto *inspect = eventMenu.findChild<QAction *>(QStringLiteral("funcgraph-inspect-event"));
+                    require(inspect, "call inspection action is missing");
+                    inspect->trigger();
+                    focusIdentity = QStringLiteral("%1:%2").arg(entry->cpu).arg(entry->offset);
+                    break;
+                }
+                require(!focusIdentity.isEmpty(), "fixture does not contain a call in the selected task");
+            }
+#endif
             markerA = window.traceMarkers()->markerAPos();
             markerB = window.traceMarkers()->markerBPos();
             left = histogram->min;
@@ -203,10 +256,21 @@ int main(int argc, char **argv)
             if (scopeMode.isEmpty() && candidate->text() == QStringLiteral("Analyze with FuncGraph"))
                 analyze = candidate;
         require(analyze, "report menu is missing");
+        if (presetMode == QStringLiteral("inherited"))
+            window.setProperty("funcgraphTimelinePreset", QStringLiteral("beta"));
+        const auto originalPreset = window.property("funcgraphTimelinePreset");
         QElapsedTimer openTimer;
         QTimer::singleShot(0, &window, [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             require(dialog, "report dialog is missing");
+            auto *file = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-file"));
+            require(file, "trace selector is missing");
+            if (!secondTrace.isEmpty()) {
+                const int first = file->findData(trace), second = file->findData(secondTrace);
+                require(first >= 0 && second >= 0 && first != second && file->itemText(first) != file->itemText(second),
+                        "same-named files are not distinguishable");
+                file->setCurrentIndex(second);
+            }
             auto *buffer = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-buffer"));
             require(buffer && buffer->currentText() == bufferLabel(scopeMode.isEmpty() ? defaultInstance : selectedInstance),
                     "incorrect default buffer");
@@ -223,7 +287,84 @@ int main(int argc, char **argv)
             auto *buttons = dialog->findChild<QDialogButtonBox *>();
             auto *generate = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
             require(generate && generate->isEnabled(), "Generate Report button is missing or disabled");
+            auto *preset = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-preset"));
+            require(preset && !preset->isEditable() && !preset->itemData(0).isValid() &&
+                    preset->itemText(1) == QStringLiteral("No preset"), "preset choices are missing");
+            if (!presetMode.isEmpty()) {
+                const bool unavailable = presetMode == QStringLiteral("unavailable");
+                const bool inherited = presetMode == QStringLiteral("inherited");
+                require(preset->currentIndex() == (inherited ? 2 : 0), "initial report preset does not match the Timeline");
+                if (presetMode == QStringLiteral("none"))
+                    preset->setCurrentIndex(1);
+                const auto expectedLabel = unavailable ? QStringLiteral("Configured default (list unavailable)") :
+                    presetMode == QStringLiteral("environment") ? QStringLiteral("Default (beta)") : QStringLiteral("Default (alpha)");
+                QElapsedTimer catalogTimer;
+                catalogTimer.start();
+                while (preset->itemText(0) != expectedLabel && catalogTimer.elapsed() < 5000) {
+                    QApplication::processEvents();
+                    QThread::msleep(2);
+                }
+                require(preset->itemText(0) == expectedLabel && generate->isEnabled(), "preset catalog did not resolve without blocking export");
+                if (!unavailable) {
+                    require(preset->count() == 4 && preset->findData(QStringLiteral("alpha")) > 0 &&
+                            preset->findData(QStringLiteral("beta")) > 0, "named presets not loaded or duplicated");
+                    if (presetMode == QStringLiteral("named"))
+                        preset->setCurrentIndex(preset->findData(QStringLiteral("beta")));
+                    require(preset->currentIndex() == (presetMode == QStringLiteral("none") ? 1 :
+                            inherited || presetMode == QStringLiteral("named") ? preset->findData(QStringLiteral("beta")) : 0),
+                            "catalog changed the user's current selection");
+                }
+                qInfo("PASS report preset: %s (%s)", qPrintable(presetMode), qPrintable(preset->currentText()));
+            }
+            if (compactDialog) {
+                const auto screen = dialog->screen()->availableGeometry();
+                const auto checkGeometry = [&] {
+                    require(screen.contains(dialog->frameGeometry()), "report dialog does not fit the available screen");
+                    require(screen.contains(QRect(generate->mapToGlobal(QPoint()), generate->size())),
+                            "Generate Report is not reachable on the small screen");
+                };
+                checkGeometry();
+                const auto selectedTrace = secondTrace.isEmpty() ? trace : secondTrace;
+                require(file->currentText().startsWith(QFileInfo(selectedTrace).fileName()) &&
+                        file->currentData().toString() == selectedTrace && file->toolTip() == selectedTrace &&
+                        (secondTrace.isEmpty() || !file->currentText().contains(selectedTrace)),
+                        "trace display lost the full path or still uses it as the file name");
+                auto *toggle = dialog->findChild<QToolButton *>(QStringLiteral("funcgraph-report-advanced-toggle"));
+                auto *body = dialog->findChild<QScrollArea *>(QStringLiteral("funcgraph-report-scroll"));
+                auto *timeFilter = dialog->findChild<QLineEdit *>(QStringLiteral("funcgraph-report-time-filter"));
+                require(toggle && body && timeFilter && !toggle->isChecked() && !timeFilter->isVisible(),
+                        "optional fields should start collapsed");
+                const auto collapsed = dialog->size();
+                toggle->setFocus();
+                QKeyEvent press(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+                QKeyEvent release(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+                QApplication::sendEvent(toggle, &press);
+                QApplication::sendEvent(toggle, &release);
+                QApplication::processEvents();
+                checkGeometry();
+                require(toggle->isChecked() && timeFilter->isVisible(), "keyboard did not reveal advanced options");
+                const QPoint footer = generate->mapToGlobal(QPoint());
+                body->verticalScrollBar()->setValue(body->verticalScrollBar()->maximum());
+                require(footer == generate->mapToGlobal(QPoint()), "Generate Report moved when scrolling options");
+                timeFilter->setText(QStringLiteral("0:"));
+                toggle->click();
+                QApplication::processEvents();
+                checkGeometry();
+                require(!timeFilter->isVisible() && timeFilter->text() == QStringLiteral("0:") &&
+                        toggle->text().contains(QStringLiteral("modified")), "collapsing hid the presence of an active filter");
+                qInfo() << "PASS compact report dialog:" << collapsed << "on screen" << screen.size();
+            }
+            auto *contents = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-contents"));
+            require(contents && !contents->currentData().toBool() && contents->findData(true) > 0,
+                    "report contents did not offer a choice with Text enabled by default");
+            if (timelineOnly)
+                contents->setCurrentIndex(contents->findData(true));
             auto *opening = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-opening-view"));
+            auto *call = dialog->findChild<QCheckBox *>(QStringLiteral("funcgraph-report-selected-call"));
+            require(focusMode.isEmpty() ? !call : (call && call->isChecked() && call->isEnabled()),
+                    "call handoff does not match the inspected call");
+            if (call && focusMode == QStringLiteral("off"))
+                call->setChecked(false);
             if (!scopeMode.isEmpty()) {
                 require(opening && tasks->currentData() == requestedPid && opening->currentIndex() == 0,
                         "Timeline scope did not preselect the task and viewport");
@@ -239,9 +380,11 @@ int main(int argc, char **argv)
                     require(!model->item(0)->isEnabled() && !model->item(1)->isEnabled() &&
                             opening->currentData() == QStringLiteral("fit") && !tasks->currentData().isValid(),
                             "changing buffers carried stale Timeline filters");
+                    require(!call || !call->isEnabled(), "call handoff stayed enabled in a different buffer");
                     buffer->setCurrentIndex(original);
                     tasks->setCurrentIndex(tasks->findData(requestedPid));
                     opening->setCurrentIndex(useMarkers ? 1 : 0);
+                    require(!call || call->isEnabled(), "call handoff did not reactivate in its original task");
                 }
                 generate->click();
                 return;
@@ -335,11 +478,29 @@ int main(int argc, char **argv)
         const auto *process = window.findChild<QProcess *>(QStringLiteral("funcgraph-report-job"));
         require(process, "report process did not start");
         const auto arguments = process->arguments();
+        require(window.property("funcgraphTimelinePreset") == originalPreset, "report preset changed the native Timeline preset");
+        if (!presetMode.isEmpty()) {
+            const auto presets = arguments.filter(QRegularExpression(QStringLiteral("^--preset=")));
+            const bool named = presetMode == QStringLiteral("named") || presetMode == QStringLiteral("inherited");
+            require(presets == (named ? QStringList{QStringLiteral("--preset=beta")} : QStringList{}) &&
+                    arguments.contains(QStringLiteral("--no-preset")) == (presetMode == QStringLiteral("none")),
+                    "report passed the wrong preset option");
+        }
+        require(arguments.contains(secondTrace.isEmpty() ? trace : secondTrace), "report did not open the selected trace file");
+        require(arguments.value(arguments.indexOf(QStringLiteral("--report-mode")) + 1) ==
+                    (timelineOnly ? QStringLiteral("single") : QStringLiteral("single-windowed")) &&
+                arguments.contains(timelineOnly ? QStringLiteral("--no-text-view") : QStringLiteral("--text-view")),
+                "selected report contents were not passed through");
         const auto range = arguments.filter(QRegularExpression(QStringLiteral("^--initial-timeline-range=")));
+        const bool expectFocus = !focusIdentity.isEmpty() && focusMode != QStringLiteral("off");
+        const auto focus = arguments.filter(QRegularExpression(QStringLiteral("^--initial-raw-call=")));
+        require(focus == (expectFocus ? QStringList{QStringLiteral("--initial-raw-call=") + focusIdentity} : QStringList{}),
+                "report did not pass the inspected entry's exact raw identity");
         require(openingRange.isEmpty() ? range.isEmpty() : range == QStringList{QStringLiteral("--initial-timeline-range=") + openingRange},
                 "wrong report opening range argument");
-        require(arguments.filter(QRegularExpression(QStringLiteral("^--time-range="))).isEmpty(),
-                "opening view was passed as a destructive time filter");
+        const auto timeFilters = arguments.filter(QRegularExpression(QStringLiteral("^--time-range=")));
+        require(timeFilters == (compactDialog ? QStringList{QStringLiteral("--time-range=0:")} : QStringList{}),
+                "opening view and explicit time filter were not kept separate");
 #if defined(KS_HAS_FUNCGRAPH_BRIDGE) && defined(KS_HAS_TASK_TRACK_EXTENSION)
         if (!scopeMode.isEmpty())
             require(histogram->min == left && histogram->max == right && window.traceMarkers()->markerAPos() == markerA &&
@@ -411,16 +572,35 @@ int main(int argc, char **argv)
             poll->start(10);
             return;
         }
-        QObject::connect(window.statusBar(), &QStatusBar::messageChanged, &window, [&, output](const QString &message) {
+        auto *errors = new QTimer(&window);
+        QObject::connect(errors, &QTimer::timeout, &window, [] {
+            if (auto *error = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                qFatal("Unexpected report error: %s\n%s", qPrintable(error->text()), qPrintable(error->detailedText()));
+        });
+        errors->start(10);
+        QObject::connect(window.statusBar(), &QStatusBar::messageChanged, &window, [&, output, expectFocus, focusIdentity, errors](const QString &message) {
             if (message != QStringLiteral("FuncGraph report: ") + output)
                 return;
+            errors->stop();
             QFile html(output);
             require(html.open(QIODevice::ReadOnly) && html.peek(128).toLower().contains("<!doctype html>"),
                     "report was not rendered as HTML");
             require(browser.opened == QUrl::fromLocalFile(output), "successful report did not open in the browser");
             require(!QFileInfo::exists(QFileInfo(output).absolutePath() + QStringLiteral("/work")), "successful report retained scratch files");
-            if (!scopeMode.isEmpty())
-                require(html.readAll().contains("data-default-view=\"timeline\""), "scope report did not open on Timeline");
+            const auto document = html.readAll();
+            if (!scopeMode.isEmpty() || timelineOnly)
+                require(document.contains("data-default-view=\"timeline\""), "report did not open on Timeline");
+            require(document.contains("id=\"fgTextChunks\"") == !timelineOnly, "report did not honor the Text choice");
+            if (expectFocus) {
+                const auto start = document.indexOf("\"initial_call\":");
+                require(start >= 0 && !document.mid(start, 24).startsWith("\"initial_call\":-1"), "selected call did not resolve in the report");
+                if (const auto copy = qEnvironmentVariable("FG_TEST_REPORT_COPY_HTML"); !copy.isEmpty())
+                    require(QFile::copy(output, copy), "could not copy HTML for browser verification");
+                qInfo() << "PASS selected report call:" << focusIdentity;
+            }
+            if (expectGzip)
+                require(document.contains("type=\"application/x-funcgraph-gzip\" id=\"fgTextIndex\""),
+                        "large report did not compress its embedded Text index");
             qInfo("PASS report: %s (%s)", qPrintable(trace), qPrintable(bufferLabel(selectedInstance)));
             window.close();
         });

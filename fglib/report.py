@@ -154,7 +154,8 @@ class HtmlGenerator:
                           '<span class="header-calls" title="Recorded function calls, before display filters; '
                           'excludes inline and untraced context frames. Not a count of unique functions or trace lines.">'
                           f'{self.timeline_json.get("n", 0):,} recorded calls</span>')
-        line_stats = f'<span>{total_lines} lines</span>'
+        line_stats = ('<span>Text omitted</span>' if (self.timeline_json or {}).get('no_text')
+                      else f'<span>{total_lines} lines</span>')
         source_stats = ''
         if self.address_spaces:
             spaces = (self.timeline_json or {}).get('uftrace', {}).get('spaces', [])
@@ -431,7 +432,7 @@ class HtmlGenerator:
     # ---- Optional views (Timeline, Compare): tabs, containers, CSS, data, scripts ----
     def _early_view_script(self):
         names = ' '.join(view[0] for view in self._views())
-        default = 'timeline' if self.timeline_json and ('initial_range' in self.timeline_json or
+        default = 'timeline' if self.timeline_json and ('initial_range' in self.timeline_json or 'initial_call' in self.timeline_json or
                                                         self.timeline_json.get('no_text')) else 'text'
         startup = ' data-inline-text="true"' if self._inline_text_startup() else ''
         return (f'    <script data-views="{names}" data-default-view="{default}"{startup}>\n'

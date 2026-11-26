@@ -2990,7 +2990,17 @@ public:
             if (!enabled || loading || !indexed)
                 return;
             const auto *histo = graph->model()->histo();
-            analyzeTimeline(this->window, {stream, pid, {histo->min, histo->max}, markerSearchWindow()});
+            std::optional<TimelineReportScope::Entry> focus;
+            const auto *data = this->window->traceDataStore();
+            if (picked && lastInspection && !lastInspection->wait && lastInspection->eventRow == selected) {
+                const auto row = lastInspection->intervalRow;
+                if (row >= 0 && row < data->size() && callAt(calls, row)) {
+                    const auto *entry = data->rows()[row];
+                    if (entry->stream_id == stream && entry->pid == pid && entry->offset >= 0)
+                        focus = TimelineReportScope::Entry{entry->cpu, entry->offset};
+                }
+            }
+            analyzeTimeline(this->window, {stream, pid, {histo->min, histo->max}, markerSearchWindow(), focus});
         });
         returnSearchView = controls->addAction(controls->style()->standardIcon(QStyle::SP_ArrowBack), QStringLiteral("Back to view"));
         returnSearchView->setObjectName(QStringLiteral("funcgraph-timeline-find-return-view"));

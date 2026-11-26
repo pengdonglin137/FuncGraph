@@ -4064,9 +4064,18 @@ const probe = () => ({ N, NA, SYN, S, sName, sStart, sEnd, sDepth, sParent, sTas
     range: (s, e, track) => { range = { s: s, e: e, track: track === undefined ? null : track }; select(-1); showRangeSummary(); draw(); },
     errors: showErrors, latency: showLatency, sections: showSections, dist: showDist, wait: showWaitChain,
     inline: (on) => { if (!!on !== inlineView) toggleInlineView(); } });
+let pendingInitialCall = D.initial_call;
 return { resize: () => {
     resumeSearch(); resize(); scheduleDetailScrollReset(); queueRangeSummary(); queueRangeCsv(); queueContextCsv(); queueChildrenCsv();
     queueDistCsv(); queueSlowFastCsv(); queueWindowCsv(); queueErrorCsv(); queueTaskCsv(); queueWaitCsv();
+    if (Number.isInteger(pendingInitialCall)) {
+        const call = pendingInitialCall;
+        pendingInitialCall = undefined;
+        if (call >= 0 && call < N) {
+            revealRow(call);
+            select(call);
+        } else toast('The selected call is not present in this report.');
+    }
     queueDetailWork();
 }, revealLine: revealLine, draw: draw, probe: probe, traceJumpFullscreen, restoreTraceJumpFullscreen,
     suspend: () => { cancelTimelineGestures(); stopDetailDrag?.(); closeTimelineHelp(false); suspendSearch(); closeSavedViews(); closeCallActions(); cancelRangePick(false, false); if (elPosition.open) elPosition.close(); if (tlRoot.classList.contains('tl-fullscreen') || document.fullscreenElement === tlRoot) leaveFullscreen(false); setToolbarOptions(false); if (clearTimelineHover()) tracksDirty = true; }, showHelp: showTimelineHelp };

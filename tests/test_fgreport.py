@@ -238,6 +238,21 @@ class FgreportTest(unittest.TestCase):
             with self.subTest(options=options):
                 self.assertIn('--no-text-view', self.command(trace, *options))
                 self.assertNotIn('--no-text-view', self.command('--text', trace, *options))
+        command = self.command(trace, '--report-mode', 'single', '--', '--text-view')
+        self.assertIn('--text-view', command)
+        self.assertNotIn('--no-text-view', command)
+
+    def test_cli_text_view_overrides_source_only_preset(self):
+        from fglib.cli import parse_args, validate_args
+
+        with open(self.env['FG_CONFIG'], 'w', encoding='utf-8') as output:
+            output.write('[preset alpha]\nno_text_view = true\nkeep-source = true\n')
+        argv = ['--config', self.env['FG_CONFIG'], '--preset', 'alpha', '--timeline', 'trace.dat']
+        configured = parse_args(argv)
+        self.assertTrue(configured.no_text_view and configured.keep_source)
+        args = parse_args([*argv, '--report-mode=single-windowed', '--text-view'])
+        validate_args(args)
+        self.assertFalse(args.no_text_view or args.keep_source)
 
     def test_directory_modes_preserve_text_and_choose_stable_output_names(self):
         big = os.path.join(self.tmp.name, 'big.txt')

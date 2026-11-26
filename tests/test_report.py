@@ -61,7 +61,7 @@ class SourceChunkTest(unittest.TestCase):
 
 
 class OfflineReportDefaultTest(unittest.TestCase):
-    def test_large_timeline_defaults_to_gzip_windowed_without_overriding_explicit_modes(self):
+    def test_large_windowed_reports_default_to_gzip_without_overriding_explicit_settings(self):
         trace = helpers.fixture('pi4_sched')
         rows = count_input_lines(trace)
         runner = 'from fglib import cli; cli.LARGE_OFFLINE_TEXT_ROWS = %d; cli.main()'
@@ -72,7 +72,9 @@ class OfflineReportDefaultTest(unittest.TestCase):
             ('timeline-only', rows, ['--timeline', '--no-text-view'], None),
             ('filtered', rows, ['--timeline', '--pid', '2147483647'], None),
             ('explicit-single', rows, ['--timeline', '--report-mode', 'single'], None),
-            ('explicit-windowed', rows, ['--timeline', '--report-mode', 'single-windowed'], 'none'),
+            ('explicit-windowed', rows, ['--timeline', '--report-mode', 'single-windowed'], 'gzip'),
+            ('small-windowed', rows + 1, ['--timeline', '--report-mode', 'single-windowed'], 'none'),
+            ('explicit-uncompressed', rows, ['--timeline', '--report-mode', 'single-windowed', '--windowed-compression', 'none'], 'none'),
             ('automatic-uncompressed', rows, ['--timeline', '--windowed-compression', 'none'], 'none'),
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -87,7 +89,8 @@ class OfflineReportDefaultTest(unittest.TestCase):
                     self.assertEqual('data-default-renderer="windowed"' in html, compression is not None)
                     self.assertEqual(bool(re.search(r'<script type="application/x-funcgraph-gzip" id="fgTextIndex"', html)),
                                      compression == 'gzip')
-                    self.assertEqual('Large offline report:' in result.stderr, name in ('at-limit', 'automatic-uncompressed'))
+                    self.assertEqual('Large offline report:' in result.stderr,
+                                     name in ('at-limit', 'explicit-windowed', 'automatic-uncompressed'))
 
 
 class ReportTest(unittest.TestCase):

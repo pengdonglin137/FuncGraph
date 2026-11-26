@@ -32,6 +32,8 @@ struct decoder {
     unsigned long kvm;
     unsigned long other;
     int lazy_resched;
+    int focus_cpu, focus_enabled;
+    unsigned long long focus_offset;
     struct module_symbol *modules;
     size_t module_count;
 };
@@ -323,6 +325,10 @@ static int visit(struct tracecmd_input *handle, struct tep_record *record,
         printf("CPU:%d [LOST %lld EVENTS]\n", cpu, record->missed_events);
     else if (record->missed_events < 0)
         printf("CPU:%d [LOST ? EVENTS]\n", cpu);
+    if (state->focus_enabled && cpu == state->focus_cpu && record->offset == state->focus_offset &&
+        !strcmp(event->system, "ftrace") && (!strcmp(event->name, "funcgraph_entry") ||
+                                            !strcmp(event->name, "fgraph_retaddr_entry")))
+        puts("# funcgraph-focus-entry");
     const char *comm = tep_data_comm_from_pid(tep, pid);
     prefix(record, cpu, pid, comm ? comm : "<unknown>");
     latency(common, preempt, state->lazy_resched);
@@ -370,17 +376,26 @@ static int found_record(struct tracecmd_input *input, struct tep_record *record,
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || argc > 3)
+    if (argc < 2 || argc > 4)
         return 2;
+    struct decoder state = {.lazy_resched = -1};
+    if (argc == 4) {
+        int length = 0;
+        if (sscanf(argv[3], "%d:%llu%n", &state.focus_cpu, &state.focus_offset, &length) != 2 ||
+            argv[3][length] || state.focus_cpu < 0) {
+            fputs("invalid initial raw call identity\n", stderr);
+            return 2;
+        }
+        state.focus_enabled = 1;
+    }
     struct tracecmd_input *root = tracecmd_open(argv[1], TRACECMD_FL_LOAD_NO_PLUGINS);
     if (!root) {
         fprintf(stderr, "invalid or unsupported trace-cmd container\n");
         return 1;
     }
     int status = 1;
-    struct decoder state = {.lazy_resched = -1};
     struct tracecmd_input *selected = root;
-    const char *instance = argc == 3 ? argv[2] : NULL;
+    const char *instance = argc >= 3 && argv[2][0] ? argv[2] : NULL;
     int instances = tracecmd_buffer_instances(root);
     if (!instance && instances == 1) {
         const char *name = tracecmd_buffer_instance_name(root, 0);

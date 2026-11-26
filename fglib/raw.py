@@ -10,6 +10,7 @@ from .constants import PROJECT_DIR
 
 
 MAGIC = b'\x17\x08Dtracing'
+FOCUS_MARKER = '# funcgraph-focus-entry'
 _workspace = None
 _executable = None
 
@@ -55,11 +56,13 @@ def _helper():
     return executable
 
 
-def read_lines(path, instance=None):
+def read_lines(path, instance=None, focus=None):
     """Decode one buffer. Never return partial output when the native reader fails."""
     command = [_helper(), os.path.abspath(path)]
-    if instance is not None:
-        command.append(instance)
+    if instance is not None or focus is not None:
+        command.append(instance or '')
+    if focus is not None:
+        command.append(focus)
     with tempfile.TemporaryFile() as errors:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:
             try:

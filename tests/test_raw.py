@@ -309,6 +309,47 @@ class NativeRawTest(unittest.TestCase):
                 self.assertEqual(actual['initial_range'], expected)
                 self.assertEqual(actual['cols'], data['cols'])
 
+    def test_initial_raw_call_distinguishes_identical_entries_and_respects_filters(self):
+        recording = container(tied_child_calls=3)
+        self.path.write_bytes(recording)
+        offset = len(recording) - 4096 + 16 + 44 + 2 * (44 + 52)
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config', '--timeline',
+                   f'--initial-raw-call=0:{offset}', str(self.path)]
+        report = self.path.with_suffix('.html')
+        for flags in (['--report-mode=single-windowed'], ['--no-text-view'], ['--notrace=^child$']):
+            with self.subTest(flags=flags):
+                result = subprocess.run([*command, '--output', str(report), *flags], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                html = report.read_text()
+                self.assertIn('data-default-view="timeline"', html)
+                self.assertNotIn(raw.FOCUS_MARKER, html)
+                data = helpers.json_script(html, 'tlData')
+                names = [data['strings'][index] for index in data['cols']['name']]
+                if flags[0].startswith('--notrace'):
+                    self.assertEqual(names, ['root', 'boundary'])
+                    self.assertEqual(data['initial_call'], -1)
+                    self.assertIn('selected raw call is not present', result.stderr)
+                else:
+                    self.assertEqual(names, ['root', 'child', 'boundary', 'child'])
+                    self.assertEqual(data['initial_call'], 3)
+
+    def test_timeline_only_keeps_the_model_without_parsing_text_rows(self):
+        self.path.write_bytes(container(sched=True, retaddr=True, lost=2, blocked_reason=True))
+        report = self.path.with_suffix('.html')
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config', '--timeline',
+                   '--enable-fold', '--pid=42', '--initial-timeline-range=fit', '--output', str(report), str(self.path)]
+        models = []
+        for mode in ('--text-view', '--no-text-view'):
+            result = subprocess.run([*command, mode], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            html = report.read_text()
+            data = helpers.json_script(html, 'tlData')
+            self.assertEqual(bool(data.pop('no_text', False)), mode == '--no-text-view')
+            self.assertEqual('<span>Text omitted</span>' in html, mode == '--no-text-view')
+            data['stats'].pop('build_time', None)
+            models.append(data)
+        self.assertEqual(models[0], models[1])
+
     def test_preempt_baselines_are_inferred_per_graph_record_kind(self):
         for endian in ('<', '>'):
             for width in (4, 8):

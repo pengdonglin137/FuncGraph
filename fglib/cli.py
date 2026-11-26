@@ -1,11 +1,13 @@
 """Command line interface: argument parsing, toolchain discovery, pipeline."""
 
 import os
+import re
 import shlex
 import subprocess
 import argparse
 import sys
 import time
+from itertools import islice
 
 from .constants import ERROR_CODE_MAP, PROJECT_DIR
 import configparser
@@ -13,6 +15,7 @@ import configparser
 import lzma
 
 from . import config, inputs, prefilter
+from .model import FtraceLine
 from .parser import parse_ftrace_file
 from .modules import ModuleIndex
 from .report import write_html
@@ -95,7 +98,7 @@ def load_rettypes(parsed_lines, vmlinux_path, module_dirs, args, module_index=No
     return resolver(line.get('module_name') for line in parsed_lines)
 
 
-def build_timeline_data(parsed_lines, vmlinux_path, module_dirs, args, structured_data=None, module_index=None,
+def build_timeline_data(lines, vmlinux_path, module_dirs, args, structured_data=None, module_index=None,
                         rettype_resolver=None):
     """Build the Timeline tab data set. Returns a JSON-serializable dict or None on failure."""
     from . import timeline as tlmod
@@ -103,7 +106,6 @@ def build_timeline_data(parsed_lines, vmlinux_path, module_dirs, args, structure
     if structured_data is None:
         resolver = rettype_resolver if rettype_resolver is not None else ReturnTypeResolver(
             vmlinux_path, module_dirs, args, module_index=module_index)
-        lines = [l.raw_line for l in parsed_lines]
         builder = tlmod.build_timeline(lines, rettype_resolver=resolver, errno_map=ERROR_CODE_MAP, verbose=args.verbose,
                                        overhead=parse_overhead(args.overhead))
         data = builder.to_data()
@@ -176,13 +178,15 @@ def build_parser():
     parser.add_argument('--output', default='ftrace_viz.html', help='Output HTML file path (single/single-windowed) or dedicated report directory (sidecar/auto)')
     parser.add_argument('--initial-timeline-range', metavar='START:END|fit',
                         help='Open Timeline fitted to absolute timestamps (e.g. 1200ns:2600ns) or all calls; keeps all events')
+    parser.add_argument('--initial-raw-call', metavar='CPU:OFFSET',
+                        help='Select a trace-cmd call by its raw record identity on opening Timeline (KernelShark handoff)')
     parser.add_argument('--report-mode', choices=('single', 'single-windowed', 'sidecar', 'auto'),
                         help=f'default: offline HTML, gzip-windowed with Timeline and {LARGE_OFFLINE_TEXT_ROWS:,}+ Text rows; '
                              'single: always render full Text; single-windowed: offline HTML with on-demand Text; '
                              'sidecar: HTTP directory; auto: choose by --sidecar-threshold; only single works without --timeline')
     parser.add_argument('--windowed-compression', choices=('none', 'gzip'),
                         help='compress embedded Text and sources in single-windowed reports (gzip requires browser DecompressionStream); '
-                             'use none to disable compression for automatically windowed HTML')
+                             f'default: gzip at {LARGE_OFFLINE_TEXT_ROWS:,}+ Text rows, none below')
     parser.add_argument('--sidecar-threshold', type=int, metavar='BYTES',
                         help='Required for auto mode: switch only when complete uncompressed UTF-8 HTML exceeds this nonnegative byte count (no default)')
     parser.add_argument('--auto-search', action='store_true',
@@ -236,10 +240,13 @@ def build_parser():
                              'scheduling latency, atomic sleeps, off-CPU) or FILE.csv (per-function statistics)')
     parser.add_argument('--compare', metavar='BASE_TRACE',
                         help='Add a Compare tab: per-function calls/self/inclusive time vs. this base trace')
-    parser.add_argument('--no-text-view', action='store_true',
+    text_view = parser.add_mutually_exclusive_group()
+    text_view.add_argument('--no-text-view', action='store_true',
                         help='Only build the Timeline/Compare tabs (no per-line text view; '
                              'skip address resolution unless --keep-source is used); '
                              'for traces too large for the text view (more than ~100k lines)')
+    text_view.add_argument('--text-view', action='store_true',
+                           help='Keep Text even when the configuration or preset disables it')
     parser.add_argument('--keep-source', action='store_true',
                         help='With --timeline --no-text-view, retain resolved source blocks and inline frames '
                              'without per-line Text DOM; adds normal source-resolution generation cost')
@@ -273,6 +280,12 @@ def validate_args(args):
     if args.uftrace and (not os.path.isdir(args.uftrace) or args.input_format not in ('auto', 'uftrace')):
         print('Error: --uftrace needs an existing recording directory and auto or uftrace input format', file=sys.stderr)
         sys.exit(1)
+    if args.initial_raw_call is not None:
+        match = re.fullmatch(r'([0-9]{1,10}):([0-9]{1,20})', args.initial_raw_call)
+        if (not match or int(match[1]) >= 2**31 or int(match[2]) >= 2**64 or not args.timeline or
+                len(args.ftrace_file) != 1 or args.input_format not in ('auto', 'raw')):
+            print('Error: --initial-raw-call needs CPU:OFFSET, --timeline and one trace-cmd container', file=sys.stderr)
+            sys.exit(1)
     if args.user_src and not os.path.isdir(args.user_src):
         print('Error: --user-src needs an existing source directory', file=sys.stderr)
         sys.exit(1)
@@ -380,7 +393,6 @@ def validate_args(args):
                 continue
 
             # 有冒号，需要解析
-            import re
             # 使用与parse_module_url相同的正则表达式
             url_pattern = r'https?://[^:,]+(?=:[^,]*,|$)'
             urls = re.findall(url_pattern, module_url_str)
@@ -512,6 +524,9 @@ def parse_args(argv=None):
             path = config.find_config(pre.config)
             if path:
                 values, used = config.load(path, pre.preset)
+                if pre.text_view:
+                    values = {key: value for key, value in values.items()
+                              if key.strip().lower().replace('_', '-') not in ('no-text-view', 'keep-source')}
                 if pre.source_browser is not None and pre.base_url is None:
                     values = {key: value for key, value in values.items()
                               if key.strip().lower().replace('_', '-') != 'base-url'}
@@ -535,13 +550,14 @@ def parse_args(argv=None):
 
 
 def resolve_offline_mode(args, text_rows, has_timeline):
-    automatic = (args.report_mode is None and has_timeline and not args.no_text_view and
-                 text_rows >= LARGE_OFFLINE_TEXT_ROWS)
+    large_text = has_timeline and not args.no_text_view and text_rows >= LARGE_OFFLINE_TEXT_ROWS
+    automatic = args.report_mode is None and large_text
     args.report_mode = args.report_mode or ('single-windowed' if automatic else 'single')
-    args.windowed_compression = args.windowed_compression or ('gzip' if automatic else 'none')
-    if automatic:
+    auto_compress = args.report_mode == 'single-windowed' and large_text and args.windowed_compression is None
+    args.windowed_compression = args.windowed_compression or ('gzip' if auto_compress else 'none')
+    if automatic or auto_compress:
         print(f'Large offline report: single-windowed ({args.windowed_compression}; {text_rows:,} Text rows). '
-              'Use --report-mode single for eager Full Text.', file=sys.stderr)
+              'Use --windowed-compression none for browsers without gzip support.', file=sys.stderr)
 
 
 def main():
@@ -613,7 +629,7 @@ def main():
         if args.uftrace:
             raw_lines, note = inputs.read_uftrace_directory(args.uftrace, args.uftrace_bin), None
         else:
-            raw_lines, note = inputs.read_lines(args.ftrace_file, args.input_format, args.raw_instance)
+            raw_lines, note = inputs.read_lines(args.ftrace_file, args.input_format, args.raw_instance, args.initial_raw_call)
     except (OSError, EOFError, lzma.LZMAError, inputs.raw.RawInputError, UftraceInputError, UnicodeError) as e:
         print(f"Error: cannot read trace input: {e}", file=sys.stderr)
         sys.exit(1)
@@ -623,6 +639,9 @@ def main():
     pre = prefilter.Filter(pids=args.pid, comms=args.comm, cpus=args.cpu, time_range=args.time_range,
                            graph=args.graph, notrace=args.notrace)
     structured_data = None
+    timeline_lines = None
+    report_headers = None
+    focus_line = None
     if isinstance(raw_lines, inputs.UftraceInput):
         if pre.active():
             print('Error: CLI pre-filters are not supported for uftrace; use the report filters', file=sys.stderr)
@@ -641,12 +660,29 @@ def main():
             print('Warning: uftrace clocks are not verified as shared; showing unjoined address spaces', file=sys.stderr)
         del builder, raw_lines
     else:
+        focus_record = None
+        if args.initial_raw_call is not None:
+            markers = [index for index, line in enumerate(raw_lines) if line == inputs.raw.FOCUS_MARKER]
+            if len(markers) == 1 and markers[0] + 1 < len(raw_lines):
+                focus_record = raw_lines[markers[0] + 1]
+            for index in reversed(markers):
+                del raw_lines[index]
         if pre.active():
             raw_lines, st = prefilter.apply(raw_lines, pre)
             print(f"Pre-filter ({pre.describe()}): kept {st['out']} of {st['in']} lines")
             if not any(line and not line.startswith('#') for line in raw_lines):
                 print("Warning: the pre-filter kept no trace lines (check --pid/--comm/--graph/--time-range)", file=sys.stderr)
-        parsed_lines = parse_ftrace_file(input_name(args), args.verbose, args.enable_fold, lines=raw_lines)
+        if focus_record is not None:
+            focus_line = next((number for number, line in enumerate(raw_lines, 1) if line is focus_record), None)
+        if args.timeline and args.no_text_view and not (args.keep_source or args.compare or args.export):
+            parsed_lines = []
+            timeline_lines = raw_lines
+            headers = islice((line for line in raw_lines if line.startswith('#')), 200)
+            report_headers = [FtraceLine(raw_line=line) for line in headers]
+        else:
+            parsed_lines = parse_ftrace_file(input_name(args), args.verbose, args.enable_fold, lines=raw_lines)
+        del raw_lines
+    line_count = len(timeline_lines) if timeline_lines is not None else len(parsed_lines)
     parse_time = time.time() - start_time
     verbose_print(f"File parsing completed in {parse_time:.2f} seconds", args.verbose)
 
@@ -658,8 +694,16 @@ def main():
     timeline_json = None
     if args.timeline:
         progress('timeline')
-        timeline_json = build_timeline_data(parsed_lines, vmlinux_path, module_dirs, args, structured_data,
+        if timeline_lines is None and structured_data is None:
+            timeline_lines = [line.raw_line for line in parsed_lines]
+        timeline_json = build_timeline_data(timeline_lines, vmlinux_path, module_dirs, args, structured_data,
                                             module_index=module_index, rettype_resolver=rettype_resolver)
+        del timeline_lines
+        if timeline_json is not None and args.initial_raw_call is not None:
+            indices = [index for index, number in enumerate(timeline_json['cols']['line']) if number == focus_line]
+            timeline_json['initial_call'] = indices[0] if len(indices) == 1 else -1
+            if timeline_json['initial_call'] < 0:
+                print('Warning: the selected raw call is not present in the report', file=sys.stderr)
         if timeline_json is not None and args.initial_timeline_range is not None:
             initial_range = parse_initial_range(args.initial_timeline_range)
             if initial_range and (timeline_json['mode'] != 'abs' or not timeline_json.get('uftrace', {}).get('aligned', True)):
@@ -694,7 +738,7 @@ def main():
     kernel_count = expandable_count - module_count
 
     # 生成HTML
-    resolve_offline_mode(args, len(parsed_lines), timeline_json is not None)
+    resolve_offline_mode(args, line_count, timeline_json is not None)
     text_lines = parsed_lines
     if args.no_text_view:
         if not (timeline_json or compare_json):
@@ -703,7 +747,8 @@ def main():
         if timeline_json is not None:
             timeline_json['no_text'] = True
         if not args.keep_source:
-            text_lines = [l for l in parsed_lines if l.raw_line.startswith('#')][:200]
+            text_lines = report_headers if report_headers is not None else [
+                line for line in parsed_lines if line.raw_line.startswith('#')][:200]
     elif len(parsed_lines) > 150000:
         if args.report_mode == 'single-windowed':
             print(f'Warning: Full Text may be expensive for {len(parsed_lines)} lines; '
@@ -772,8 +817,8 @@ def main():
     if module_time > 0:
         print(f"Modules resolution: {module_time:.2f}s")
     print(f"Total processing time: {parse_time + vmlinux_time + module_time:.2f}s")
-    print(f"Total lines: {len(parsed_lines)}")
-    print(f"Expandable entries: {sum(1 for l in parsed_lines if l['expandable'])}")
+    print(f"Total lines: {line_count}")
+    print(f"Expandable entries: {expandable_count}")
     print("=============================\n")
     
     print(f"Generated interactive visualization: {args.output}")
@@ -790,12 +835,12 @@ def main():
         print('Offline report: open index.html directly, or use fgview on the report directory.')
     elif args.report_mode == 'single-windowed':
         print('Offline windowed report: open the HTML file directly. Choose Full Text for whole-document browser commands.')
-    print(f"Processed {len(parsed_lines)} lines, with {expandable_count} expandable entries")
+    print(f"Processed {line_count} lines, with {expandable_count} expandable entries")
     print(f"Resolved {module_count} module functions, {kernel_count} kernel functions")
     
     if args.verbose:
         print("\n[SUMMARY]")
-        print(f"Total lines processed: {len(parsed_lines)}")
+        print(f"Total lines processed: {line_count}")
         print(f"Expandable entries: {expandable_count}")
         print(f"  - Kernel functions: {kernel_count}")
         print(f"  - Module functions: {module_count}")

@@ -203,7 +203,7 @@ def cmd_report(argv):
     directory_mode = mode in ('sidecar', 'auto')
 
     big = False
-    if a.traces and not a.text and not selection.no_text_view and mode == 'single':
+    if a.traces and not (a.text or selection.text_view or selection.no_text_view) and mode == 'single':
         n = count_lines(a.traces[0], BIG) if os.path.isfile(a.traces[0]) else None
         if n is not None and n > BIG:
             big = True

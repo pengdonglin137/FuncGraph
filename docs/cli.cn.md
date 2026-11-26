@@ -110,7 +110,7 @@
 | --- | --- |
 | `--output PATH` | 输出 HTML 或专用报告目录；默认 `ftrace_viz.html`。父目录应已存在。 |
 | `--report-mode MODE` | `single`：完整 Text 单 HTML；`single-windowed`：按需绘制 Text 的离线单 HTML；`sidecar`：分块目录；`auto`：按阈值决定是否用分块资源。非 `single` 的显式模式需要 Timeline。省略时输出离线 HTML，有 Timeline 且 Text 达到 75,000 行时自动用 gzip 窗口化。 |
-| `--windowed-compression none/gzip` | 内嵌 Text／源码的压缩方式；显式 `single-windowed` 默认 `none`，gzip 需要浏览器支持 `DecompressionStream`。 |
+| `--windowed-compression none/gzip` | `single-windowed` 内嵌 Text／源码的压缩方式。筛选后至少 75,000 行默认 gzip，否则为 `none`。浏览器不支持 `DecompressionStream` 时可用 `none`。 |
 | `--sidecar-threshold BYTES` | `auto` 必填；完整未压缩 UTF-8 HTML **大于**这个非负字节数才拆分。不是输入文件大小。 |
 | `--timeline` | 生成按任务／CPU 分析的时间轴。 |
 | `--enable-fold` | 在 Text 中折叠匹配成对的调用。 |
@@ -118,6 +118,7 @@
 | `--compare BASE_TRACE` | 用已有基线文件生成函数级 Compare。 |
 | `--export FILE.json/FILE.csv` | 同时导出分析；JSON 含多类指标，CSV 是每函数统计。 |
 | `--no-text-view` | 不生成逐行 Text；需要 Timeline 或 Compare。通常也跳过源码解析。 |
+| `--text-view` | 即使配置或预设关闭了 Text，也保留 Text；通过 `fgreport … --` 可传入。 |
 | `--keep-source` | 与 `--timeline --no-text-view` 一起保留解析出的 Timeline 源码和内联信息。 |
 | `--overhead CHILD_NS[,SELF_NS]` | 设置每个子调用和自身的开销修正量（纳秒）；没有显式值时可用采集头的标定值。不改写记录值。 |
 
@@ -128,6 +129,7 @@
 | `--cpu N[,N]` | 按 CPU 选择调用树的入口；为保留完整调用树，后续迁移到其他 CPU 的子调用或退出行也可能保留。 |
 | `--time-range START:END` | 按调用起点选区间。可用绝对秒数或相对首个时间戳的偏移，如 `+2ms:+5ms`；任一端可留空。 |
 | `--initial-timeline-range START:END` / `--initial-timeline-range fit` | 打开报告时直接进入 Timeline。可指定绝对时间戳（如 `1200ns:2600ns`），或用 `fit` 查看概览。不裁剪事件，需要 `--timeline`。 |
+| `--initial-raw-call CPU:OFFSET` | 打开 Timeline 时选中 trace-cmd 中指定入口记录对应的调用。KernelShark 的 **Open with selected call** 会自动填写此参数。需要 `--timeline` 和一份 trace-cmd 容器；不改变初始缩放，记录不存在时也不会匹配同名调用。 |
 | `--graph RE[,RE]` | 保留匹配函数为根的调用树。 |
 | `--notrace RE[,RE]` | 排除匹配函数为根的调用树。 |
 

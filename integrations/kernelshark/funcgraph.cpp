@@ -19,6 +19,9 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -29,12 +32,15 @@
 #include <QProgressBar>
 #include <QProxyStyle>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QStandardItemModel>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -235,6 +241,7 @@ struct ReportRequest {
     QString input;
     QStringList wrapperOptions;
     QStringList reportOptions;
+    bool timelineOnly = false;
 };
 
 TraceFiles openTraceFiles()
@@ -367,15 +374,82 @@ QString inputRange(const std::optional<TimelineReportScope::Range> &range, int s
     return QStringLiteral("%1ns:%2ns").arg(std::max<int64_t>(0, *start)).arg(*end);
 }
 
-ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const TimelineReportScope *scope)
+void loadReportPresets(QDialog &dialog, QComboBox *picker, const QString &program)
+{
+    auto *query = new QProcess(dialog.parentWidget());
+    const auto unavailable = [picker] {
+        picker->setItemText(0, QStringLiteral("Configured default (list unavailable)"));
+    };
+    QObject::connect(query, &QProcess::started, query, [query] {
+        query->write("{\"id\":0,\"op\":\"presets\"}\n");
+        query->closeWriteChannel();
+    });
+    QObject::connect(query, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &dialog,
+                     [query, picker, unavailable](int code, QProcess::ExitStatus status) {
+        const auto response = QJsonDocument::fromJson(query->readAllStandardOutput()).object();
+        const auto names = response.value(QStringLiteral("presets"));
+        if (code || status != QProcess::NormalExit || response.value(QStringLiteral("id")).toInt(-1) != 0 || !names.isArray()) {
+            unavailable();
+            return;
+        }
+        const QSignalBlocker blocker(picker);
+        for (const auto &item : names.toArray()) {
+            const auto name = item.toString();
+            if (!name.isEmpty() && picker->findData(name) < 0)
+                picker->addItem(name, name);
+        }
+        const auto defaultName = response.value(QStringLiteral("default")).toString();
+        if (!defaultName.isEmpty())
+            picker->setItemText(0, QStringLiteral("Default (%1)").arg(defaultName));
+    });
+    QObject::connect(query, &QProcess::errorOccurred, &dialog, [unavailable](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            unavailable();
+    });
+    QObject::connect(query, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), query, &QObject::deleteLater);
+    QObject::connect(query, &QProcess::errorOccurred, query, [query](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            query->deleteLater();
+    });
+    QObject::connect(&dialog, &QDialog::finished, query, [query] { query->kill(); });
+    QTimer::singleShot(3000, query, [query] { query->kill(); });
+    query->start(program, {QStringLiteral("_kernelshark")});
+}
+
+ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const TimelineReportScope *scope, const QString &program)
 {
     QDialog dialog(window);
     dialog.setWindowTitle(title);
-    auto *form = new QFormLayout(&dialog);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *scroll = new QScrollArea(&dialog);
+    scroll->setObjectName(QStringLiteral("funcgraph-report-scroll"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *body = new QWidget;
+    auto *form = new QFormLayout(body);
+    form->setContentsMargins(0, 0, 0, 0);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    scroll->setWidget(body);
+    layout->addWidget(scroll, 1);
 
     auto *file = new QComboBox(&dialog);
-    file->addItems(files.keys());
+    file->setObjectName(QStringLiteral("funcgraph-report-file"));
+    file->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    file->setMinimumContentsLength(16);
+    QMap<QString, int> basenameCounts;
+    for (auto source = files.cbegin(); source != files.cend(); ++source)
+        ++basenameCounts[QFileInfo(source.key()).fileName()];
+    for (auto source = files.cbegin(); source != files.cend(); ++source) {
+        const QFileInfo info(source.key());
+        const auto name = info.fileName();
+        const auto label = basenameCounts.value(name) > 1
+            ? QStringLiteral("%1 — %2").arg(name, file->fontMetrics().elidedText(info.absolutePath(), Qt::ElideMiddle, 240))
+            : name;
+        file->addItem(label, source.key());
+        file->setItemData(file->count() - 1, source.key(), Qt::ToolTipRole);
+    }
     if (scope) {
         const auto origin = std::find_if(files.cbegin(), files.cend(), [scope](const auto &buffers) {
             return std::any_of(buffers.cbegin(), buffers.cend(), [scope](const TraceBuffer &buffer) {
@@ -386,7 +460,7 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
             window->statusBar()->showMessage(QStringLiteral("The Timeline buffer is not available for HTML reports."), 5000);
             return {};
         }
-        file->setCurrentText(origin.key());
+        file->setCurrentIndex(file->findData(origin.key()));
     }
     file->setEnabled(files.size() > 1);
     form->addRow(QStringLiteral("Trace file:"), file);
@@ -442,14 +516,16 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
     const auto refreshBuffers = [&files, file, buffer, refreshFilters] {
         const QSignalBlocker blocker(buffer);
         buffer->clear();
-        const auto &buffers = files.value(file->currentText());
+        const auto path = file->currentData().toString();
+        file->setToolTip(path);
+        const auto &buffers = files.value(path);
         for (const auto &source : buffers)
             buffer->addItem(source.instance.isEmpty() ? QStringLiteral("Main buffer") : source.instance, source.streamId);
         buffer->setEnabled(buffers.size() > 1);
         refreshFilters();
     };
     QObject::connect(buffer, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshFilters);
-    QObject::connect(file, &QComboBox::currentTextChanged, &dialog, refreshBuffers);
+    QObject::connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshBuffers);
 
     QComboBox *openingView = nullptr;
     std::function<void()> refreshOpeningView;
@@ -478,29 +554,83 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
                 hint->setText(QStringLiteral("The opening view does not discard events."));
         };
         QObject::connect(buffer, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshOpeningView);
-        QObject::connect(file, &QComboBox::currentTextChanged, &dialog, refreshOpeningView);
+        QObject::connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshOpeningView);
         form->addRow(QStringLiteral("Open Timeline at:"), openingView);
         form->addRow(QString(), hint);
     }
-    auto *range = new QLineEdit(&dialog);
-    range->setPlaceholderText(QStringLiteral("Entire trace; e.g. +2ms:+10ms"));
-    range->setToolTip(QStringLiteral("Use timestamps in seconds or offsets relative to the first timestamp."));
-    form->addRow(scope ? QStringLiteral("Time filter (optional):") : QStringLiteral("Time range:"), range);
-
-    auto *graph = new QLineEdit(&dialog);
-    graph->setPlaceholderText(QStringLiteral("All function roots; e.g. ^vfs_read$"));
-    form->addRow(QStringLiteral("Function roots (regex):"), graph);
-
-    auto *preset = new QLineEdit(&dialog);
+    QCheckBox *selectedCall = nullptr;
+    if (scope && scope->call) {
+        selectedCall = new QCheckBox(QStringLiteral("Open with selected call"), &dialog);
+        selectedCall->setObjectName(QStringLiteral("funcgraph-report-selected-call"));
+        selectedCall->setChecked(true);
+        selectedCall->setToolTip(QStringLiteral("Open the selected call's details if it is included in the report. The opening zoom is unchanged."));
+        const auto refreshSelectedCall = [selectedCall, buffer, task, scope] {
+            selectedCall->setEnabled(buffer->currentData() == scope->stream && task->currentData() == scope->pid);
+        };
+        QObject::connect(buffer, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshSelectedCall);
+        QObject::connect(task, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshSelectedCall);
+        QObject::connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshSelectedCall);
+        form->addRow(QString(), selectedCall);
+    }
+    auto *contents = new QComboBox(&dialog);
+    contents->setObjectName(QStringLiteral("funcgraph-report-contents"));
+    contents->addItem(QStringLiteral("Timeline + Text"), false);
+    contents->addItem(QStringLiteral("Timeline only (smaller)"), true);
+    auto *contentsHint = new QLabel(&dialog);
+    contentsHint->setWordWrap(true);
+    const auto refreshContents = [contents, contentsHint] {
+        contentsHint->setText(contents->currentData().toBool()
+            ? QStringLiteral("Keeps matching calls and scheduling data. Skips Text and, unless the preset requests them, resolved source snippets.")
+            : QStringLiteral("Includes searchable trace lines. Large recordings take longer to generate and open."));
+    };
+    QObject::connect(contents, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshContents);
+    refreshContents();
+    form->addRow(QStringLiteral("Report contents:"), contents);
+    form->addRow(QString(), contentsHint);
+    auto *preset = new QComboBox(&dialog);
+    preset->setObjectName(QStringLiteral("funcgraph-report-preset"));
+    preset->setAccessibleName(QStringLiteral("Report preset"));
+    preset->setToolTip(QStringLiteral("Use the configured default, choose a named preset, or skip preset selection. No preset still uses configuration defaults."));
+    preset->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    preset->setMinimumContentsLength(18);
+    preset->addItem(QStringLiteral("Configured default"));
+    preset->addItem(QStringLiteral("No preset"), QStringLiteral(""));
     const auto selection = window->property(timelinePresetProperty);
-    preset->setText(selection.toString());
-    preset->setPlaceholderText(QStringLiteral("Use the configured default preset"));
-    form->addRow(QStringLiteral("Preset name:"), preset);
-    auto *noPreset = new QCheckBox(QStringLiteral("Do not select a preset"), &dialog);
-    noPreset->setToolTip(QStringLiteral("Skip preset selection; configuration defaults still apply."));
-    QObject::connect(noPreset, &QCheckBox::toggled, preset, &QLineEdit::setDisabled);
-    noPreset->setChecked(selection.isValid() ? selection.toString().isEmpty() : qEnvironmentVariableIntValue(noStartupPreset));
-    form->addRow(QString(), noPreset);
+    if (!selection.toString().isEmpty()) {
+        preset->addItem(selection.toString(), selection);
+        preset->setCurrentIndex(2);
+    } else if (selection.isValid() || qEnvironmentVariableIntValue(noStartupPreset)) {
+        preset->setCurrentIndex(1);
+    }
+    auto *presetLabel = new QLabel(QStringLiteral("&Preset:"), &dialog);
+    presetLabel->setBuddy(preset);
+    form->addRow(presetLabel, preset);
+
+    auto *advancedToggle = new QToolButton(&dialog);
+    advancedToggle->setObjectName(QStringLiteral("funcgraph-report-advanced-toggle"));
+    advancedToggle->setText(QStringLiteral("Advanced options"));
+    advancedToggle->setCheckable(true);
+    advancedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    advancedToggle->setArrowType(Qt::RightArrow);
+    advancedToggle->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    form->addRow(advancedToggle);
+    auto *advanced = new QWidget(&dialog);
+    advanced->setObjectName(QStringLiteral("funcgraph-report-advanced"));
+    auto *advancedForm = new QFormLayout(advanced);
+    advancedForm->setContentsMargins(0, 0, 0, 0);
+    advancedForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    advancedForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->addRow(advanced);
+    advanced->hide();
+    auto *range = new QLineEdit(advanced);
+    range->setObjectName(QStringLiteral("funcgraph-report-time-filter"));
+    range->setPlaceholderText(QStringLiteral("Entire trace; e.g. +2ms:+10ms"));
+    range->setToolTip(QStringLiteral("Filters the exported calls, not the opening zoom. Use seconds or offsets from the first timestamp."));
+    advancedForm->addRow(QStringLiteral("Time filter:"), range);
+
+    auto *graph = new QLineEdit(advanced);
+    graph->setPlaceholderText(QStringLiteral("All function roots; e.g. ^vfs_read$"));
+    advancedForm->addRow(QStringLiteral("Function roots (regex):"), graph);
 
     auto *vmlinux = new QLineEdit(&dialog);
     vmlinux->setPlaceholderText(QStringLiteral("Optional; override the configured kernel image"));
@@ -513,7 +643,14 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
     auto *imageRow = new QHBoxLayout;
     imageRow->addWidget(vmlinux);
     imageRow->addWidget(browse);
-    form->addRow(QStringLiteral("Kernel image (vmlinux):"), imageRow);
+    advancedForm->addRow(QStringLiteral("Kernel image (vmlinux):"), imageRow);
+
+    const auto refreshAdvancedLabel = [advancedToggle, range, graph, vmlinux] {
+        const bool configured = !range->text().trimmed().isEmpty() || !graph->text().trimmed().isEmpty() || !vmlinux->text().isEmpty();
+        advancedToggle->setText(configured ? QStringLiteral("Advanced options (modified)") : QStringLiteral("Advanced options"));
+    };
+    for (auto *field : {range, graph, vmlinux})
+        QObject::connect(field, &QLineEdit::textChanged, &dialog, refreshAdvancedLabel);
 
     auto *note = new QLabel(QStringLiteral("Filters apply to the generated report. KernelShark’s current view and the trace file are unchanged."), &dialog);
     note->setWordWrap(true);
@@ -551,7 +688,7 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
             dialog.accept();
     });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    form->addRow(buttons);
+    layout->addWidget(buttons);
     refreshBuffers();
     if (scope) {
         buffer->setCurrentIndex(buffer->findData(scope->stream));
@@ -564,26 +701,56 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         openingView->setCurrentIndex(openingView->itemData(0).toString().isEmpty() ? 2 : 0);
         refreshOpeningView();
     }
-    dialog.resize(580, dialog.sizeHint().height());
+    const auto fitDialog = [&dialog, window, form, layout, buttons, scroll] {
+        const auto bounds = (dialog.isVisible() ? dialog.screen() : window->screen())->availableGeometry().adjusted(12, 12, -12, -12);
+        const auto margins = layout->contentsMargins();
+        const int width = std::min(dialog.isVisible() ? dialog.width() : 560, bounds.width());
+        const int scrollbar = scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, scroll);
+        const int bodyWidth = std::max(1, width - margins.left() - margins.right() - scrollbar);
+        const int bodyHeight = form->hasHeightForWidth() ? form->heightForWidth(bodyWidth) : form->sizeHint().height();
+        const int height = std::min(bounds.height(), bodyHeight + margins.top() + margins.bottom() + layout->spacing() + buttons->sizeHint().height());
+        dialog.resize(width, height);
+        const auto preferred = dialog.isVisible() ? dialog.pos()
+            : window->frameGeometry().center() - QPoint(dialog.width() / 2, dialog.height() / 2);
+        dialog.move(std::max(bounds.left(), std::min(preferred.x(), bounds.right() + 1 - dialog.width())),
+                    std::max(bounds.top(), std::min(preferred.y(), bounds.bottom() + 1 - dialog.height())));
+    };
+    QObject::connect(advancedToggle, &QToolButton::toggled, &dialog, [advanced, advancedToggle, fitDialog, scroll](bool expanded) {
+        advanced->setVisible(expanded);
+        advancedToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+        fitDialog();
+        if (expanded)
+            scroll->ensureWidgetVisible(advancedToggle);
+    });
+    fitDialog();
+    loadReportPresets(dialog, preset, program);
     if (dialog.exec() != QDialog::Accepted)
         return {};
 
     ReportRequest request;
-    request.input = file->currentText();
+    request.input = file->currentData().toString();
+    request.timelineOnly = contents->currentData().toBool();
+    request.reportOptions.append(request.timelineOnly ? QStringLiteral("--no-text-view") : QStringLiteral("--text-view"));
     const auto addOption = [](QStringList &options, const QString &key, const QString &value) {
         if (!value.isEmpty())
             options.append(key + QLatin1Char('=') + value);
     };
-    if (noPreset->isChecked())
-        request.wrapperOptions.append(QStringLiteral("--no-preset"));
-    else
-        addOption(request.wrapperOptions, QStringLiteral("--preset"), preset->text().trimmed());
+    const auto reportPreset = preset->currentData();
+    if (reportPreset.isValid()) {
+        if (reportPreset.toString().isEmpty())
+            request.wrapperOptions.append(QStringLiteral("--no-preset"));
+        else
+            addOption(request.wrapperOptions, QStringLiteral("--preset"), reportPreset.toString());
+    }
     addOption(request.reportOptions, QStringLiteral("--raw-instance"),
               files.value(request.input).at(buffer->currentIndex()).instance);
     addOption(request.reportOptions, QStringLiteral("--cpu"), cpu->currentData().toString());
     addOption(request.reportOptions, QStringLiteral("--pid"), task->currentData().toString());
     if (openingView)
         addOption(request.reportOptions, QStringLiteral("--initial-timeline-range"), openingView->currentData().toString());
+    if (selectedCall && selectedCall->isEnabled() && selectedCall->isChecked())
+        addOption(request.reportOptions, QStringLiteral("--initial-raw-call"),
+                  QStringLiteral("%1:%2").arg(scope->call->cpu).arg(scope->call->offset));
     addOption(request.reportOptions, QStringLiteral("--time-range"), range->text().trimmed());
     addOption(request.reportOptions, QStringLiteral("--graph"), graph->text().trimmed());
     addOption(request.reportOptions, QStringLiteral("--vmlinux"), vmlinux->text());
@@ -610,7 +777,7 @@ void analyzeTrace(KsMainWindow *window, const TimelineReportScope *scope)
         return;
     }
 
-    const ReportRequest request = chooseReport(window, files, scope);
+    const ReportRequest request = chooseReport(window, files, scope, program);
     if (request.input.isEmpty())
         return;
 
@@ -622,8 +789,10 @@ void analyzeTrace(KsMainWindow *window, const TimelineReportScope *scope)
         return;
     }
 
-    QStringList arguments{QStringLiteral("--report-mode"), QStringLiteral("single-windowed"),
+    QStringList arguments{QStringLiteral("--report-mode"), request.timelineOnly ? QStringLiteral("single") : QStringLiteral("single-windowed"),
                           QStringLiteral("-o"), process->outputPath()};
+    if (request.timelineOnly)
+        arguments << QStringLiteral("--windowed-compression=none");
     arguments << request.wrapperOptions << request.input;
     if (!request.reportOptions.isEmpty())
         arguments << QStringLiteral("--") << request.reportOptions;

@@ -110,7 +110,7 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | --- | --- |
 | `--output PATH` | Output HTML or a dedicated report directory, default `ftrace_viz.html`. The parent directory must exist. |
 | `--report-mode MODE` | `single`: one HTML with Full Text; `single-windowed`: offline HTML with on-demand Text; `sidecar`: split resources in a directory; `auto`: choose split resources by threshold. Explicit modes other than `single` need Timeline. If omitted, output offline HTML, automatically gzip-windowed with Timeline and at least 75,000 Text rows. |
-| `--windowed-compression none/gzip` | Compression for embedded Text and sources; explicit `single-windowed` defaults to `none`. Gzip requires browser `DecompressionStream` support. |
+| `--windowed-compression none/gzip` | Compression for embedded Text and sources in `single-windowed`. Defaults to gzip at 75,000 Text rows after filtering, otherwise `none`. Use `none` if your browser does not support `DecompressionStream`. |
 | `--sidecar-threshold BYTES` | Required for `auto`. Split only when the full, uncompressed UTF-8 HTML is **larger** than this nonnegative byte count. This is not the input file size. |
 | `--timeline` | Add a task/CPU Timeline. |
 | `--enable-fold` | Enable folding of paired calls in Text. |
@@ -118,6 +118,7 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | `--compare BASE_TRACE` | Add a per-function comparison against an existing baseline file. |
 | `--export FILE.json/FILE.csv` | Also export analysis results: multiple metrics in JSON or per-function statistics in CSV. |
 | `--no-text-view` | Omit per-line Text; needs Timeline or Compare. Also skips normal source resolution unless requested. |
+| `--text-view` | Keep Text even if configuration or a preset disables it; can be passed after `fgreport … --`. |
 | `--keep-source` | With `--timeline --no-text-view`, keep resolved source and inline frames for Timeline. |
 | `--overhead CHILD_NS[,SELF_NS]` | Set overhead correction in nanoseconds per child call and per call itself. Defaults to the capture header's calibration when present; does not rewrite recorded timing. |
 
@@ -128,6 +129,7 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | `--cpu N[,N]` | Select call trees by the CPU at entry; descendants or exits may still appear on other CPUs after migration so the call tree stays intact. |
 | `--time-range START:END` | Select on call start time: absolute seconds or offsets from the first timestamp, e.g. `+2ms:+5ms`. Either endpoint can be omitted. |
 | `--initial-timeline-range START:END` / `--initial-timeline-range fit` | Open the report on Timeline. Use absolute timestamps, such as `1200ns:2600ns`, or `fit` for the overview. Does not filter events. Requires `--timeline`. |
+| `--initial-raw-call CPU:OFFSET` | Open Timeline with the call at the given trace-cmd entry record selected. KernelShark fills this in for **Open with selected call**. Requires `--timeline` and one trace-cmd container. Does not change the opening zoom or match by name if the record is absent. |
 | `--graph RE[,RE]` | Keep call trees rooted at matching functions. |
 | `--notrace RE[,RE]` | Drop call trees rooted at matching functions. |
 
