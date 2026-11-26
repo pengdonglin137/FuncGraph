@@ -9566,6 +9566,36 @@ class BrowserSmokeTest(unittest.TestCase):
         self.page.mouse.click(*point)
         self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 2)
 
+    def test_dense_cpu_scope_counts_and_selects_only_visible_callers(self):
+        groups = 4000
+        count = groups * 3
+        target = 1001 * 3 + 1
+        self.open_range_data(['cpu0', 'cpu1', 'unknown'] * groups + ['wide_cpu1'],
+                             starts=[20000] * count + [22000], durations=[0] * count + [40000],
+                             columns={'cpu': [0, 1, -1] * groups + [1]},
+                             extra={'initial_range': [0, 90000], 'initial_cpu': 1})
+        self.ev("lines => fgNotifyFilter('both CPUs', new Set(lines))", [1, target + 1])
+        tip = self.page.locator('.tl-tip')
+
+        def check_group(index, frames, matches, name):
+            point = self.canvas_pixel(index)['point']
+            self.page.mouse.move(*point)
+            tip.filter(has_text=f'{frames} frames').filter(has_text=f'{matches} match').wait_for()
+            self.assertEqual(tip.locator('.t-name').inner_text(), name)
+            return point
+
+        self.page.mouse.click(*check_group(1, groups, 1, 'cpu1'))
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), target)
+        self.page.mouse.click(*self.canvas_pixel(count)['point'])
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), count)
+        helpers.open_timeline_tools(self.page)
+        picker = self.page.locator('#tlDisplayCpu')
+        for scope, index, frames, matches, name in [('0', 0, groups, 1, 'cpu0'),
+                                                     ('-1', 0, count, 2, 'cpu0'),
+                                                     ('1', 1, groups, 1, 'cpu1')]:
+            picker.select_option(scope)
+            check_group(index, frames, matches, name)
+
     def test_dense_synthetic_frames_match_any_child_with_search_filter_intersection(self):
         for inline in [False, True]:
             with self.subTest(inline=inline):

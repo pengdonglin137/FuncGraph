@@ -365,7 +365,7 @@ for (let i = 0; i < N; i++) {
     if (sCpu && sCpu[i] >= 0) {
         t.cpus.add(sCpu[i]);
         displayCpus.add(sCpu[i]);
-    }
+    } else if (sCpu) t.hasCallsWithoutCpu = true;
 }
 function* sortTimelineRow(row, compare = (left, right) => sStart[left] - sStart[right] || left - right,
         label = 'Indexing task tracks…', batchSize = PREPARE_BATCH) {
@@ -403,7 +403,40 @@ function* sortTimelineRow(row, compare = (left, right) => sStart[left] - sStart[
         yield label;
     }
 }
-function* buildRows(first, end, synthetic, depthOf) {
+const cpuDisplayRows = new WeakMap();
+function* indexDisplayCpus(row) {
+    const groups = [], used = [];
+    for (let position = 0; position < row.length; position++) {
+        if (position && position % PREPARE_BATCH === 0) yield 'Indexing calls by CPU…';
+        const cpu = sCpu[row[position]];
+        if (!(cpu >= 0)) continue;
+        const group = groups[cpu];
+        if (group) group.count++;
+        else {
+            const created = {cpu, count: 1, offset: 0, calls: null};
+            groups[cpu] = created;
+            used.push(created);
+        }
+    }
+    if (used.length === 1 && used[0].count === row.length) {
+        cpuDisplayRows.set(row, new Map([[used[0].cpu, row]]));
+        return;
+    }
+    const projected = new Map();
+    for (const group of used) {
+        group.calls = new Int32Array(group.count);
+        projected.set(group.cpu, group.calls);
+    }
+    for (let position = 0; used.length && position < row.length; position++) {
+        if (position && position % PREPARE_BATCH === 0) yield 'Indexing calls by CPU…';
+        const index = row[position], cpu = sCpu[index];
+        if (!(cpu >= 0)) continue;
+        const group = groups[cpu];
+        if (group) group.calls[group.offset++] = index;
+    }
+    cpuDisplayRows.set(row, projected);
+}
+function* buildRows(first, end, synthetic, depthOf, splitCpus) {
     const recorded = end - first, total = recorded + synthetic.length;
     let mx = -1;
     let prepared = 0;
@@ -429,7 +462,10 @@ function* buildRows(first, end, synthetic, depthOf) {
         if ((++prepared & (PREPARE_BATCH - 1)) === 0) yield 'Indexing task tracks…';
         const depth = depthOf(slice); rows[depth][cnt[depth]++] = slice;
     }
-    for (const row of rows) yield* sortTimelineRow(row);
+    for (const row of rows) {
+        yield* sortTimelineRow(row);
+        if (splitCpus && row.length >= PREPARE_BATCH) yield* indexDisplayCpus(row);
+    }
     return [rows, mx];
 }
 const synByTask = new Map();
@@ -471,8 +507,13 @@ for (const t of TRACKS) {
         if (ordinal && (ordinal & (PREPARE_BATCH - 1)) === 0) yield 'Indexing task tracks…';
         if (isGhost(syn[ordinal])) ghosts.push(syn[ordinal]);
     }
-    [t.rowsT, t.maxDT] = yield* buildRows(t.lo, t.hi, ghosts, slice => sDepth[slice]);
-    if (HAS_INL) [t.rowsI, t.maxDI] = yield* buildRows(t.lo, t.hi, syn, slice => sLdAll[slice]);
+    t.hasGhosts = ghosts.length > 0;
+    t.hasSyntheticFrames = syn.length > 0;
+    const mixedCpu = t.cpus.size > 1 || (t.cpus.size > 0 && t.hasCallsWithoutCpu);
+    [t.rowsT, t.maxDT] = yield* buildRows(t.lo, t.hi, ghosts, slice => sDepth[slice],
+        mixedCpu || (t.cpus.size > 0 && t.hasGhosts));
+    if (HAS_INL) [t.rowsI, t.maxDI] = yield* buildRows(t.lo, t.hi, syn, slice => sLdAll[slice],
+        mixedCpu || (t.cpus.size > 0 && t.hasSyntheticFrames));
     else { t.rowsI = t.rowsT; t.maxDI = t.maxDT; }
 }
 for (const r of D.offcpu) {   // [task, start, end, depth, reason, state, cpuOut, cpuIn, preempted, waker]
@@ -1077,6 +1118,18 @@ function displayWait(record) { return displayCpu < 0 || record[6] === displayCpu
 function displayCallRow(track, row) {
     if ((displayCpu < 0 && displayDepth < 0) || !row.length) return row;
     if (displayCpu >= 0 && !track.cpus.has(displayCpu)) return emptyDisplayRow;
+    let filterCpu = displayCpu >= 0;
+    if (filterCpu) {
+        const indexed = cpuDisplayRows.get(row);
+        if (indexed) {
+            row = indexed.get(displayCpu) || emptyDisplayRow;
+            filterCpu = false;
+        } else if (track.cpus.size === 1 && !track.hasCallsWithoutCpu && !(inlineView ? track.hasSyntheticFrames : track.hasGhosts))
+            filterCpu = false;
+    }
+    const filterDepth = displayDepth >= 0 && (
+        (inlineView && track.hasSyntheticFrames) || (displayCpu < 0 && track.hasGhosts));
+    if ((!filterCpu && !filterDepth) || !row.length) return row;
     let visible = displayRows.get(row);
     if (!visible) {
         visible = row.every(displayCall) ? row : row.filter(displayCall);
