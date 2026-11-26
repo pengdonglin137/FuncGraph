@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(FuncGraphKernelShark LANGUAGES CXX)
 
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(KERNELSHARK_SOURCE "" CACHE PATH "Configured KernelShark 2.2.1 source tree")
 set(KERNELSHARK_LIBRARY_DIR "" CACHE PATH "Directory with the matching KernelShark 2.2.1 shared libraries")
 set(KS_HEADERS "${KERNELSHARK_SOURCE}/src")

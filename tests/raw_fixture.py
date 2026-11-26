@@ -7,7 +7,11 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               sched=False, retval=True, dynamic_args=False, relative_args=False, fixed_args=False,
               address_base=0, kvm=False, kvm_only=False, entry_preempt=1, exit_preempt=1,
               wakeup_preempt=1, release=None, flag_cases=None, blocked_reason=False,
-              instance=None, empty_top=False):
+              instance=None, empty_top=False, warmup_pages=0, repeated_child=False, dense_pages=0,
+              sched_only=False, sched_scale=1, interleaved_task=False, extra_graph_tasks=0,
+              dense_interleaved=False, dense_sparse=False, dense_tree=False, dense_depth=0,
+              child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
+              child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -78,11 +82,10 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               f'field:local_t commit; offset:8; size:{width}; signed:1;\n'
               f'field:int overwrite; offset:8; size:1; signed:1;\n'
               f'field:char data; offset:{header_size}; size:{4096 - header_size}; signed:1;\n').encode()
+    child_symbol = child_name + ('\t[demo_mod]' if module else '')
     kallsyms = (f'{address_base + 0x1000:016x} T root\n'
-                f'{address_base + 0x1100:016x} T child\n'
+                f'{address_base + 0x1100:016x} T {child_symbol}\n'
                 f'{address_base + 0x1200:016x} T boundary\n').encode() if symbols else b''
-    if module:
-        kallsyms = kallsyms.replace(b'child\n', b'child\t[demo_mod]\n')
     clock_text = ('[' + clock + ']').encode()
     uname = ('Linux test-host ' + release + ' x86_64\0').encode() if release else None
     uname_option = packed('HI', 5, len(uname)) + uname if uname else b''
@@ -90,14 +93,15 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     if instance:
         name = instance.encode() + b'\0'
         buffer_option = packed('HI', 3, len(name) + 8) + packed('Q', 0) + name
+    second_cpu = repeated_child or dense_wait_pages
     metadata = (b'\x17\x08Dtracing6\0' + bytes([int(endian == '>'), width]) + packed('I', 4096) +
                 b'header_page\0' + sized(header) + b'header_event\0' + sized(b'') +
                 packed('I', 2) + sized(entry) + sized(exiting) + systems +
-                sized(kallsyms, 'I') + sized(b'', 'I') + sized(b'42 worker\n') + packed('I', 1) +
+                sized(kallsyms, 'I') + sized(b'', 'I') + sized(b'42 worker\n') + packed('I', 2 if second_cpu else 1) +
                 b'options\0\0\0' + packed('HI', 4, len(clock_text)) + clock_text + uname_option + buffer_option + packed('H', 0) +
                 b'flyrecord\0')
     base = 1000000000
-    def entry_data(address, depth):
+    def entry_data(address, depth, pid=42):
         values = packed(word * 2, address_base + address, 5000 if bad_depth else depth)
         if retaddr:
             values += packed(word, address_base + 0x1008)
@@ -105,16 +109,34 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         if dynamic_args or relative_args:
             values += packed('I', len(arguments) << 16 | (0 if relative_args else 8 + len(values) + 4))
         values += arguments
-        return packed('HBBi', 11, 0, entry_preempt, 42) + values
+        return packed('HBBi', 11, 0, entry_preempt, pid) + values
 
-    def exit_data(address, depth, start, end, returned):
-        return (packed('HBBi', 12, 0, exit_preempt, 42) + packed(word, address_base + address) +
+    def exit_data(address, depth, start, end, returned, pid=42):
+        return (packed('HBBi', 12, 0, exit_preempt, pid) + packed(word, address_base + address) +
                 packed('IIQQ', depth, 0, base + start, base + end) +
                 (packed(word, returned) if retval else b''))
 
+    child_end = 101 + child_duration
     records = [(0, entry_data(0x1000, 0)), (101, entry_data(0x1100, 1)),
-               (310, exit_data(0x1100, 1, 101, 310, (1 << (width * 8)) - 2)),
+               (child_end, exit_data(0x1100, 1, 101, child_end, (1 << (width * 8)) - 2)),
                (513, exit_data(0x1000, 0, 0, 513, 0))]
+    if tied_child_calls:
+        tied = []
+        for index in range(tied_child_calls):
+            address = 0x1200 if index % 2 else 0x1100
+            tied.extend([(101, entry_data(address, 1)), (101, exit_data(address, 1, 101, 101, index))])
+        records[1:3] = tied
+    if repeated_child:
+        records[-1] = (180000, exit_data(0x1000, 0, 0, 180000, 0))
+    if child_spacing:
+        assert repeated_child and child_duration < child_spacing and not tied_child_calls
+        for index in (1, 2):
+            start = 101 + index * child_spacing
+            end = start + child_duration
+            records[-1:-1] = [(start, entry_data(0x1100, 1)), (end, exit_data(0x1100, 1, start, end, 0))]
+    if interleaved_task:
+        records.extend([(75, entry_data(0x1200, 1, pid=7)), (250, exit_data(0x1200, 1, 75, 250, 123, pid=7))])
+        records.sort(key=lambda item: item[0])
     if flag_cases is not None:
         records = []
         for index, (common_flags, preempt) in enumerate(flag_cases):
@@ -123,7 +145,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                 updated = bytearray(record)
                 updated[2:4] = bytes((common_flags, preempt))
                 records.append((timestamp, bytes(updated)))
-    if kvm_only:
+    if kvm_only or sched_only:
         records = []
     if kvm or kvm_only:
         records.extend((timestamp, packed('HBBiI', identifier, 0, 1, 42, 4))
@@ -134,32 +156,165 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
             return (packed('HBBi', 13, 1, 2, previous) + b'worker\0'.ljust(16, b'\0') +
                     packed('ii' + word, previous, 120, prev_state) +
                     b'worker\0'.ljust(16, b'\0') + packed('ii', following, 120))
-        records.extend([(200, switching_data(42, 43, 2)), (250, switching_data(43, 42, 0)),
-                        (225, packed('HBBi', 14, 0, wakeup_preempt, 43) + b'worker\0'.ljust(16, b'\0') +
-                         packed('iii', 42, 120, 0))])
+        scheduled = [(200, switching_data(42, 43, 2))]
         if blocked_reason:
-            records.append((220, packed('HBBii' + ('4x' if width == 8 else '') + word + 'B3x',
-                                        17, 0, 1, 42, 42, address_base + 0x1100, 1)))
+            scheduled.append((200 if wake_at_switch_out else 220,
+                              packed('HBBii' + ('4x' if width == 8 else '') + word + 'B3x',
+                                          17, 0, 1, 43 if gap_wait else 42, 42, address_base + 0x1100, 1)))
+        scheduled.extend([(200 if wake_at_switch_out else 225,
+                           packed('HBBi', 14, 0, wakeup_preempt, 43) + b'worker\0'.ljust(16, b'\0') +
+                           packed('iii', 42, 120, 0)), (250, switching_data(43, 42, 0))])
+        records.extend((timestamp * sched_scale, entry) for timestamp, entry in scheduled)
         records.sort(key=lambda item: item[0])
-    payload = b''
-    previous = 0
-    for timestamp, data in records:
-        length = len(data) // 4
-        delta = timestamp - previous
-        header_value = (length << 27 | delta) if endian == '>' else (delta << 5 | length)
-        payload += packed('I', header_value) + data
-        previous = timestamp
-    flags = len(payload)
-    trailer = b''
-    if lost:
-        flags |= 1 << 31
-        if lost > 0:
-            flags |= 1 << 30
-            trailer = packed(word, lost)
-    page = packed('Q' + word, base, flags) + payload + trailer
-    offset = (len(metadata) + 16 + 8 + len(clock_text) + 4095) // 4096 * 4096
-    metadata += packed('QQ', 0 if empty_top else offset, 0 if empty_top else 4096) + sized(clock_text)
+    for index in range(extra_graph_tasks):
+        start, pid = 1000 + index * 30, 51 + index
+        records.extend([(start, entry_data(0x1200, 0, pid=pid)),
+                        (start + 10, exit_data(0x1200, 0, start, start + 10, 0, pid=pid))])
+    if extra_graph_tasks:
+        records.sort(key=lambda item: item[0])
+    def make_page(events, lost_count=0, start=0):
+        payload = b''
+        previous = start
+        for timestamp, data in events:
+            length = len(data) // 4
+            delta = timestamp - previous
+            header_value = (length << 27 | delta) if endian == '>' else (delta << 5 | length)
+            payload += packed('I', header_value) + data
+            previous = timestamp
+        flags = len(payload)
+        trailer = b''
+        if lost_count:
+            flags |= 1 << 31
+            if lost_count > 0:
+                flags |= 1 << 30
+                trailer = packed(word, lost_count)
+        return packed('Q' + word, base + start, flags) + payload + trailer
+
+    if dense_pages:
+        assert not (instance or empty_top or warmup_pages or repeated_child)
+        assert not dense_tree or (dense_pages >= 2 and not dense_interleaved and not dense_sparse)
+        assert not dense_depth or (1 <= dense_depth <= 48 and not (dense_tree or dense_interleaved or dense_sparse))
+        records = []
+        if dense_depth:
+            for depth in range(dense_depth):
+                start, end = depth * 16, (95 - depth) * 16
+                records.extend([(start, entry_data(0x1100, depth)), (end, exit_data(0x1100, depth, start, end, 0))])
+            records.sort(key=lambda item: item[0])
+        else:
+            for index in range(48):
+                peer = dense_interleaved and (index % 2 or 8 <= index < 16)
+                pid, address = (7, 0x1200) if peer else (42, 0x1100)
+                start = index * 32
+                records.extend([(start, entry_data(address, int(dense_tree), pid=pid)),
+                                (start + 12, exit_data(address, int(dense_tree), start, start + 12, 0, pid=pid))])
+    if gap_wait:
+        assert sched and blocked_reason and not (dense_pages or warmup_pages or repeated_child or instance or empty_top)
+        pages = []
+        pending = records
+        for pivot in (210, 240):
+            border = pivot * sched_scale
+            before = [record for record in pending if record[0] < border]
+            pending = [record for record in pending if record[0] >= border]
+            pages.append(make_page(before).ljust(4096, b'\0'))
+            padding = [(0, entry_data(0x1000, 0, pid=57))] * 64
+            for index in range(5):
+                fill = make_page(padding, lost if pivot == 240 and not index else 0)
+                pages.append(packed('Q', base + border) + fill[8:].ljust(4088, b'\0'))
+        pages.append(make_page(pending).ljust(4096, b'\0'))
+        page = b''.join(pages)
+    elif (extra_graph_tasks and
+          header_size + (width if lost > 0 else 0) + sum(4 + len(data) for _, data in records) > 4096):
+        assert not (repeated_child or instance or dense_pages or empty_top)
+        pages, pending = [], []
+        overhead = header_size + (width if lost > 0 else 0)
+        used = overhead
+        for event in records:
+            space = 4 + len(event[1])
+            if used + space > 4096:
+                pages.append(make_page(pending, lost if not pages else 0, pending[0][0]).ljust(4096, b'\0'))
+                pending = []
+                used = overhead
+            pending.append(event)
+            used += space
+        pages.append(make_page(pending, 0, pending[0][0]).ljust(4096, b'\0'))
+        page = b''.join(pages)
+    else:
+        page = make_page(records, lost)
+    if dense_pages:
+        assert len(page) <= 4096, 'dense fixture records exceed one trace page'
+        template = page.ljust(4096, b'\0')[8:]
+        special_templates = {}
+        if dense_sparse:
+            sparse = [(0, entry_data(0x1000, 0)), (12, exit_data(0x1000, 0, 0, 12, 0))] + records[2:]
+            sparse_template = make_page(sparse, lost).ljust(4096, b'\0')[8:]
+            special_templates = dict.fromkeys((0, dense_pages // 2, dense_pages - 1), sparse_template)
+        if dense_tree:
+            end = records[-1][0]
+            first = [(0, entry_data(0x1000, 0))] + records[2:]
+            last = records[:-2] + [(end, exit_data(0x1000, 0, 0, (dense_pages - 1) * 48 * 32 + end, 0))]
+            special_templates = {0: make_page(first, lost).ljust(4096, b'\0')[8:],
+                                 dense_pages - 1: make_page(last, lost).ljust(4096, b'\0')[8:]}
+        page = b''.join(packed('Q', base + index * 48 * 32) +
+                        special_templates.get(index, template)
+                        for index in range(dense_pages))
+    if warmup_pages:
+        assert not instance and not empty_top
+        event = bytearray(entry_data(0x1000, 0))
+        event[4:8] = packed('i', 7)
+        units = len(event) // 4
+        header = packed('I', (units << 27 | 1) if endian == '>' else (1 << 5 | units))
+        repeats = (4096 - 8 - width) // (len(header) + len(event))
+        warmup = (header + event) * repeats
+        warmup = (packed(word, len(warmup)) + warmup).ljust(4096 - 8, b'\0')
+        start = base - warmup_pages * (repeats + 1)
+        page = b''.join(packed('Q', start + index * (repeats + 1)) + warmup for index in range(warmup_pages)) + page.ljust(4096, b'\0')
+    if sched_noise_pages:
+        assert sched and not (dense_pages or warmup_pages or repeated_child or instance or empty_top)
+        switch_count = 50
+        noise = [(index * 16, switching_data(101 + index % 2, 102 - index % 2, 0))
+                 for index in range(switch_count)]
+        template = make_page(noise).ljust(4096, b'\0')[8:]
+        step = switch_count * 16
+        start = base - sched_noise_pages * step
+        page = b''.join(packed('Q', start + index * step) + template for index in range(sched_noise_pages)) + page
+    if dense_wait_pages:
+        assert sched and sched_only and not (dense_pages or warmup_pages or repeated_child or instance or empty_top
+                                             or gap_wait or sched_noise_pages)
+
+        def wait_pages(cpu):
+            events = []
+            for slot in range(cpu, 40, 2):
+                start = slot * 32
+                events.append((start, switching_data(42, 43, 2)))
+                if slot % 4 < 2:
+                    events.append((start + 8, packed('HBBi', 14, 0, wakeup_preempt, 43) + b'worker\0'.ljust(16, b'\0') +
+                                   packed('iii', 42, 120, cpu)))
+                events.append((start + 16, switching_data(43, 42, 0)))
+            payload = make_page(events).ljust(4096, b'\0')[8:]
+            assert len(payload) == 4088
+            return b''.join(packed('Q', base + index * 40 * 32) + payload for index in range(dense_wait_pages))
+
+        page = wait_pages(0)
+    offset = (len(metadata) + (32 if second_cpu else 16) + 8 + len(clock_text) + 4095) // 4096 * 4096
+    metadata += packed('QQ', 0 if empty_top else offset, 0 if empty_top else (len(page) + 4095) // 4096 * 4096)
+    if repeated_child:
+        assert not instance and not empty_top and not warmup_pages
+        metadata += packed('QQ', offset + 4096, 4096)
+    elif dense_wait_pages:
+        metadata += packed('QQ', offset + len(page), len(page))
+    metadata += sized(clock_text)
     result = metadata.ljust(offset, b'\0') + (b'' if empty_top else page.ljust(4096, b'\0'))
+    if repeated_child:
+        second_cpu = [(90000, entry_data(0x1100, 1))]
+        for depth in range(2, 31):
+            second_cpu.append((90000 + 100 * depth, entry_data(0x1200 if depth == 30 else 0x1000, depth)))
+        for depth in reversed(range(2, 31)):
+            end = 97000 - 100 * depth
+            second_cpu.append((end, exit_data(0x1200 if depth == 30 else 0x1000, depth, 90000 + 100 * depth, end, 0)))
+        second_cpu.append((98000, exit_data(0x1100, 1, 90000, 98000, 0)))
+        result += make_page(second_cpu).ljust(4096, b'\0')
+    elif dense_wait_pages:
+        result += wait_pages(1)
     if instance:
         suboffset = len(result)
         marker = metadata.index(buffer_option) + 6
