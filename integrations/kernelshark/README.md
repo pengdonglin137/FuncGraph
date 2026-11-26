@@ -209,7 +209,9 @@ The first visit indexes a task in batches. Returning restores that task's CPU an
 
 **Find** (`Ctrl+F`) searches the whole selected task, including events outside the viewport. In **All calls**, enter part of a function name or choose a minimum duration from **Any duration**. The current entry CPU and depth filters apply. Open **Results** (or press `↓` in the search field) to see the function, time, CPU, depth, event, and duration. Click a result or select one with the arrow keys and press `Enter`. **Next** / **Previous** or `Enter` / `Shift+Enter` in the field steps through matches. Jumps leave A/B unchanged. `Esc` closes the list first, then the search bar.
 
-窄窗口仍可直接选择任务和 CPU，也保留 **Find**。调用深度和配色收进 **View** 菜单；调回宽窗口时恢复独立下拉框，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
+窄窗口仍可直接选择任务和 CPU。**Find** 把查找类型、最短耗时和时间范围移到第二行，给输入框留出空间；结果和前后跳转按钮仍在第一行。调用深度和配色收进 **View** 菜单。拉宽窗口会恢复单行布局，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
+
+In narrow windows, **Find** moves the search type, minimum duration, and time range to a second row, leaving room for the query. Results and navigation stay on the first row. Widen the window to return to one row without changing the query, filters, or results.
 
 配色、重调度标记开关，以及函数和等待详情分隔线的位置会在重启后保留。选 **View → Reset display preferences** 恢复默认值，不改变当前任务筛选、内核预设或 A/B。
 
@@ -231,9 +233,9 @@ To navigate rather than scan visually, choose **Resched: any / entry / return** 
 
 **Limit the time range:** **Whole task** is the default. **In view** snapshots the viewport; pans, zooms and result jumps do not change the search range. Use the adjacent refresh button to capture the current view again. **Between A/B** follows both markers in either order. Boundaries are inclusive: calls and waits match on overlap and keep their full duration, while reschedule samples match by the entry or return event time.
 
-查找结果让时间轴缩放或滚动后，点击 **Find** 旁的 **Back to view**（窄窗显示左箭头），可回到第一次跳转前的时间范围和滚动位置。关闭 **Find** 后仍可返回；当前事件、详情和 A/B 保持不变。切换任务或重新加载记录会清除返回位置。
+查找结果、**Inspect**、**Locate**、`F`、双击切片或 **Fit this interval** 改变时间轴的范围或滚动位置后，点击 **Find** 旁的 **Back to view**（窄窗显示左箭头），可回到第一次跳转前的视图。多次跳转共用一个返回点；返回不改变当前事件、详情、筛选或 A/B。关闭 **Find** 后仍可返回；切换任务、关闭 FuncGraph 时间轴或重新加载记录会清除返回点。
 
-After a result changes the zoom or scroll position, select **Back to view** next to **Find** (a left arrow in narrow windows) to restore the view before the first such jump. This works even after closing **Find** and preserves the selected event, details, and A/B. Switching tasks or reloading the trace clears the saved view.
+After a search result, **Inspect**, **Locate**, `F`, a slice double-click, or **Fit this interval** changes the time range or scroll position, use **Back to view** next to **Find** (a left arrow in narrow windows). Multiple jumps share the same return point. Going back preserves the selected event, details, filters, and A/B, even after closing **Find**. Switching tasks, closing the FuncGraph Timeline, or reloading the trace clears the return point.
 
 在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。默认 **Trace time** 按事件时间排列。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序不改变匹配范围或 A/B 标记。
 
@@ -500,7 +502,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 可用 `FG_DEEP_PAINT_FRAME=/path/to/frame.png` 保存顶部、平移、缩放和底部的对照帧。批绘制按设备像素对齐，包括非整数缩放。验证 1.5× 时，可设置 `QT_SCALE_FACTOR=1.5` 并将 Xvfb 屏幕改为 `2400x1500x24`，保持逻辑视口大小不变。 Set `FG_DEEP_PAINT_FRAME=/path/to/frame.png` to save top, pan, zoom, and bottom frames. Span batching aligns to device pixels at both integer and fractional scales. To test at 1.5×, set `QT_SCALE_FACTOR=1.5` and use a `2400x1500x24` Xvfb screen to keep the logical viewport size unchanged.
 
-用 `--dense-search` 测量从输入到结果就绪（含输入防抖）、以及从点击 **Next** 到原始事件选中的时间。测试覆盖无匹配、稀疏匹配和密集匹配，并检查当前任务的精确计数、时间顺序和 A/B 标记。 Run `--dense-search` to measure results-ready latency (including typing debounce) and the first jump to a raw event for absent, sparse, and common names.
+用 `--dense-search` 测量从输入到结果就绪（含防抖）、稀疏结果上细化关键词，以及从点击 **Next** 到原始事件选中的时间。测试检查缩短或替换关键词后能找回匹配项，并验证精确计数、时间顺序和 A/B 标记。 Run `--dense-search` to measure results-ready latency (including typing debounce), refining a sparse query, and the first jump to a raw event. It verifies that shortening or replacing the query restores matches, without changing trace order or A/B.
 
 ```bash
 PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-dense-search.dat").write_bytes(container(args=False, dense_pages=14000, dense_interleaved=True, dense_sparse=True))'

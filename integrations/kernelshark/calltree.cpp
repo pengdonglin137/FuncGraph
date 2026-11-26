@@ -32,6 +32,7 @@
 #include <QFrame>
 #include <QHash>
 #include <QHeaderView>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QJsonArray>
@@ -3662,14 +3663,14 @@ public:
             analyzeTimeline(this->window, {stream, pid, {histo->min, histo->max}, markerSearchWindow(), focus, reportColor,
                                            cpu->currentData().toInt(), reportDepth});
         });
-        returnSearchView = controls->addAction(controls->style()->standardIcon(QStyle::SP_ArrowBack), QStringLiteral("Back to view"));
-        returnSearchView->setObjectName(QStringLiteral("funcgraph-timeline-find-return-view"));
-        returnSearchView->setToolTip(QStringLiteral("Restore the view before the first result jump without changing the selected event or A/B"));
-        returnViewButton = qobject_cast<QToolButton *>(controls->widgetForAction(returnSearchView));
+        returnView = controls->addAction(controls->style()->standardIcon(QStyle::SP_ArrowBack), QStringLiteral("Back to view"));
+        returnView->setObjectName(QStringLiteral("funcgraph-timeline-return-view"));
+        returnView->setToolTip(QStringLiteral("Restore the time range and scroll position before the first jump. Keep the selection, filters, and A/B markers."));
+        returnViewButton = qobject_cast<QToolButton *>(controls->widgetForAction(returnView));
         if (returnViewButton)
             returnViewButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        returnSearchView->setVisible(false);
-        connect(returnSearchView, &QAction::triggered, this, &Timeline::restoreSearchView);
+        returnView->setVisible(false);
+        connect(returnView, &QAction::triggered, this, &Timeline::restoreView);
         controls->addWidget(status);
         window->addToolBar(Qt::TopToolBarArea, controls);
         controls->hide();
@@ -3994,7 +3995,11 @@ private:
                       SearchWaits, SearchBlocked, SearchPreempted, SearchRunnable };
     enum class SearchScope { Task, View, Markers };
     using SearchWindow = std::pair<int64_t, int64_t>;
-    using SearchView = std::pair<SearchWindow, int>;
+    using ViewPosition = std::pair<SearchWindow, int>;
+    struct SearchRefinement {
+        QString text;
+        std::vector<size_t> positions;
+    };
     struct RankedMatch { int64_t elapsed; size_t position; };
     using DurationOrder = std::vector<RankedMatch>;
 
@@ -4226,6 +4231,21 @@ private:
         }
     }
 
+    void adaptSearchToolbar()
+    {
+        const int wideWidth = query->minimumWidth() + searchFilters->sizeHint().width() +
+            searchNavigation->sizeHint().width() + searchStatus->sizeHint().width() + searchClose->sizeHint().width() + 20;
+        const bool compact = searchBar->width() < wideWidth;
+        if (compact == compactSearchToolbar)
+            return;
+        compactSearchToolbar = compact;
+        searchLayout->removeWidget(searchFilters);
+        if (compact)
+            searchLayout->addWidget(searchFilters, 1, 0, 1, 5, Qt::AlignLeft);
+        else
+            searchLayout->addWidget(searchFilters, 0, 1);
+    }
+
     void createSearchBar()
     {
         searchBar = new QToolBar(QStringLiteral("Timeline search"), window);
@@ -4233,16 +4253,38 @@ private:
         searchBar->setMovable(false);
         searchBar->setIconSize(QSize(16, 16));
         searchBar->toggleViewAction()->setVisible(false);
-        query = new QLineEdit(searchBar);
+        auto *content = new QWidget(searchBar);
+        content->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        searchLayout = new QGridLayout(content);
+        searchLayout->setContentsMargins(0, 0, 0, 0);
+        searchLayout->setSpacing(2);
+        searchLayout->setColumnStretch(0, 2);
+        searchLayout->setColumnStretch(3, 1);
+        const auto addButton = [this](QWidget *parent, const char *name, const QString &label, const QIcon &icon = {}) {
+            auto *action = new QAction(icon, label, searchBar);
+            action->setObjectName(QString::fromLatin1(name));
+            auto *button = new QToolButton(parent);
+            button->setObjectName(action->objectName() + QStringLiteral("-button"));
+            button->setDefaultAction(action);
+            button->setToolButtonStyle(icon.isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
+            button->setIconSize(searchBar->iconSize());
+            button->setAutoRaise(true);
+            connect(action, &QAction::changed, button, [action, button] { button->setVisible(action->isVisible()); });
+            return std::make_pair(action, button);
+        };
+        query = new QLineEdit(content);
         query->setObjectName(QStringLiteral("funcgraph-timeline-find-query"));
         query->setAccessibleName(QStringLiteral("Function or blocked location in the selected task"));
         query->setPlaceholderText(QStringLiteral("Function name…"));
         query->setClearButtonEnabled(true);
-        query->setMaximumWidth(360);
-        query->setMinimumWidth(64);
+        query->setMinimumWidth(200);
         query->installEventFilter(this);
-        searchBar->addWidget(query);
-        searchKind = new QComboBox(searchBar);
+        searchLayout->addWidget(query, 0, 0);
+        searchFilters = new QWidget(content);
+        auto *filters = new QHBoxLayout(searchFilters);
+        filters->setContentsMargins(0, 0, 0, 0);
+        filters->setSpacing(2);
+        searchKind = new QComboBox(searchFilters);
         searchKind->setObjectName(QStringLiteral("funcgraph-timeline-find-kind"));
         searchKind->setAccessibleName(QStringLiteral("Timeline search target"));
         searchKind->setToolTip(QStringLiteral("Search calls, recorded reschedule events, or complete Off-CPU waits."));
@@ -4256,8 +4298,8 @@ private:
         searchKind->addItem(QStringLiteral("Off-CPU: preempted"), int(SearchPreempted));
         searchKind->addItem(QStringLiteral("Off-CPU: runnable"), int(SearchRunnable));
         searchKind->installEventFilter(this);
-        searchBar->addWidget(searchKind);
-        searchDuration = new QComboBox(searchBar);
+        filters->addWidget(searchKind);
+        searchDuration = new QComboBox(searchFilters);
         searchDuration->setObjectName(QStringLiteral("funcgraph-timeline-find-duration"));
         searchDuration->setAccessibleName(QStringLiteral("Minimum duration"));
         searchDuration->setToolTip(QStringLiteral("Minimum elapsed time of the full wait or call"));
@@ -4268,45 +4310,58 @@ private:
             searchDuration->addItem(label, ns);
         }
         searchDuration->installEventFilter(this);
-        searchBar->addWidget(searchDuration);
-        searchScope = new QComboBox(searchBar);
+        filters->addWidget(searchDuration);
+        searchScope = new QComboBox(searchFilters);
         searchScope->setObjectName(QStringLiteral("funcgraph-timeline-find-scope"));
         searchScope->setAccessibleName(QStringLiteral("Search time range"));
         searchScope->addItem(QStringLiteral("Whole task"), int(SearchScope::Task));
         searchScope->addItem(QStringLiteral("In view"), int(SearchScope::View));
         searchScope->addItem(QStringLiteral("Between A/B"), int(SearchScope::Markers));
         searchScope->installEventFilter(this);
-        searchBar->addWidget(searchScope);
-        refreshSearchView = searchBar->addAction(searchBar->style()->standardIcon(QStyle::SP_BrowserReload), QStringLiteral("Use current view"));
-        refreshSearchView->setObjectName(QStringLiteral("funcgraph-timeline-find-refresh-view"));
+        filters->addWidget(searchScope);
+        const auto [refresh, refreshButton] = addButton(searchFilters, "funcgraph-timeline-find-refresh-view",
+            QStringLiteral("Use current view"), searchBar->style()->standardIcon(QStyle::SP_BrowserReload));
+        refreshSearchView = refresh;
         refreshSearchView->setToolTip(QStringLiteral("Replace the saved search range with the current timeline view"));
         refreshSearchView->setVisible(false);
-        previousMatch = searchBar->addAction(searchBar->style()->standardIcon(QStyle::SP_ArrowBack), QStringLiteral("Previous"));
-        nextMatch = searchBar->addAction(searchBar->style()->standardIcon(QStyle::SP_ArrowForward), QStringLiteral("Next"));
-        for (auto *action : {refreshSearchView, previousMatch, nextMatch}) {
-            if (auto *button = qobject_cast<QToolButton *>(searchBar->widgetForAction(action)))
-                button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        }
-        previousMatch->setObjectName(QStringLiteral("funcgraph-timeline-find-previous"));
-        nextMatch->setObjectName(QStringLiteral("funcgraph-timeline-find-next"));
+        filters->addWidget(refreshButton);
+        searchLayout->addWidget(searchFilters, 1, 0, 1, 5, Qt::AlignLeft);
+        searchNavigation = new QWidget(content);
+        auto *navigation = new QHBoxLayout(searchNavigation);
+        navigation->setContentsMargins(0, 0, 0, 0);
+        navigation->setSpacing(2);
+        const auto [previous, previousButton] = addButton(searchNavigation, "funcgraph-timeline-find-previous",
+            QStringLiteral("Previous"), searchBar->style()->standardIcon(QStyle::SP_ArrowBack));
+        const auto [next, nextButton] = addButton(searchNavigation, "funcgraph-timeline-find-next",
+            QStringLiteral("Next"), searchBar->style()->standardIcon(QStyle::SP_ArrowForward));
+        previousMatch = previous;
+        nextMatch = next;
         previousMatch->setToolTip(QStringLiteral("Previous match (Shift+Enter in the search field)"));
         nextMatch->setToolTip(QStringLiteral("Next match (Enter in the search field)"));
-        resultsAction = searchBar->addAction(QStringLiteral("Results"));
-        resultsAction->setObjectName(QStringLiteral("funcgraph-timeline-find-results"));
+        navigation->addWidget(previousButton);
+        navigation->addWidget(nextButton);
+        const auto [results, resultsButton] = addButton(searchNavigation, "funcgraph-timeline-find-results", QStringLiteral("Results"));
+        resultsAction = results;
+        searchResultsButton = resultsButton;
         resultsAction->setToolTip(QStringLiteral("Browse results (↓ in the search field)"));
         resultsAction->setEnabled(false);
+        navigation->addWidget(searchResultsButton);
+        searchLayout->addWidget(searchNavigation, 0, 2);
         createSearchResults();
-        searchStatus = new ToolbarStatus(searchBar);
+        searchStatus = new ToolbarStatus(content);
         searchStatus->setObjectName(QStringLiteral("funcgraph-timeline-find-status"));
-        searchBar->addWidget(searchStatus);
-        auto *closeAction = searchBar->addAction(searchBar->style()->standardIcon(QStyle::SP_DialogCloseButton), QStringLiteral("Close"));
-        if (auto *button = qobject_cast<QToolButton *>(searchBar->widgetForAction(closeAction)))
-            button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        closeAction->setObjectName(QStringLiteral("funcgraph-timeline-find-close"));
-        closeAction->setToolTip(QStringLiteral("Close call search (Esc in the search field)"));
+        searchLayout->addWidget(searchStatus, 0, 3);
+        const auto [closeAction, closeButton] = addButton(content, "funcgraph-timeline-find-close",
+            QStringLiteral("Close"), searchBar->style()->standardIcon(QStyle::SP_DialogCloseButton));
+        searchClose = closeButton;
+        closeAction->setToolTip(QStringLiteral("Close Timeline search (Esc in the search field)"));
+        searchLayout->addWidget(searchClose, 0, 4);
+        searchBar->addWidget(content);
         window->addToolBarBreak(Qt::TopToolBarArea);
         window->addToolBar(Qt::TopToolBarArea, searchBar);
         searchBar->hide();
+        searchBar->installEventFilter(this);
+        connect(refreshSearchView, &QAction::changed, this, &Timeline::adaptSearchToolbar);
         searchTimer.setSingleShot(true);
         connect(&searchTimer, &QTimer::timeout, this, [this] { searchBatch(); });
         rankTimer.setSingleShot(true);
@@ -4396,8 +4451,7 @@ private:
     {
         if (!resultsModel->rowCount() || searchBar->isHidden())
             return;
-        const auto *button = searchBar->widgetForAction(resultsAction);
-        const auto *anchor = button && button->isVisible() ? button : static_cast<QWidget *>(query);
+        const QWidget *anchor = searchResultsButton->isVisible() ? static_cast<QWidget *>(searchResultsButton) : query;
         const auto below = anchor->mapToGlobal(QPoint(0, anchor->height()));
         auto *display = QGuiApplication::screenAt(anchor->mapToGlobal(anchor->rect().center()));
         const auto bounds = (display ? display : window->screen())->availableGeometry();
@@ -4581,6 +4635,9 @@ private:
     void restartSearch(bool editing = false)
     {
         searchTimer.stop();
+        const auto previousWindow = searchWindow;
+        if (!editing)
+            searchRefinement.reset();
         resultsPopup->hide();
         resultsAction->setEnabled(false);
         resultsModel->setCount(0);
@@ -4641,8 +4698,16 @@ private:
             searchStatus->setText(QStringLiteral("Search current task, CPU and call levels"));
         } else {
             narrowSearch();
+            searchDomainSize = searchEnd - searchBegin;
+            if (searchRefinement && (previousWindow != searchWindow ||
+                    !searchText.contains(searchRefinement->text, Qt::CaseInsensitive)))
+                searchRefinement.reset();
+            if (searchRefinement) {
+                searchPosition = searchBegin = 0;
+                searchEnd = searchRefinement->positions.size();
+            }
             searchStatus->setText(QStringLiteral("Searching…"));
-            searchTimer.start(editing ? 35 : 0);
+            searchTimer.start(editing && !searchRefinement ? 35 : 0);
         }
     }
 
@@ -4748,7 +4813,7 @@ private:
             finishSearch();
             return;
         }
-        if (!waitMode && searchPosition == searchBegin && !searchText.isEmpty() && symbols.size() <= indexBatchRows &&
+        if (!searchRefinement && !waitMode && searchPosition == searchBegin && !searchText.isEmpty() && symbols.size() <= indexBatchRows &&
             std::none_of(symbols.cbegin(), symbols.cend(), [this](const auto &symbol) {
                 return symbol.name.contains(searchText, Qt::CaseInsensitive);
             })) {
@@ -4763,31 +4828,32 @@ private:
         QElapsedTimer budget;
         budget.start();
         do {
-            if (!waitMode && !searchSamples && searchFirstRow && !calls.blockLastReturns.empty() &&
+            if (!searchRefinement && !waitMode && !searchSamples && searchFirstRow && !calls.blockLastReturns.empty() &&
                 calls.blockLastReturns[searchPosition / callRangeBlock] < searchFirstRow) {
                 searchPosition = std::min(total, (searchPosition / callRangeBlock + 1) * callRangeBlock);
                 continue;
             }
             const auto end = std::min(total, searchPosition + indexBatchRows);
             for (; searchPosition < end; ++searchPosition) {
+                const auto position = searchRefinement ? searchRefinement->positions[searchPosition] : searchPosition;
                 if (waitMode) {
-                    const auto &wait = waits.spans[searchPosition];
+                    const auto &wait = waits.spans[position];
                     const auto *out = rows[wait.out];
                     if ((searchMode == SearchWaits || (searchMode == SearchBlocked && wait.state == Blocked) ||
                          (searchMode == SearchPreempted && wait.state == Preempted) || (searchMode == SearchRunnable && wait.state == Runnable)) &&
                         (cpuFilter < 0 || out->cpu == cpuFilter) && rows[wait.in]->ts - out->ts >= minimumDuration &&
                         (searchText.isEmpty() || wait.where.contains(searchText, Qt::CaseInsensitive)))
-                        matches.push_back(searchPosition);
+                        matches.push_back(position);
                     continue;
                 }
-                const auto candidate = searchCandidate(searchPosition);
+                const auto candidate = searchCandidate(position);
                 const auto &call = candidate.call;
                 if ((searchSamples && !(searchSamples & candidate.endpoint)) || call.exit < searchFirstRow ||
                     call.depth > highestDepth || rows[call.exit]->ts - rows[call.entry]->ts < minimumDuration ||
                     (cpuFilter >= 0 && rows[call.entry]->cpu != cpuFilter))
                     continue;
                 if (searchText.isEmpty()) {
-                    matches.push_back(searchPosition);
+                    matches.push_back(position);
                     continue;
                 }
                 auto match = matchingSymbols.constFind(call.address);
@@ -4797,7 +4863,7 @@ private:
                         symbol->name.contains(searchText, Qt::CaseInsensitive));
                 }
                 if (*match)
-                    matches.push_back(searchPosition);
+                    matches.push_back(position);
             }
         } while (searchPosition < total && !budget.hasExpired(indexBudgetMs));
         if (searchPosition < total) {
@@ -4810,6 +4876,11 @@ private:
 
     void finishSearch()
     {
+        constexpr size_t maxRefinementMatches = 4096;
+        if (!searchText.isEmpty() && matches.size() <= std::min(maxRefinementMatches, searchDomainSize / 8))
+            searchRefinement = SearchRefinement{searchText, matches};
+        else
+            searchRefinement.reset();
         matchingSymbols.clear();
         showSearchResults();
         const auto step = pendingStep;
@@ -4848,29 +4919,46 @@ private:
         jumpToMatch(position);
     }
 
-    SearchView currentSearchView() const
+    ViewPosition currentViewPosition() const
     {
         const auto *histo = graph->model()->histo();
         return {{histo->min, histo->max}, timelineScroll ? timelineScroll->value() : 0};
     }
 
-    void clearSearchView()
+    void rememberViewJump(const ViewPosition &origin)
     {
-        searchOrigin.reset();
-        returnSearchView->setVisible(false);
+        if (!viewOrigin && origin != currentViewPosition()) {
+            viewOrigin = origin;
+            returnView->setVisible(true);
+        }
     }
 
-    void restoreSearchView()
+    void clearViewOrigin()
     {
-        if (!searchOrigin || !indexed || loading || window->graphPtr()->isBusy())
+        viewOrigin.reset();
+        returnView->setVisible(false);
+    }
+
+    bool fitInterval(SearchWindow range)
+    {
+        const auto origin = currentViewPosition();
+        if (!graph->zoomToTimeRange(range.first, range.second))
+            return false;
+        rememberViewJump(origin);
+        return true;
+    }
+
+    void restoreView()
+    {
+        if (!viewOrigin || !indexed || loading || window->graphPtr()->isBusy())
             return;
-        const auto [range, scroll] = *searchOrigin;
+        const auto [range, scroll] = *viewOrigin;
         auto *model = graph->model();
         auto *histo = model->histo();
         const auto *data = window->traceDataStore();
         if (!histo->n_bins || !data->size())
             return;
-        clearSearchView();
+        clearViewOrigin();
         if (range != SearchWindow{histo->min, histo->max}) {
             ksmodel_set_bining(histo, histo->n_bins, range.first, range.second);
             ksmodel_fill(histo, data->rows(), data->size());
@@ -4885,7 +4973,7 @@ private:
     {
         if (!indexed || loading || position >= matches.size() || window->graphPtr()->isBusy())
             return;
-        const auto origin = currentSearchView();
+        const auto origin = currentViewPosition();
         auto **rows = window->traceDataStore()->rows();
         const auto index = matches[position];
         if (searchingWaits()) {
@@ -4904,10 +4992,7 @@ private:
             const auto lane = int(std::distance(lanes.begin(), lanes.find(call.depth))) + 1;
             window->graphPtr()->scrollToTaskExtensionLane(lane * laneHeight + laneHeight / 2);
             revealCall(candidate.row, call.entry, std::make_pair(start, end));
-        }
-        if (!searchOrigin && origin != currentSearchView()) {
-            searchOrigin = origin;
-            returnSearchView->setVisible(true);
+            rememberViewJump(origin);
         }
         matchPosition = position;
         showSearchResults();
@@ -4926,7 +5011,7 @@ private:
         clearWaitReturn();
 #endif
         closeSearch();
-        clearSearchView();
+        clearViewOrigin();
         findAction->setEnabled(false);
         reportAction->setEnabled(false);
         indexTimer.stop();
@@ -5081,7 +5166,7 @@ private:
     void clearIndex(bool preserveNotice = false)
     {
         invalidateHits();
-        clearSearchView();
+        clearViewOrigin();
         indexed = false;
         findAction->setEnabled(false);
         reportAction->setEnabled(false);
@@ -6382,7 +6467,7 @@ private:
             window->showTraceDetailsTab(details);
         });
         addAction(sliceMenu, QStringLiteral("Fit this interval"), [this, range] {
-            if (graph->zoomToTimeRange(range.first, range.second))
+            if (fitInterval(range))
                 graph->setFocus(Qt::OtherFocusReason);
         });
         auto *events = sliceMenu->addMenu(QStringLiteral("Original events"));
@@ -6787,6 +6872,7 @@ private:
         }
         if (window->statusBar()->currentMessage() == QLatin1String(filterMessage))
             window->statusBar()->clearMessage();
+        const auto origin = currentViewPosition();
         if (mode == InspectionFocus::Locate) {
             fitIfNeeded(inspection.range);
             picked = inspection.range;
@@ -6796,6 +6882,7 @@ private:
             return false;
         }
         window->graphPtr()->scrollToTaskExtensionLane(track->lane * laneHeight + laneHeight / 2);
+        rememberViewJump(origin);
         graph->update();
         return true;
     }
@@ -6817,6 +6904,7 @@ private:
         const auto lane = callLane(call);
         if (end < start || lane < 0)
             return false;
+        const auto origin = currentViewPosition();
         const auto visible = laneMatchesFilters(lane, rows[call.entry]->cpu);
         if (focusSlice && visible)
             fitIfNeeded({start, end});
@@ -6825,6 +6913,8 @@ private:
             window->graphPtr()->scrollToTaskExtensionLane(lane * laneHeight + laneHeight / 2);
         else
             window->statusBar()->showMessage(QString::fromLatin1("The timeline CPU or depth filter hides this call."), 5000);
+        if (focusSlice && visible)
+            rememberViewJump(origin);
         return true;
     }
 #endif
@@ -7095,6 +7185,7 @@ private:
                          std::optional<std::pair<int64_t, int64_t>> fitRange = {})
     {
         const auto *out = window->traceDataStore()->rows()[wait.out];
+        const auto origin = currentViewPosition();
         const bool visible = laneMatchesFilters(0, out->cpu);
         if (visible)
             fitIfNeeded(fitRange.value_or(range));
@@ -7102,14 +7193,21 @@ private:
 #ifdef KS_HAS_TRACE_DETAILS
         window->showTraceDetailsTab(details);
 #endif
-        if (visible)
+        if (visible) {
             window->graphPtr()->scrollToTaskExtensionLane(laneHeight / 2);
-        else
+            rememberViewJump(origin);
+        } else {
             window->statusBar()->showMessage(QString::fromLatin1("The CPU filter hides this wait in the timeline."), 5000);
+        }
     }
 
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (watched == searchBar) {
+            if (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::FontChange)
+                adaptSearchToolbar();
+            return false;
+        }
         if (watched == controls) {
             if (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::FontChange)
                 adaptToolbar();
@@ -7178,7 +7276,7 @@ private:
             auto *key = static_cast<QKeyEvent *>(event);
             if (key->key() == Qt::Key_F && !key->isAutoRepeat() && graph->hasFocus() && picked &&
                 !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
-                !window->graphPtr()->isBusy() && graph->zoomToTimeRange(picked->first, picked->second)) {
+                !window->graphPtr()->isBusy() && fitInterval(*picked)) {
                 key->accept();
                 return true;
             }
@@ -7200,7 +7298,7 @@ private:
                 return false;
             press = QPoint(-1000, -1000);
             if (const auto *shape = hit(mouse->pos()); shape && shape->row >= 0)
-                graph->zoomToTimeRange(shape->start, shape->end);
+                fitInterval({shape->start, shape->end});
             return true;
         } else if (event->type() == QEvent::MouseButtonRelease) {
             auto *mouse = static_cast<QMouseEvent *>(event);
@@ -7285,12 +7383,16 @@ private:
     QWidget *displayCombos;
     QToolButton *displayMenuButton;
     bool compactToolbar = false;
-    QToolBar *searchBar;
+    QToolBar *searchBar = nullptr;
+    QGridLayout *searchLayout;
+    QWidget *searchFilters, *searchNavigation;
+    QToolButton *searchResultsButton, *searchClose;
+    bool compactSearchToolbar = true;
     QLineEdit *query;
     QComboBox *searchKind, *searchDuration = nullptr, *searchScope = nullptr;
     ToolbarStatus *searchStatus;
     QAction *findAction, *previousMatch, *nextMatch, *resultsAction, *rescheduleMarkers, *refreshSearchView;
-    QAction *returnSearchView, *reportAction;
+    QAction *returnView, *reportAction;
     QToolButton *returnViewButton, *reportButton;
     QFrame *resultsPopup;
     QWidget *resultsOrderBar;
@@ -7304,10 +7406,11 @@ private:
     std::shared_ptr<DurationOrder> rankingInput;
     std::shared_ptr<const DurationOrder> rankedOrder;
     QString searchText, storedCallQuery, storedWaitQuery;
-    size_t searchPosition = 0, searchBegin = 0, searchEnd = 0;
+    size_t searchPosition = 0, searchBegin = 0, searchEnd = 0, searchDomainSize = 0;
     ssize_t searchFirstRow = 0;
     std::optional<SearchWindow> viewSearchWindow, searchWindow;
-    std::optional<SearchView> searchOrigin;
+    std::optional<SearchRefinement> searchRefinement;
+    std::optional<ViewPosition> viewOrigin;
     int pendingStep = 0;
     SearchMode searchMode = SearchCalls;
     int64_t minimumDuration = 0;
