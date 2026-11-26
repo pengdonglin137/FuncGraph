@@ -32,6 +32,7 @@
 #include <QFrame>
 #include <QHash>
 #include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
@@ -164,9 +165,25 @@ struct RescheduleReference {
     uint32_t returning : 1;
 };
 
+struct CallBlock {
+    ssize_t lastReturn = -1;
+    uint64_t symbolLow = 0, symbolHigh = 0;
+
+    void addSymbol(uint32_t hash)
+    {
+        symbolLow |= uint64_t(1) << (hash & 63);
+        symbolHigh |= uint64_t(1) << ((hash >> 16) & 63);
+    }
+
+    bool mayContainSymbol(uint32_t hash) const
+    {
+        return ((symbolLow >> (hash & 63)) & (symbolHigh >> ((hash >> 16) & 63)) & 1) != 0;
+    }
+};
+
 struct Scan {
     std::vector<Call> calls;
-    std::vector<ssize_t> blockLastReturns;
+    std::vector<CallBlock> blocks;
     std::vector<RescheduleReference> rescheduleOrder;
     QHash<int, StreamEvents> streams;
     int incomplete = 0;
@@ -888,8 +905,8 @@ private:
             while (job.cursor < end) {
                 if (result.calls[job.cursor].entry >= viewEnd)
                     return true;
-                if (indexed && !result.blockLastReturns.empty() && job.cursor % callRangeBlock == 0 &&
-                    result.blockLastReturns[job.cursor / callRangeBlock] < viewBegin) {
+                if (indexed && !result.blocks.empty() && job.cursor % callRangeBlock == 0 &&
+                    result.blocks[job.cursor / callRangeBlock].lastReturn < viewBegin) {
                     const auto nextBlock = std::min(job.cursor + callRangeBlock, result.calls.size());
                     if (result.calls[nextBlock - 1].entry < viewBegin) {
                         job.cursor = nextBlock;
@@ -3495,7 +3512,7 @@ private:
 class SearchResultsModel : public QAbstractTableModel {
 public:
     enum Column { Function, Time, Cpu, Depth, Endpoint, Duration, Count };
-    using Cell = std::function<QVariant(size_t, int)>;
+    using Cell = std::function<QVariant(size_t, int, bool)>;
 
     SearchResultsModel(Cell cell, QObject *parent) : QAbstractTableModel(parent), cell(std::move(cell)) {}
 
@@ -3524,8 +3541,12 @@ public:
     {
         if (!index.isValid() || index.row() < 0 || index.row() >= count)
             return {};
-        if (role == Qt::DisplayRole || (role == Qt::ToolTipRole && index.column() == Function))
-            return cell(size_t(index.row()), index.column());
+        if (role == Qt::DisplayRole)
+            return cell(size_t(index.row()), index.column(), false);
+        if (role == Qt::ToolTipRole && index.column() == Function) {
+            const auto name = cell(size_t(index.row()), Function, true).toString();
+            return name.isEmpty() ? QVariant() : QVariant(QStringLiteral("<qt>%1</qt>").arg(name.toHtmlEscaped()));
+        }
         if (role == Qt::TextAlignmentRole && (index.column() == Cpu || index.column() == Depth))
             return int(Qt::AlignCenter);
         return {};
@@ -4339,6 +4360,7 @@ private:
         query = new QLineEdit(content);
         query->setObjectName(QStringLiteral("funcgraph-timeline-find-query"));
         query->setAccessibleName(QStringLiteral("Function or blocked location in the selected task"));
+        query->setToolTip(QStringLiteral("Enter part of a function name or prefix the full recorded name with = for an exact match. In wait modes, enter part of the blocked location."));
         query->setPlaceholderText(QStringLiteral("Function name…"));
         query->setClearButtonEnabled(true);
         query->setMinimumWidth(200);
@@ -4431,13 +4453,9 @@ private:
         rankTimer.setSingleShot(true);
         connect(&rankTimer, &QTimer::timeout, this, [this] { collectDurationRanks(); });
         connect(findAction, &QAction::triggered, this, [this] {
-            if (searchBar->isHidden()) {
-                searchBar->show();
-                viewSearchWindow.reset();
+            if (showSearchBar())
                 restartSearch();
-            }
-            query->setFocus(Qt::ShortcutFocusReason);
-            query->selectAll();
+            focusSearchQuery();
         });
         connect(closeAction, &QAction::triggered, this, [this] { closeSearch(true); });
         connect(query, &QLineEdit::textChanged, this, [this] { restartSearch(true); });
@@ -4492,7 +4510,9 @@ private:
         resultsTable->setAlternatingRowColors(true);
         resultsTable->setShowGrid(false);
         resultsTable->setFrameShape(QFrame::NoFrame);
-        resultsModel = new SearchResultsModel([this](size_t row, int column) { return searchCell(resultPosition(row), column); }, resultsTable);
+        resultsModel = new SearchResultsModel([this](size_t row, int column, bool rawName) {
+            return searchCell(resultPosition(row), column, rawName);
+        }, resultsTable);
         resultsTable->setModel(resultsModel);
         auto *vertical = resultsTable->verticalHeader();
         vertical->hide();
@@ -4509,9 +4529,58 @@ private:
         resultsTable->installEventFilter(this);
         resultsOrder->installEventFilter(this);
         layout->addWidget(resultsTable);
+        resultsSummary = new ToolbarStatus(resultsPopup);
+        resultsSummary->setObjectName(QStringLiteral("funcgraph-timeline-results-summary"));
+        resultsSummary->setFixedHeight(resultsSummary->fontMetrics().height() + 10);
+        layout->addWidget(resultsSummary);
         connect(resultsAction, &QAction::triggered, this, [this] { openSearchResults(); });
         connect(resultsTable, &QTableView::clicked, this, [this](const QModelIndex &index) { chooseSearchResult(index); });
+        connect(resultsTable->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this](const QModelIndex &index) {
+            if (!restoringResultOrder && index.isValid() && resultsTable->isEnabled())
+                previewedResult = resultPosition(size_t(index.row()));
+            updateResultSummary(index);
+        });
         connect(resultsOrder, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateResultOrder(); });
+    }
+
+    void updateResultSummary(const QModelIndex &index)
+    {
+        if (!index.isValid() || !resultsTable->isEnabled()) {
+            resultsSummary->setText({});
+            return;
+        }
+        const auto position = resultPosition(size_t(index.row()));
+        const auto cpu = searchCell(position, SearchResultsModel::Cpu).toString();
+        const auto endpoint = searchCell(position, SearchResultsModel::Endpoint).toString();
+        const auto name = searchCell(position, SearchResultsModel::Function, true).toString();
+        auto summary = QStringLiteral("CPU %1 · %2").arg(cpu, endpoint);
+        if (!searchingWaits())
+            summary += QStringLiteral(" · Depth %1").arg(searchCell(position, SearchResultsModel::Depth).toString());
+        if (!name.isEmpty())
+            summary += QStringLiteral(" · %1").arg(name);
+        resultsSummary->setText(summary);
+        resultsSummary->setToolTip(QStringLiteral("<qt>%1</qt>").arg(summary.toHtmlEscaped()));
+    }
+
+    int layoutSearchResults(int availableWidth)
+    {
+        using Column = SearchResultsModel;
+        const bool waits = searchingWaits();
+        const auto metrics = resultsTable->fontMetrics();
+        const int cpuWidth = 50;
+        const int depthWidth = waits ? 0 : 54;
+        const int endpointWidth = waits ? metrics.horizontalAdvance(QStringLiteral("State at switch-out")) + 18 : 66;
+        const int scrollWidth = resultsTable->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, resultsTable);
+        const int fixedWidth = resultsTable->columnWidth(Column::Time) + resultsTable->columnWidth(Column::Duration) + scrollWidth + 4;
+        const int wideWidth = fixedWidth + cpuWidth + depthWidth + endpointWidth;
+        const int width = std::min(availableWidth, wideWidth + 280);
+        const bool compact = width < wideWidth + 176;
+        resultsTable->setColumnHidden(Column::Cpu, compact);
+        resultsTable->setColumnHidden(Column::Depth, compact || waits);
+        resultsTable->setColumnHidden(Column::Endpoint, compact);
+        if (!compact)
+            resultsTable->setColumnWidth(Column::Endpoint, endpointWidth);
+        return width;
     }
 
     void openSearchResults()
@@ -4522,14 +4591,15 @@ private:
         const auto below = anchor->mapToGlobal(QPoint(0, anchor->height()));
         auto *display = QGuiApplication::screenAt(anchor->mapToGlobal(anchor->rect().center()));
         const auto bounds = (display ? display : window->screen())->availableGeometry();
-        const int width = std::min(bounds.width(), std::max(550, searchBar->width() / 2));
+        const int width = layoutSearchResults(std::min(bounds.width(), searchBar->width()));
         const int height = std::min(bounds.height(), resultsOrderBar->sizeHint().height() + resultsTable->horizontalHeader()->height() +
-            std::min(12, resultsModel->rowCount()) * resultsTable->verticalHeader()->defaultSectionSize() + 4);
-        const int left = qBound(bounds.left(), below.x(), bounds.right() - width + 1);
+            std::min(12, resultsModel->rowCount()) * resultsTable->verticalHeader()->defaultSectionSize() + resultsSummary->height() + 4);
+        const int left = qBound(bounds.left(), query->mapToGlobal(QPoint()).x(), bounds.right() - width + 1);
         const int idealTop = below.y() + height <= bounds.bottom() + 1 ? below.y() : below.y() - anchor->height() - height;
         const int top = qBound(bounds.top(), idealTop, bounds.bottom() - height + 1);
         resultsPopup->setGeometry(left, top, width, height);
         resultsPopup->show();
+        previewedResult.reset();
         updateResultOrder();
         if (resultsTable->isEnabled())
             resultsTable->setFocus(Qt::PopupFocusReason);
@@ -4541,20 +4611,39 @@ private:
 
     size_t resultPosition(size_t row) const
     {
-        return isDurationOrder() && rankedOrder && row < rankedOrder->size() ? (*rankedOrder)[row].position : row;
+        return appliedDurationOrder && rankedOrder && row < rankedOrder->size() ? (*rankedOrder)[row].position : row;
+    }
+
+    static bool rankBefore(const RankedMatch &left, const RankedMatch &right)
+    {
+        return left.elapsed != right.elapsed ? left.elapsed > right.elapsed : left.position < right.position;
+    }
+
+    std::optional<size_t> resultRow(size_t position) const
+    {
+        if (!appliedDurationOrder || !rankedOrder)
+            return position;
+        const RankedMatch key{matchDuration(matches[position]), position};
+        const auto found = std::lower_bound(rankedOrder->cbegin(), rankedOrder->cend(), key, rankBefore);
+        if (found == rankedOrder->cend() || found->position != position)
+            return std::nullopt;
+        return size_t(found - rankedOrder->cbegin());
     }
 
     void updateResultOrder()
     {
+        const QScopedValueRollback<bool> restoring(restoringResultOrder, true);
         const bool duration = isDurationOrder();
         const bool ranking = duration && !rankedOrder && matches.size() > 1;
         const bool hadTableFocus = resultsTable->hasFocus();
+        appliedDurationOrder = duration && bool(rankedOrder);
         resultsModel->resetOrder();
         resultsTable->setEnabled(!ranking);
         rankStatus->setVisible(ranking);
         if (!resultsPopup->isVisible() || !resultsModel->rowCount())
             return;
         if (ranking) {
+            updateResultSummary({});
             if (hadTableFocus)
                 resultsOrder->setFocus(Qt::OtherFocusReason);
             if (!rankingInput && !rankWorker) {
@@ -4564,9 +4653,16 @@ private:
             }
             return;
         }
-        const int row = !duration && matchPosition && *matchPosition < size_t(resultsModel->rowCount()) ? int(*matchPosition) : 0;
-        const auto index = resultsModel->index(row, 0);
+        const auto total = size_t(resultsModel->rowCount());
+        size_t row = !duration && matchPosition && *matchPosition < total ? *matchPosition : 0;
+        if (previewedResult && *previewedResult < matches.size()) {
+            const auto candidate = resultRow(*previewedResult);
+            if (candidate && *candidate < total)
+                row = *candidate;
+        }
+        const auto index = resultsModel->index(int(row), 0);
         resultsTable->setCurrentIndex(index);
+        updateResultSummary(index);
         resultsTable->scrollTo(index, QAbstractItemView::PositionAtCenter);
     }
 
@@ -4587,9 +4683,7 @@ private:
         const auto ranking = std::exchange(rankingInput, {});
         const auto revision = resultRevision;
         rankWorker = QThread::create([ranking] {
-            std::sort(ranking->begin(), ranking->end(), [](const RankedMatch &left, const RankedMatch &right) {
-                return left.elapsed != right.elapsed ? left.elapsed > right.elapsed : left.position < right.position;
-            });
+            std::sort(ranking->begin(), ranking->end(), rankBefore);
         });
         rankWorker->setParent(this);
         rankWorker->setObjectName(QStringLiteral("funcgraph-timeline-duration-worker"));
@@ -4699,6 +4793,38 @@ private:
         searchBegin = searchPosition;
     }
 
+    bool showSearchBar()
+    {
+        if (!searchBar->isHidden())
+            return false;
+        searchBar->show();
+        viewSearchWindow.reset();
+        return true;
+    }
+
+    void focusSearchQuery()
+    {
+        query->setFocus(Qt::ShortcutFocusReason);
+        query->selectAll();
+    }
+
+    void findFunction(const QString &name)
+    {
+        showSearchBar();
+        const auto exactQuery = QLatin1Char('=') + name;
+        {
+            const QSignalBlocker blockKind(searchKind), blockQuery(query);
+            preferredSearchMode = SearchCalls;
+            searchKind->setCurrentIndex(searchKind->findData(int(SearchCalls)));
+            if (searchingWaits())
+                storedCallQuery = exactQuery;
+            else
+                query->setText(exactQuery);
+        }
+        restartSearch();
+        focusSearchQuery();
+    }
+
     void restartSearch(bool editing = false)
     {
         searchTimer.stop();
@@ -4706,6 +4832,7 @@ private:
         if (!editing)
             searchRefinement.reset();
         resultsPopup->hide();
+        previewedResult.reset();
         resultsAction->setEnabled(false);
         resultsModel->setCount(0);
         rankTimer.stop();
@@ -4733,10 +4860,11 @@ private:
         }
         query->setPlaceholderText(waitMode ? QStringLiteral("Blocked location (optional)…") : QStringLiteral("Function name…"));
         resultsModel->setWaits(waitMode);
-        resultsTable->setColumnHidden(SearchResultsModel::Depth, waitMode);
-        resultsTable->setColumnWidth(SearchResultsModel::Endpoint, waitMode
-            ? resultsTable->fontMetrics().horizontalAdvance(QStringLiteral("State at switch-out")) + 18 : 66);
         searchText = query->text().trimmed();
+        searchExact = !waitMode && searchText.startsWith(QLatin1Char('='));
+        if (searchExact)
+            searchText.remove(0, 1);
+        searchSymbolHash = searchExact && !searchText.isEmpty() ? std::optional(sliceNameHash(searchText)) : std::nullopt;
         const auto scope = currentSearchScope();
         refreshSearchView->setVisible(scope == SearchScope::View);
         if (scope == SearchScope::Markers && !loading)
@@ -4761,12 +4889,14 @@ private:
             searchStatus->setText(QStringLiteral("Waiting for task index…"));
         } else if (waitMode ? waits.spans.empty() : lanes.empty()) {
             searchStatus->setText(waitMode ? QStringLiteral("No complete Off-CPU waits in this task") : QStringLiteral("No complete calls in this task"));
+        } else if (searchExact && searchText.isEmpty()) {
+            searchStatus->setText(QStringLiteral("Enter a full function name after ="));
         } else if (searchText.isEmpty() && searchMode == SearchCalls && !minimumDuration && scope == SearchScope::Task) {
             searchStatus->setText(QStringLiteral("Search current task, CPU and call levels"));
         } else {
             narrowSearch();
             searchDomainSize = searchEnd - searchBegin;
-            if (searchRefinement && (previousWindow != searchWindow ||
+            if (searchRefinement && (searchExact || previousWindow != searchWindow ||
                     !searchText.contains(searchRefinement->text, Qt::CaseInsensitive)))
                 searchRefinement.reset();
             if (searchRefinement) {
@@ -4866,7 +4996,7 @@ private:
         }
     }
 
-    QVariant searchCell(size_t position, int column) const
+    QVariant searchCell(size_t position, int column, bool rawName = false) const
     {
         if (!indexed || loading || position >= matches.size())
             return {};
@@ -4881,7 +5011,8 @@ private:
         switch (column) {
         case SearchResultsModel::Function: {
             const auto symbol = symbols.constFind(candidate.call.address);
-            return symbol == symbols.cend() ? QStringLiteral("0x%1").arg(candidate.call.address, 0, 16) : symbol->label;
+            return symbol == symbols.cend() ? QStringLiteral("0x%1").arg(candidate.call.address, 0, 16)
+                : rawName ? symbol->name : symbol->label;
         }
         case SearchResultsModel::Time: return traceTimestamp(entry->ts);
         case SearchResultsModel::Cpu: return entry->cpu;
@@ -4889,6 +5020,11 @@ private:
         case SearchResultsModel::Endpoint: return QString::fromLatin1(candidate.endpoint == ReturnReschedule ? "Return" : "Entry");
         default: return {};
         }
+    }
+
+    bool matchesFunctionName(const QString &name) const
+    {
+        return searchExact ? name == searchText : name.contains(searchText, Qt::CaseInsensitive);
     }
 
     void searchBatch()
@@ -4902,12 +5038,24 @@ private:
             finishSearch();
             return;
         }
-        if (!searchRefinement && !waitMode && searchPosition == searchBegin && !searchText.isEmpty() && symbols.size() <= indexBatchRows &&
-            std::none_of(symbols.cbegin(), symbols.cend(), [this](const auto &symbol) {
-                return symbol.name.contains(searchText, Qt::CaseInsensitive);
-            })) {
-            finishSearch();
-            return;
+        if (!searchRefinement && !waitMode && searchPosition == searchBegin && !searchText.isEmpty() && symbols.size() <= indexBatchRows) {
+            std::optional<uint32_t> matchingHash;
+            bool multipleHashes = false;
+            for (const auto &symbol : std::as_const(symbols)) {
+                if (!matchesFunctionName(symbol.name))
+                    continue;
+                if (matchingHash && *matchingHash != symbol.hash) {
+                    multipleHashes = true;
+                    break;
+                }
+                matchingHash = symbol.hash;
+            }
+            if (!matchingHash) {
+                finishSearch();
+                return;
+            }
+            if (!multipleHashes)
+                searchSymbolHash = matchingHash;
         }
         auto **rows = window->traceDataStore()->rows();
         const int visibleLevels = levels();
@@ -4916,11 +5064,15 @@ private:
         const int cpuFilter = cpu->currentData().toInt();
         QElapsedTimer budget;
         budget.start();
+        const bool useBlocks = !searchRefinement && !waitMode && !searchSamples && !calls.blocks.empty() &&
+            (searchFirstRow || searchSymbolHash);
         do {
-            if (!searchRefinement && !waitMode && !searchSamples && searchFirstRow && !calls.blockLastReturns.empty() &&
-                calls.blockLastReturns[searchPosition / callRangeBlock] < searchFirstRow) {
-                searchPosition = std::min(total, (searchPosition / callRangeBlock + 1) * callRangeBlock);
-                continue;
+            if (useBlocks && searchPosition % callRangeBlock == 0) {
+                const auto &block = calls.blocks[searchPosition / callRangeBlock];
+                if (block.lastReturn < searchFirstRow || (searchSymbolHash && !block.mayContainSymbol(*searchSymbolHash))) {
+                    searchPosition = std::min(total, searchPosition + callRangeBlock);
+                    continue;
+                }
             }
             const auto end = std::min(total, searchPosition + indexBatchRows);
             for (; searchPosition < end; ++searchPosition) {
@@ -4949,7 +5101,7 @@ private:
                 if (match == matchingSymbols.cend()) {
                     const auto symbol = symbols.constFind(call.address);
                     match = matchingSymbols.insert(call.address, symbol != symbols.cend() &&
-                        symbol->name.contains(searchText, Qt::CaseInsensitive));
+                        matchesFunctionName(symbol->name));
                 }
                 if (*match)
                     matches.push_back(position);
@@ -4966,7 +5118,7 @@ private:
     void finishSearch()
     {
         constexpr size_t maxRefinementMatches = 4096;
-        if (!searchText.isEmpty() && matches.size() <= std::min(maxRefinementMatches, searchDomainSize / 8))
+        if (!searchExact && !searchText.isEmpty() && matches.size() <= std::min(maxRefinementMatches, searchDomainSize / 8))
             searchRefinement = SearchRefinement{searchText, matches};
         else
             searchRefinement.reset();
@@ -5606,7 +5758,7 @@ private:
     size_t estimateIndexBytes() const
     {
         size_t bytes = sizeof(RecentTask) + indexStringBytes + calls.calls.capacity() * sizeof(Call) +
-            calls.blockLastReturns.capacity() * sizeof(ssize_t) +
+            calls.blocks.capacity() * sizeof(CallBlock) +
             calls.rescheduleOrder.capacity() * sizeof(RescheduleReference) +
             waits.bytes() + size_t(symbols.capacity()) * sizeof(void *) +
             size_t(symbols.size()) * (sizeof(unsigned long long) + sizeof(QPair<QString, uint32_t>) + 4 * sizeof(void *)) +
@@ -5815,9 +5967,9 @@ private:
             for (; sliceIndex < end; ++sliceIndex) {
                 const auto &call = calls.calls[sliceIndex];
                 if (sliceIndex % callRangeBlock == 0)
-                    calls.blockLastReturns.push_back(-1);
-                auto &lastReturn = calls.blockLastReturns.back();
-                lastReturn = std::max(lastReturn, call.exit);
+                    calls.blocks.emplace_back();
+                auto &block = calls.blocks.back();
+                block.lastReturn = std::max(block.lastReturn, call.exit);
                 if (call.exit < 0 || rows[call.exit]->ts < rows[call.entry]->ts) {
                     partialCalls = true;
                     continue;
@@ -5834,6 +5986,7 @@ private:
                         indexStringBytes += 32 + size_t(display.capacity() + 1) * sizeof(QChar);
                     symbol = symbols.insert(call.address, {name, display, sliceNameHash(name)});
                 }
+                block.addSymbol(symbol->hash);
                 auto &lane = lanes[call.depth];
                 lane.byCpu[entryCpu].push_back(lane.slices.size());
                 lane.slices.push_back({entry->ts, rows[call.exit]->ts, call.entry, call.exit,
@@ -6670,6 +6823,7 @@ private:
         if (call) {
             addEvent(QStringLiteral("Entry event"), call->slice->entry);
             addEvent(QStringLiteral("Return event"), call->slice->end);
+            addAction(sliceMenu, QStringLiteral("Find this function"), [this, title] { findFunction(title); });
             addAction(sliceMenu, QStringLiteral("Copy function name"), [title] { QApplication::clipboard()->setText(title); });
         } else {
             addEvent(QStringLiteral("Switch-out event"), wait->out);
@@ -7583,14 +7737,19 @@ private:
     QWidget *resultsOrderBar;
     QComboBox *resultsOrder = nullptr;
     QLabel *rankStatus;
+    ToolbarStatus *resultsSummary;
     QTableView *resultsTable = nullptr;
     SearchResultsModel *resultsModel;
     QTimer searchTimer, rankTimer;
     QThread *rankWorker = nullptr;
     quint64 resultRevision = 0;
+    std::optional<size_t> previewedResult;
+    bool appliedDurationOrder = false, restoringResultOrder = false;
     std::shared_ptr<DurationOrder> rankingInput;
     std::shared_ptr<const DurationOrder> rankedOrder;
     QString searchText, storedCallQuery, storedWaitQuery;
+    bool searchExact = false;
+    std::optional<uint32_t> searchSymbolHash;
     size_t searchPosition = 0, searchBegin = 0, searchEnd = 0, searchDomainSize = 0;
     ssize_t searchFirstRow = 0;
     std::optional<SearchWindow> viewSearchWindow, searchWindow;

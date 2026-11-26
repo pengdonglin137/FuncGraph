@@ -3168,11 +3168,24 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     previous->trigger();
     require(revealed == 6 && status->text() == QStringLiteral("3 / 3"), "wait search did not wrap in trace order");
     results->trigger();
+    auto *resultSummary = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-results-summary"));
+    require(resultSummary, "missing highlighted-result preview");
+    QTest::keyClick(table, Qt::Key_Home, Qt::ControlModifier);
+    require(table->currentIndex().row() == 0, "could not preview the first chronological wait");
+    const auto preview = resultSummary->text();
     order->setCurrentIndex(1);
     waitFor([&] { return table->isEnabled(); }, "duration sorting did not finish");
     const auto lengthAt = [table](int row) { return table->model()->index(row, 5).data().toString(); };
     require(lengthAt(0) == QStringLiteral("200.000 µs") && lengthAt(1) == QStringLiteral("100.000 µs") &&
             lengthAt(2) == QStringLiteral("50.000 µs"), "wait results were not ordered by full elapsed duration");
+    require(table->currentIndex().row() == 2 && resultSummary->text() == preview && revealed == 6,
+            "duration sorting lost the keyboard preview or navigated before activation");
+    order->setCurrentIndex(0);
+    require(table->currentIndex().row() == 0 && resultSummary->text() == preview && revealed == 6,
+            "restoring trace order lost the keyboard preview");
+    order->setCurrentIndex(1);
+    require(table->currentIndex().row() == 2 && resultSummary->text() == preview,
+            "cached duration sorting did not find the preview's new row");
     clickSearchResult(table, 1);
     require(revealed == 4 && status->text() == QStringLiteral("2 / 3"), "ranked row did not select the original wait");
     next->trigger();
@@ -3246,7 +3259,8 @@ void verifyDenseSearch(KsMainWindow &window, bool reschedule = false)
         auto *kind = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-kind"));
         auto *results = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-results"));
         auto *table = window.findChild<QTableView *>(QStringLiteral("funcgraph-timeline-results-table"));
-        require(kind && results && table && query->text().isEmpty(), "dense reschedule search requires results and an empty search field");
+        auto *order = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-results-order"));
+        require(kind && results && table && order && query->text().isEmpty(), "dense reschedule search requires results and an empty search field");
         const auto timedFilter = [&](const QString &filter, qulonglong total, int firstParity) {
             const auto target = kind->findText(filter);
             require(target >= 0, "dense reschedule filter is unavailable");
@@ -3274,6 +3288,15 @@ void verifyDenseSearch(KsMainWindow &window, bool reschedule = false)
                 const auto lastResult = table->currentIndex().row();
                 require(table->model()->index(lastResult, 4).data().toString() == QStringLiteral("Return"),
                         "the last dense result was not a return");
+                const auto lastTime = table->model()->index(lastResult, 1).data();
+                order->setCurrentIndex(1);
+                waitFor([&] { return table->isEnabled(); }, "dense reschedule results did not sort by duration");
+                const auto rankedRow = table->currentIndex().row();
+                require(table->model()->index(rankedRow, 1).data() == lastTime &&
+                        table->model()->index(rankedRow, 4).data().toString() == QStringLiteral("Return"),
+                        "duration sorting lost the exact return among tied durations");
+                order->setCurrentIndex(0);
+                require(table->currentIndex().row() == lastResult, "trace order lost the last exact result after sorting");
                 auto lastForTask = last;
                 while (data->rows()[lastForTask]->pid != pid)
                     --lastForTask;
@@ -3292,6 +3315,26 @@ void verifyDenseSearch(KsMainWindow &window, bool reschedule = false)
         qInfo("PASS dense reschedule search: exact per-task counts and endpoint navigation");
         return;
     }
+    auto *scope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-scope"));
+    require(scope, "missing dense call search scope");
+    const auto measureSparseScopes = [&](const QString &term, const char *label) {
+        query->setText(term);
+        waitFor([&] { return status->text() == QStringLiteral("3 matching calls"); }, "sparse scope benchmark did not find three calls");
+        std::array<double, 7> times;
+        for (auto &elapsed : times) {
+            const auto target = scope->currentText() == QStringLiteral("Whole task")
+                ? QStringLiteral("Between A/B") : QStringLiteral("Whole task");
+            timer.restart();
+            scope->setCurrentText(target);
+            waitFor([&] { return status->text() == QStringLiteral("3 matching calls"); }, "changing scope lost sparse calls");
+            elapsed = timer.nsecsElapsed() / 1e6;
+        }
+        std::sort(times.begin(), times.end());
+        qInfo("Dense search %s scope p50: %.1f ms (%zu samples)", label, times[times.size() / 2], times.size());
+        scope->setCurrentText(QStringLiteral("Whole task"));
+    };
+    measureSparseScopes(QStringLiteral("=root"), "exact");
+    measureSparseScopes(QStringLiteral("ro"), "substring");
     for (int iteration = 0; iteration < 5; ++iteration) {
         const auto timedQuery = [&](const QString &text, const QString &expected, const char *kind) {
             timer.restart();
@@ -3350,14 +3393,16 @@ void verifyDenseSearch(KsMainWindow &window, bool reschedule = false)
     next->trigger();
     require(revealed == order[0] && window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == last,
             "dense search did not wrap or moved the markers");
-    auto *scope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-scope"));
-    require(scope, "missing dense call search scope");
     window.markEntry(expected.back() + 1, DualMarkerState::A);
     window.markEntry(expected.back() + 1, DualMarkerState::B);
     scope->setCurrentText(QStringLiteral("Between A/B"));
     waitFor([&] { return status->text() == QStringLiteral("1 matching call"); }, "bounded dense search lost the matching call at the end");
     next->trigger();
     require(revealed == expected.back(), "bounded dense search did not select the correct call");
+    query->setText(QStringLiteral("=root"));
+    waitFor([&] { return status->text() == QStringLiteral("1 matching call"); }, "exact search lost a call straddling both markers");
+    next->trigger();
+    require(revealed == expected.back(), "bounded exact search selected a different call");
     QObject::disconnect(connection);
     qInfo("PASS dense function search: exact per-task counts, time-ordered navigation and preserved markers");
 }
@@ -3616,6 +3661,120 @@ void verifyRescheduleSearch(KsMainWindow &window, bool recorded)
     qInfo("PASS reschedule search: optional name, chronological endpoints, entry CPU and depth, exact return details and markers");
 }
 
+#ifdef KS_HAS_TRACE_DETAILS
+void verifyFunctionMenuSearch(KsMainWindow &window)
+{
+    const auto *data = window.traceDataStore();
+    auto **rows = data->rows();
+    require(data->size() == 8 && rows[1]->ts - rows[0]->ts == 101, "unexpected exact search fixture");
+    expandTask(window, rows[1]);
+    auto *graph = window.graphPtr()->glPtr();
+    const auto *histo = graph->model()->histo();
+    auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    auto *query = window.findChild<QLineEdit *>(QStringLiteral("funcgraph-timeline-find-query"));
+    auto *kind = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-kind"));
+    auto *scope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-scope"));
+    auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-find-status"));
+    auto *next = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-next"));
+    auto *results = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-results"));
+    auto *table = window.findChild<QTableView *>(QStringLiteral("funcgraph-timeline-results-table"));
+    auto *summary = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-results-summary"));
+    require(find && query && kind && scope && status && next && results && table && summary, "missing exact search controls");
+
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(7, DualMarkerState::B);
+    window.revealTraceRow(0);
+    auto *markers = window.traceMarkers();
+    window.activateWindow();
+    graph->setFocus(Qt::TabFocusReason);
+    waitFor([&] { return graph->hasFocus(); }, "graph did not get focus before slice search");
+    showRange(graph, rows[0]->ts, rows[0]->ts + histo->n_bins);
+    const auto range = std::make_pair(histo->min, histo->max);
+    find->trigger();
+    kind->setCurrentText(QStringLiteral("Off-CPU: any"));
+    scope->setCurrentText(QStringLiteral("Between A/B"));
+    query->setText(QStringLiteral("root"));
+    waitFor([&] { return status->text() == QStringLiteral("1 matching wait"); }, "missing wait before slice search");
+
+    constexpr int laneHeight = 23;
+    const auto callPoint = [&] {
+        return QPoint(xAt(graph, rows[1]->ts) + 2, graph->taskExtensionRect().top() + 2 * laneHeight + 8);
+    };
+    auto *menu = openSliceMenu(graph, callPoint());
+    chooseSliceAction(menu, sliceMenuAction(menu, QStringLiteral("Find this function")));
+    waitFor([&] { return status->text() == QStringLiteral("1 matching call") && query->hasFocus(); },
+            "slice search did not show and focus its exact match");
+    require(query->text() == QStringLiteral("=root.isra.0") && kind->currentText() == QStringLiteral("All calls") &&
+            scope->currentText() == QStringLiteral("Between A/B") &&
+            std::make_pair(histo->min, histo->max) == range && window.viewPtr()->selectedRow() == 0 &&
+            markers->markerAPos() == 0 && markers->markerBPos() == 7,
+            "slice search lost the raw symbol, changed filters, or navigated before a match was activated");
+    next->trigger();
+    require(window.viewPtr()->selectedRow() == 1, "slice search did not navigate to the called clone");
+
+    kind->setCurrentText(QStringLiteral("Off-CPU: any"));
+    require(query->text() == QStringLiteral("root"), "slice search changed the saved wait query");
+    kind->setCurrentText(QStringLiteral("All calls"));
+    require(query->text() == QStringLiteral("=root.isra.0"), "switching from wait search lost the exact function query");
+    query->setText(QStringLiteral("=root"));
+    waitFor([&] { return status->text() == QStringLiteral("1 matching call"); }, "exact search conflated the base symbol and clone");
+    next->trigger();
+    require(window.viewPtr()->selectedRow() == 0, "exact base symbol returned the called clone");
+    query->setText(QStringLiteral("=Root"));
+    waitFor([&] { return status->text().startsWith(QStringLiteral("No matching")); }, "exact symbol search was case insensitive");
+    query->setText(QStringLiteral("Root"));
+    waitFor([&] { return status->text() == QStringLiteral("2 matching calls"); }, "editing exact search did not restore substring matching");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(query, &escape);
+    require(!query->isVisible(), "could not close exact search");
+    menu = openSliceMenu(graph, callPoint());
+    chooseSliceAction(menu, sliceMenuAction(menu, QStringLiteral("Find this function")));
+    waitFor([&] { return query->isVisible() && status->text() == QStringLiteral("1 matching call"); },
+            "slice did not reopen a closed search");
+    window.showTraceDetailsTab(window.viewPtr());
+    const auto wide = window.size();
+    window.resize(500, wide.height());
+    waitFor([&] { return window.width() <= 520; }, "could not open a narrow search workspace");
+    query->setText(QStringLiteral("root"));
+    waitFor([&] { return status->text() == QStringLiteral("2 matching calls"); }, "narrow popup requires two distinct symbols");
+    results->trigger();
+    waitFor([&] { return table->isVisible() && summary->isVisible() && table->hasFocus(); }, "compact results did not focus the table");
+    const auto compact = [&] {
+        return !table->isColumnHidden(0) && !table->isColumnHidden(1) && !table->isColumnHidden(5) &&
+            table->isColumnHidden(2) && table->isColumnHidden(3) && table->isColumnHidden(4) &&
+            table->columnWidth(0) >= 130 && table->horizontalScrollBar()->maximum() == 0 && table->window()->width() <= window.width();
+    };
+    waitFor(compact, "the compact results clipped important columns or needed horizontal scrolling");
+    require(table->currentIndex().row() == 0 && summary->text() == QStringLiteral("CPU 0 · Entry · Depth 0 · root"),
+            "compact results did not preview the first call");
+    QTest::keyClick(table, Qt::Key_Down);
+    require(table->currentIndex().row() == 1 && summary->text() == QStringLiteral("CPU 0 · Entry · Depth 1 · root.isra.0") &&
+            table->model()->index(1, 0).data().toString() == QStringLiteral("root") &&
+            table->model()->index(1, 0).data(Qt::ToolTipRole).toString().contains(QStringLiteral("root.isra.0")) &&
+            window.viewPtr()->selectedRow() == 0 && markers->markerAPos() == 0 && markers->markerBPos() == 7,
+            "previewing the next result lost the recorded symbol or navigated implicitly");
+    if (const auto preview = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !preview.isEmpty())
+        require(table->window()->grab().save(preview), "failed to save the compact results screenshot");
+    QTest::keyClick(table, Qt::Key_Escape);
+    window.resize(wide);
+    QApplication::processEvents();
+    results->trigger();
+    require(table->isVisible() && !table->isColumnHidden(2) && !table->isColumnHidden(3) && !table->isColumnHidden(4),
+            "wide results did not restore the call metadata columns");
+    QTest::keyClick(table, Qt::Key_Escape);
+    window.resize(500, wide.height());
+    kind->setCurrentText(QStringLiteral("Off-CPU: any"));
+    waitFor([&] { return status->text() == QStringLiteral("1 matching wait"); }, "compact wait fixture lost the current query");
+    results->trigger();
+    waitFor(compact, "compact wait results did not fit the key columns");
+    require(summary->text().startsWith(QStringLiteral("CPU 0 · Blocked · ")) && summary->text().contains(QStringLiteral("root")),
+            "compact wait results did not show the state and blocker");
+    QTest::keyClick(table, Qt::Key_Escape);
+    qInfo("PASS slice search: exact recorded symbol, no implicit jump, retained filters and separate wait query");
+    qInfo("PASS responsive search results: compact key columns, original symbol and metadata, keyboard preview and wide layout");
+}
+#endif
+
 void verifyFunctionSearch(KsMainWindow &window, const QString &file)
 {
     const auto *data = window.traceDataStore();
@@ -3653,6 +3812,13 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     require(searchScroll && !returnView->isVisible(), "back to view should be unavailable before a search jump");
     const auto initialRange = std::make_pair(histo->min, histo->max);
     const auto initialScroll = searchScroll->verticalScrollBar()->value();
+    query->setText(QStringLiteral("chil"));
+    waitFor([&] { return status->text() == QStringLiteral("2 matching calls"); }, "missing substring search before refining");
+    query->setText(QStringLiteral("=chil"));
+    waitFor([&] { return status->text().startsWith(QStringLiteral("No matching")); }, "exact query matched a substring");
+    query->setText(QStringLiteral("="));
+    require(!next->isEnabled() && status->text().startsWith(QStringLiteral("Enter a full function name")),
+            "empty exact query matched all calls");
     query->setText(QStringLiteral("bad match"));
     query->setText(QStringLiteral(" ChIL "));
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
@@ -6165,7 +6331,8 @@ void verifyLatestArgs(KsMainWindow &window)
     find->trigger();
     waitFor([&] { return query->hasFocus(); }, "could not focus Find for the real call");
     const auto callee = QStringLiteral("ext4_file_read_iter");
-    query->setText(callee);
+    const auto exactQuery = QLatin1Char('=') + callee;
+    query->setText(exactQuery);
     QTest::keyClick(query, Qt::Key_Return);
     waitFor([&] { return title->text() == callee && view->selectedRow() != launchRow; },
             "Find did not locate the recorded callee");
@@ -6173,9 +6340,9 @@ void verifyLatestArgs(KsMainWindow &window)
     const auto range = std::make_pair(histo->min, histo->max);
     QTest::keyClick(query, Qt::Key_Left, Qt::AltModifier);
     require(view->isVisible() && table->hasFocus() && view->selectedRow() == launchRow && back->isHidden() &&
-            query->text() == callee && range == std::make_pair(histo->min, histo->max),
+            query->text() == exactQuery && range == std::make_pair(histo->min, histo->max),
             "returning from a real call result did not restore the original row and preserve the Find context");
-    qInfo("PASS real cat capture: Events → vfs_read → Find ext4_file_read_iter → Back to Events");
+    qInfo("PASS real cat capture: Events → vfs_read → Find =ext4_file_read_iter → Back to Events");
 #endif
     qInfo("PASS latest preset: real cat vfs_read, named arguments, and kernel source preview");
 }
@@ -8260,6 +8427,13 @@ done
             window.close();
             return;
         }
+#ifdef KS_HAS_TRACE_DETAILS
+        if (option == QStringLiteral("--find-exact")) {
+            verifyFunctionMenuSearch(window);
+            window.close();
+            return;
+        }
+#endif
         if (option == QStringLiteral("--find-waits") || option == QStringLiteral("--find-waits=dense")) {
             verifyWaitSearch(window, option.endsWith(QStringLiteral("=dense")));
             window.close();

@@ -224,6 +224,10 @@ The first visit indexes a task in batches. Returning restores that task's CPU an
 
 **Find** (`Ctrl+F`) searches the whole selected task, including events outside the viewport. In **All calls**, enter part of a function name or choose a minimum duration from **Any duration**. The current entry CPU and depth filters apply. Open **Results** (or press `↓` in the search field) to see the function, time, CPU, depth, event, and duration. Click a result or select one with the arrow keys and press `Enter`. **Next** / **Previous** or `Enter` / `Shift+Enter` in the field steps through matches. Jumps leave A/B unchanged. `Esc` closes the list first, then the search bar.
 
+**Find more calls to this function:** right-click a call slice and choose **Find this function**. Find opens with `=FULL_NAME`, a case-sensitive match against the recorded symbol, including any compiler suffix hidden on the slice. Existing filters still apply. The view and selection stay put until you choose a result. To search by part of the name again, remove `=` and edit the query.
+
+**查找同一个函数的其他调用**：右键切片，点 **Find this function**，会打开查找栏并填入 `=完整函数名`。它按记录中的完整符号精确匹配，区分大小写，切片上隐藏的编译器后缀也参与匹配。原有筛选仍然生效，选中结果前不会跳转。想改回模糊查找，可去掉 `=` 再编辑名称。
+
 窄窗口仍可直接选择任务和 CPU。**Find** 把查找类型、最短耗时和时间范围移到第二行，给输入框留出空间；结果和前后跳转按钮仍在第一行。调用深度和配色收进 **View** 菜单。拉宽窗口会恢复单行布局，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
 
 中等宽度下，指针读数与平移、缩放按钮共用一行，为轨道留出更多高度。指针时间始终可见；事件摘要被省略时，悬停看全文。窗口更窄时控件会分行，保留 A/B 和差值。 At medium widths the pointer readout shares a row with pan and zoom. The timestamp stays visible; hover over a shortened event summary for the full text. Narrower windows wrap the controls without hiding A/B or the delta.
@@ -262,9 +266,13 @@ Choosing a **Find** result opens its details without moving keyboard focus out o
 
 After a search result, **Inspect**, **Locate**, `F`, a slice double-click, or **Fit this interval** changes the time range or scroll position, use **Back to view** next to **Find** (a left arrow in narrow windows). Multiple jumps share the same return point. Going back preserves the selected event, details, filters, and A/B, even after closing **Find**. Switching tasks, closing the FuncGraph Timeline, or reloading the trace clears the return point.
 
-在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。默认 **Trace time** 按事件时间排列。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序不改变匹配范围或 A/B 标记。
+在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。默认 **Trace time** 按事件时间排列。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。用方向键预览后，切换排序仍会高亮同一条结果；在结果列表中按 `Ctrl+Home` 可查看排序后的第一条。排序不改变匹配范围或 A/B 标记。
 
-Choose **Results → Order → Longest first** to put the longest calls or waits at the top. **Trace time** is the default. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Sorting does not change the matches or A/B markers.
+Choose **Results → Order → Longest first** to put the longest calls or waits at the top. **Trace time** is the default. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Changing the order keeps the row you previewed with the arrow keys highlighted; press `Ctrl+Home` in the results table to preview the first row in the new order. Sorting does not change the matches or A/B markers.
+
+窄窗口的 **Results** 优先显示名称、时间和耗时。用方向键移动结果行，列表底部会显示该行的 CPU、调用深度和入口／返回，或等待状态，并给出完整的记录符号。此时不会跳转；按 `Enter` 或单击结果才会打开。宽窗口会把这些字段分列显示。
+
+In narrow windows, **Results** prioritizes the name, time, and duration. Use the arrow keys to preview the highlighted row's CPU, depth, and entry/return event (or wait state), plus the full recorded symbol, below the list. This does not jump to the result; press `Enter` or click it to open it. Wider windows show the metadata in separate columns.
 
 ### Trace Details / 详情面板
 
