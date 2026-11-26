@@ -40,9 +40,9 @@ To record locally and inspect immediately, run this from the same checkout as yo
 ./fgcapture --raw --open-kernelshark -d 2 -o sched.dat
 ```
 
-Do not add `sudo` in front. The recorder requests elevation only for capture, including any command after `--`; KernelShark opens on success as your desktop user and uses your usual preset. The recording stays on disk; this does not generate HTML or change headless capture defaults.
+Do not add `sudo` in front. The command checks the KernelShark build and any explicit config path before requesting elevation. If the check fails, fix the reported problem or omit `--open-kernelshark` to record only. Only capture needs elevation, including any command after `--`. On success, KernelShark opens as your desktop user and uses your usual preset. The recording stays on disk; this does not generate HTML.
 
-不要在命令前加 `sudo`。只有采集会提权，包括 `--` 后指定的命令；采集成功后，KernelShark 以桌面用户身份打开，沿用该用户的预设。记录保留在磁盘上，不生成 HTML，也不改变无图形界面的默认采集方式。
+不要在命令前加 `sudo`。命令会先检查 KernelShark 是否已构建、显式指定的配置文件是否可读。若检查失败，可按提示修复，或去掉 `--open-kernelshark` 只采集。只有采集会提权，包括 `--` 后指定的命令；采集成功后，KernelShark 以桌面用户身份打开，沿用该用户的预设。记录保留在磁盘上，不生成 HTML。
 
 ### Application menu / 应用菜单
 

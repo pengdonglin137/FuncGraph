@@ -118,22 +118,40 @@ class RawDesktopCaptureTest(unittest.TestCase):
                       mock.patch.object(sys, 'argv', [str(self.root / 'fgcapture')])):
             patch.start()
             self.addCleanup(patch.stop)
+        check = mock.patch.object(capture.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0))
+        self.check_launch = check.start()
+        self.addCleanup(check.stop)
 
     def test_waits_for_sudo_then_opens_without_sudo_or_changing_the_workload(self):
         with mock.patch.object(capture.subprocess, 'Popen') as sudo, mock.patch.object(capture.os, 'execv') as viewer:
             child = sudo.return_value.__enter__.return_value
+            launcher = str(self.root / 'fgreport')
+
+            def start_capture(*_):
+                self.check_launch.assert_called_once_with([launcher, 'kernelshark', '--check-launch'])
+                return sudo.return_value
 
             def launch(*_):
                 child.wait.assert_called_once_with()
                 sudo.return_value.__exit__.assert_called_once()
 
+            sudo.side_effect = start_capture
             child.wait.return_value = 0
             viewer.side_effect = launch
             capture.main(self.arguments)
         sudo.assert_called_once_with(['/usr/bin/sudo', '--', str(self.root / 'fgcapture'),
                                       '--raw', *self.arguments[2:]])
-        launcher = str(self.root / 'fgreport')
         viewer.assert_called_once_with(launcher, [launcher, 'kernelshark', '--', str(self.output)])
+
+    def test_unavailable_viewer_does_not_start_sudo_or_the_workload(self):
+        self.check_launch.return_value = subprocess.CompletedProcess([], 2)
+        with mock.patch.object(capture.subprocess, 'Popen') as sudo, \
+                mock.patch.object(capture.os, 'execv') as viewer, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(capture.main(self.arguments), 1)
+            self.assertIn('omit --open-kernelshark to record only', errors.getvalue())
+            sudo.assert_not_called()
+            viewer.assert_not_called()
 
     def test_failed_or_interrupted_capture_never_opens_the_viewer(self):
         for status, expected in ((7, 7), (-15, 143), (KeyboardInterrupt(), 130)):
@@ -158,6 +176,7 @@ class RawDesktopCaptureTest(unittest.TestCase):
                 self.assertEqual(capture.main(arguments), 1)
                 self.assertIn(hint, errors.getvalue())
                 sudo.assert_not_called()
+        self.check_launch.assert_not_called()
 
     def test_wayland_and_launch_failure_preserve_the_recording_path(self):
         with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}, clear=True), \

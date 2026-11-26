@@ -15,7 +15,7 @@ fgreport --open sched.dat
 
 `fgcapture --raw` creates its own tracefs instance, stops it, then uses `trace-cmd extract` to write a standard container. It does not configure the top-level buffer. Capture history is limited by the per-CPU ring buffers: use a shorter capture, choose fewer events, or increase `-b KB` if events are lost. See [all raw options](cli.md#binary-kernel-capture) and the [optional KernelShark menu](../integrations/kernelshark/README.md).
 
-On a local desktop with [KernelShark already built](../integrations/kernelshark/README.md), run `./fgcapture --raw --open-kernelshark -d 2 -o sched.dat` to capture and open the file in one step. Do not prefix it with `sudo`: only capture is elevated, including any workload passed after `--`. On a remote capture host without a graphical session, save the trace there and open it on your desktop instead.
+On a local desktop with [KernelShark already built](../integrations/kernelshark/README.md), run `./fgcapture --raw --open-kernelshark -d 2 -o sched.dat` to capture and open the file in one step. Do not prefix it with `sudo`: the launcher checks the build before requesting elevation, and only capture is elevated, including any workload passed after `--`. On a remote capture host without a graphical session, save the trace there and open it on your desktop instead.
 
 Add `--function-graph -g vfs_read` only on kernels with per-instance graph roots and depth controls. Otherwise `fgcapture` refuses to capture the graph and does not fall back to the top-level buffer. To capture a raw function graph on a dedicated, otherwise idle test host whose kernel only exposes graph filters at the top level, you can use `trace-cmd` directly as root:
 

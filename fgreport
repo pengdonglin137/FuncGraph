@@ -254,6 +254,7 @@ def cmd_kernelshark(argv):
     action.add_argument('--restore-last-session', action='store_true', help='reopen the last workspace instead of a trace file')
     action.add_argument('--install-desktop', action='store_true', help='register this checkout and add desktop integration')
     action.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration and checkout registration')
+    action.add_argument('--check-launch', action='store_true', help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     if (options.install_desktop or options.uninstall_desktop) and options.trace is not None:
         parser.error('Desktop launcher registration does not take a trace file.')
@@ -261,6 +262,8 @@ def cmd_kernelshark(argv):
         parser.error('--restore-last-session does not take a trace file.')
     if options.session is not None and options.trace is not None:
         parser.error('--session does not take a trace file.')
+    if options.check_launch and options.trace is not None:
+        parser.error('--check-launch does not take a trace file.')
     if options.uninstall_desktop:
         if options.config is not None or options.preset is not None or options.no_preset:
             parser.error('--uninstall-desktop does not take config or preset options.')
@@ -293,6 +296,8 @@ def cmd_kernelshark(argv):
             parser.error(f'Cannot read config: {config}')
         config = os.path.realpath(config)
         env['FG_CONFIG'] = config
+    if options.check_launch:
+        return 0
     if options.install_desktop:
         if not os.path.isfile(launcher):
             parser.error(f'Cannot find the FuncGraph launcher: {launcher}')

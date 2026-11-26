@@ -541,6 +541,18 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertIn('Build it first: bash', process.stderr)
         self.assertIn(str(build), process.stderr)
 
+    def test_capture_preflight_validates_bundle_and_config_without_starting_the_gui(self):
+        process = self.run_launch('--check-launch')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(process.stdout, '')
+        process = self.run_launch('--check-launch', '--config', 'missing.ini')
+        self.assertEqual(process.returncode, 2)
+        self.assertIn('Cannot read config', process.stderr)
+        self.plugin.unlink()
+        process = self.run_launch('--check-launch')
+        self.assertEqual(process.returncode, 2)
+        self.assertIn('Bundled KernelShark is unavailable', process.stderr)
+
     def test_desktop_registration_enables_installed_launcher_from_any_directory(self):
         self.use_fake_desktop_tools(include_desktop=False)
         launch, _ = self.installed_launcher()
@@ -550,6 +562,9 @@ class KernelSharkLaunchTest(unittest.TestCase):
 
         process = self.run_launch('--install-desktop', '--no-preset')
         self.assertEqual(process.returncode, 0, process.stderr)
+        process = launch('--check-launch')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(process.stdout, '')
         process = launch('--', self.trace.name)
         self.assertEqual(process.returncode, 0, process.stderr)
         args, env = json.loads(process.stdout)

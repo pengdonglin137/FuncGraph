@@ -361,6 +361,15 @@ def capture_and_open_kernelshark(arguments, output):
     if not launcher:
         raise OSError('fgreport not found; run ./fgcapture from a FuncGraph checkout with KernelShark built')
     launcher = str(launcher)
+    try:
+        check = subprocess.run([launcher, 'kernelshark', '--check-launch'])
+    except KeyboardInterrupt:
+        return 130
+    except OSError as error:
+        raise OSError(f'cannot check KernelShark before capture: {error}') from error
+    if check.returncode:
+        raise OSError('KernelShark is not ready; capture did not start. '
+                      'Fix the launcher error or omit --open-kernelshark to record only')
     capture_entry = str(Path(sys.argv[0]).absolute())
     with subprocess.Popen([sudo, '--', capture_entry, *arguments]) as process:
         try:
