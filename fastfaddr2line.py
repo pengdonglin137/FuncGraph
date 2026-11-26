@@ -6,6 +6,7 @@ import subprocess
 import argparse
 import time
 import bisect
+import select
 from collections import defaultdict
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
@@ -52,7 +53,7 @@ def log(message, verbose_flag):
         millis = int((time.time() % 1) * 1000)
         print(f"[{timestamp}.{millis:03d}] {message}", file=sys.stderr)
 
-def shorten_path(path, kernel_src_root, basename_only=False, path_prefix=None):
+def shorten_path(path, kernel_src_root, basename_only=False, path_prefix=None, cwd=None):
     """Convert absolute path to relative path based on kernel source root
 
     参数：
@@ -96,7 +97,7 @@ def shorten_path(path, kernel_src_root, basename_only=False, path_prefix=None):
                 # 相对路径：尝试多种方式匹配
 
                 # 方式1：作为当前工作目录的子目录
-                abs_prefix = os.path.abspath(prefix_norm)
+                abs_prefix = os.path.abspath(os.path.join(cwd or '', prefix_norm))
                 if path.startswith(abs_prefix):
                     rel_path = path[len(abs_prefix):].lstrip("/")
                     if basename_only:
@@ -409,73 +410,79 @@ def find_matching_symbol(func_name, offset, length, symbol_by_name, sections, ve
         log(f"No matching symbol found for {func_name}+0x{offset:x} (search took {elapsed:.2f}ms)", verbose)
     return None
 
-def start_addr2line(executable, cross_compile="", verbose=False):
-    # type: (str, str, bool) -> subprocess.Popen
-    # 构建addr2line命令
-    prefix = cross_compile if cross_compile else ""
-    addr2line_cmd = prefix + "addr2line"
-    
-    cmd = [
-        addr2line_cmd,
-        "--functions",
-        "--pretty-print",
-        "--inlines",
-        "--addresses",
-        f"--exe={executable}"
-    ]
-    
-    log(f"Starting addr2line: {' '.join(cmd)}", verbose)
-    start_time = time.time()
-    
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1
-    )
-    
-    elapsed = (time.time() - start_time) * 1000
-    log(f"addr2line process started in {elapsed:.2f}ms", verbose)
-    return proc
+class Addr2Line:
+    """One symbolizer, with address-delimited and time-bounded queries."""
 
-def get_kernel_src_root(proc, start_addr, verbose=False):
+    _header = re.compile(rb'^0x([0-9a-fA-F]+): ')
+    _limit = 64 * 1024
+
+    def __init__(self, executable, cross_compile='', verbose=False, *, env=None, cwd=None):
+        prefix = cross_compile + '-' if cross_compile and not cross_compile.endswith('-') else cross_compile
+        command = [prefix + 'addr2line', '--functions', '--pretty-print', '--inlines', '--addresses',
+                   f'--exe={executable}']
+        log(f"Starting addr2line: {' '.join(command)}", verbose)
+        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     bufsize=0, env=env, cwd=cwd)
+        self.poller = select.poll()
+        self.poller.register(self.proc.stdout, select.POLLIN)
+        self.buffer = b''
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        self.proc.kill()
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+        self.proc.wait()
+
+    def query(self, address, timeout=8):
+        """Read exactly one query, draining through the marker even on an unknown address."""
+        self.proc.stdin.write(f'{address:x}\n0\n'.encode('ascii'))
+        deadline = time.monotonic() + timeout
+        lines = []
+        started = False
+        size = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('addr2line timed out')
+            line, newline, tail = self.buffer.partition(b'\n')
+            if not newline:
+                if size + len(self.buffer) >= self._limit:
+                    raise ValueError('addr2line response is too large')
+                if not self.poller.poll(max(1, int(remaining * 1000))):
+                    continue
+                chunk = self.proc.stdout.read(4096)
+                if not chunk:
+                    raise EOFError('addr2line exited before completing the response')
+                self.buffer += chunk
+                continue
+            self.buffer = tail
+            size += len(line) + 1
+            if size > self._limit:
+                raise ValueError('addr2line response is too large')
+            header = self._header.match(line)
+            if header:
+                observed = int(header[1], 16)
+                if started and observed == 0:
+                    return lines
+                if started or observed != address:
+                    raise ValueError('unexpected addr2line response address')
+                started = True
+                line = line[header.end():]
+            if started and line.strip():
+                lines.append(line.decode('utf-8', 'replace').rstrip())
+
+def get_kernel_src_root(resolver, start_addr, verbose=False):
     """通过分析start_kernel的addr2line输出来获取内核源码根目录"""
     log(f"使用start_kernel地址0x{start_addr:x}检测内核源码根目录", verbose)
     start_time = time.time()
     
-    # 发送地址和哨兵值
-    proc.stdin.write(f"{start_addr:x}\n")
-    proc.stdin.write(",\n")
-    proc.stdin.flush()
-    log(f"已发送start_kernel地址0x{start_addr:x}和哨兵','到addr2line", verbose)
-    
-    # 读取输出
-    output_lines = []
-    max_lines = 100
-    
-    for _ in range(max_lines):
-        line = proc.stdout.readline()
-        if not line:
-            break
-            
-        line_stripped = line.rstrip()
-        if not line_stripped:
-            continue
-            
-        log(f"读取行: {line_stripped}", verbose)
-        
-        # 检查终止条件
-        if (line_stripped == "?? ??:0" or 
-            line_stripped == "," or 
-            re.match(r'^0x00*: ', line_stripped)):
-            log(f"遇到终止行: {line_stripped}", verbose)
-            break
-            
-        # 移除开头的地址部分
-        cleaned_line = re.sub(r'^0x[0-9a-fA-F]+: ', '', line_stripped)
-        output_lines.append(cleaned_line)
+    output_lines = resolver.query(start_addr)
     
     elapsed = (time.time() - start_time) * 1000
     log(f"获取内核源码根目录输出耗时 {elapsed:.2f}ms", verbose)
@@ -565,84 +572,31 @@ def get_kernel_src_root(proc, start_addr, verbose=False):
     log("无法确定内核源码根目录", verbose)
     return ""
 
-def resolve_addresses(proc, addr_specs_and_addrs, kernel_src_root, options):
+def format_locations(lines, kernel_src_root, options, cwd=None):
+    output_lines = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        match = re.fullmatch(r'(\(inlined by\) )?(.+?) at (.+):([0-9]+)(?:\s+\(discriminator [0-9]+\))?', line)
+        if match:
+            prefix, func_name, file_path, line_num = match.groups()
+            path = shorten_path(file_path, kernel_src_root, options.basenames, options.path_prefix, cwd)
+            output_lines.append(f"{' ' + prefix if prefix else ''}{func_name} at {path}:{line_num}")
+        elif not line.startswith('(inlined by)'):
+            output_lines.append(line)
+    return output_lines
+
+
+def resolve_addresses(resolver, addr_specs_and_addrs, kernel_src_root, options):
     """使用addr2line逐个解析地址，用空行分隔结果"""
     for i, (addr_spec, addr) in enumerate(addr_specs_and_addrs):
         log(f"处理地址 {i+1}/{len(addr_specs_and_addrs)}: {addr_spec} -> 0x{addr:x}", options.verbose)
         start_time = time.time()
         
-        # 发送地址
-        proc.stdin.write(f"{addr:x}\n")
-        proc.stdin.flush()
-        log(f"已发送地址0x{addr:x}到addr2line", options.verbose)
-        
-        # 发送哨兵值
-        proc.stdin.write(",\n")
-        proc.stdin.flush()
-        log("已发送哨兵','到addr2line", options.verbose)
-        
-        # 读取输出
-        output_lines = []
-        raw_lines = []
-        max_lines = 100
-        
-        for _ in range(max_lines):
-            line = proc.stdout.readline()
-            if not line:
-                break
-                
-            line_stripped = line.rstrip()
-            if not line_stripped:
-                continue
-                
-            log(f"读取行: {line_stripped}", options.verbose)
-            
-            # 检查终止条件
-            if (line_stripped == "?? ??:0" or 
-                line_stripped == "," or 
-                re.match(r'^0x00*: ', line_stripped)):
-                log(f"遇到终止行: {line_stripped}", options.verbose)
-                break
-                
-            # 移除开头的地址部分
-            cleaned_line_raw = re.sub(r'^0x[0-9a-fA-F]+: ', '', line_stripped)
-            raw_lines.append(cleaned_line_raw)
-        
+        output_lines = format_locations(resolver.query(addr), kernel_src_root, options)
         elapsed = (time.time() - start_time) * 1000
         log(f"获取0x{addr:x}的输出耗时 {elapsed:.2f}ms", options.verbose)
-
-        # 处理raw_lines，清理路径
-        # addr2line --pretty-print 的输出格式是: 函数名 at 路径:行号
-        # 我们需要清理路径部分
-        output_lines = []
-
-        for line in raw_lines:
-            line = line.strip()
-            if not line:
-                continue
-
-            # 检查是否是内联函数行
-            if line.startswith('(inlined by)'):
-                # 格式: (inlined by) 函数名 at 路径:行号
-                match = re.match(r'\(inlined by\) (.+?) at (.+):([0-9]+)(?:\s+\(discriminator [0-9]+\))?$', line)
-                if match:
-                    func_name = match.group(1)
-                    file_path = match.group(2)
-                    line_num = match.group(3)
-                    cleaned_path = shorten_path(file_path, kernel_src_root, options.basenames, options.path_prefix)
-                    output_lines.append(f" (inlined by) {func_name} at {cleaned_path}:{line_num}")
-            else:
-                # 普通函数行: 函数名 at 路径:行号
-                match = re.match(r'(.+?) at (.+):([0-9]+)(?:\s+\(discriminator [0-9]+\))?$', line)
-                if match:
-                    func_name = match.group(1)
-                    file_path = match.group(2)
-                    line_num = match.group(3)
-                    cleaned_path = shorten_path(file_path, kernel_src_root, options.basenames, options.path_prefix)
-                    output_lines.append(f"{func_name} at {cleaned_path}:{line_num}")
-                else:
-                    # 如果不匹配，保持原样（可能是错误信息）
-                    output_lines.append(line)
 
         # 打印地址规范头
         print(f"{addr_spec}:")
@@ -664,8 +618,7 @@ def resolve_addresses(proc, addr_specs_and_addrs, kernel_src_root, options):
         if i < len(addr_specs_and_addrs) - 1:
             print()
 
-def _find_source_file(file_path, kernel_src_root, options):
-    # type: (str, str, object) -> str or None
+def _find_source_file(file_path, kernel_src_root, options, cwd=None):
     """Search for a source file in multiple possible locations.
 
     Returns the found file path, or None if not found.
@@ -690,7 +643,7 @@ def _find_source_file(file_path, kernel_src_root, options):
                         if rel_file not in search_paths:
                             search_paths.append(rel_file)
                 else:
-                    abs_prefix = os.path.abspath(prefix)
+                    abs_prefix = os.path.abspath(os.path.join(cwd or '', prefix))
                     if file_path.startswith(abs_prefix):
                         rel_file = file_path[len(abs_prefix):].lstrip("/")
                         if rel_file not in search_paths:
@@ -752,12 +705,12 @@ def _find_source_file(file_path, kernel_src_root, options):
         search_paths.extend(additional_paths)
 
     for path in search_paths:
+        path = os.path.join(cwd or '', path)
         if os.path.exists(path):
             return path
     return None
 
-def _print_code_context(full_path, line_num):
-    # type: (str, int) -> None
+def _print_code_context(full_path, line_num, output=None):
     """Print source code context around a specific line."""
     with open(full_path, "r") as f:
         all_lines = f.readlines()
@@ -770,12 +723,12 @@ def _print_code_context(full_path, line_num):
     for j in range(start, end):
         if j + 1 == line_num:
             # 当前行：使用 >行号< 格式
-            print(f">{j+1}<\t{all_lines[j].rstrip()}")
+            print(f">{j+1}<\t{all_lines[j].rstrip()}", file=output)
         else:
             # 非当前行：行号前后加空格
-            print(f" {j+1} \t{all_lines[j].rstrip()}")
+            print(f" {j+1} \t{all_lines[j].rstrip()}", file=output)
 
-def print_source_code(lines, kernel_src_root, options):
+def print_source_code(lines, kernel_src_root, options, *, output=None, cwd=None):
     """以对齐格式打印源码上下文"""
     if not lines:
         return
@@ -820,27 +773,27 @@ def print_source_code(lines, kernel_src_root, options):
         processed_locations.add(location_key)
 
         # 打印函数信息和位置行
-        cleaned_path = shorten_path(file_path, kernel_src_root, options.basenames, options.path_prefix)
+        cleaned_path = shorten_path(file_path, kernel_src_root, options.basenames, options.path_prefix, cwd)
         if is_inline:
-            print(f" (inlined by) {func_name} at {cleaned_path}:{line_num}")
+            print(f" (inlined by) {func_name} at {cleaned_path}:{line_num}", file=output)
         else:
-            print(f"{func_name} at {cleaned_path}:{line_num}")
+            print(f"{func_name} at {cleaned_path}:{line_num}", file=output)
 
         # 尝试显示源码
         try:
-            full_path = _find_source_file(file_path, kernel_src_root, options)
+            full_path = _find_source_file(file_path, kernel_src_root, options, cwd)
 
             if not full_path:
-                print(f"  源文件未找到: {file_path}")
+                print(f"  源文件未找到: {file_path}", file=output)
                 continue
 
-            _print_code_context(full_path, line_num)
+            _print_code_context(full_path, line_num, output)
 
         except Exception as e:
-            print(f"  读取源码出错: {str(e)}")
+            print(f"  读取源码出错: {str(e)}", file=output)
 
         # 添加空行分隔不同位置
-        print()
+        print(file=output)
 
 def main():
     # 解析参数
@@ -864,22 +817,6 @@ def main():
     except Exception as e:
         print(f"加载ELF数据出错: {str(e)}", file=sys.stderr)
         sys.exit(1)
-    
-    # 启动addr2line进程
-    try:
-        proc = start_addr2line(executable, cross_compile, options.verbose)
-    except FileNotFoundError:
-        print(f"错误: 未找到{cross_compile}addr2line。请安装binutils。", file=sys.stderr)
-        sys.exit(1)
-    
-    # 查找start_kernel地址以检测源码根目录
-    kernel_src_root = ""
-    if "start_kernel" in symbol_by_name:
-        start_sym = symbol_by_name["start_kernel"][0]
-        kernel_src_root = get_kernel_src_root(proc, start_sym.addr, options.verbose)
-        log(f"检测到内核源码根目录: {kernel_src_root}", options.verbose)
-    else:
-        log("未找到start_kernel符号用于源码根目录检测", options.verbose)
     
     # 处理每个地址规范
     addr_specs_and_addrs = []
@@ -933,17 +870,19 @@ def main():
     
     # Resolve addresses using addr2line
     if addr_specs_and_addrs:
-        resolve_addresses(proc, addr_specs_and_addrs, kernel_src_root, options)
+        try:
+            with Addr2Line(executable, cross_compile, options.verbose) as resolver:
+                start_kernel = symbol_by_name.get('start_kernel')
+                kernel_src_root = get_kernel_src_root(resolver, start_kernel[0].addr, options.verbose) if start_kernel else ''
+                resolve_addresses(resolver, addr_specs_and_addrs, kernel_src_root, options)
+        except FileNotFoundError:
+            print(f"错误: 未找到{cross_compile}addr2line。请安装binutils。", file=sys.stderr)
+            sys.exit(1)
+        except (OSError, EOFError, ValueError) as error:
+            print(f"addr2line: {error}", file=sys.stderr)
+            sys.exit(1)
     else:
         log("No valid addresses to resolve", options.verbose)
-
-    # Cleanup
-    try:
-        proc.stdin.close()
-        proc.terminate()
-        proc.wait(timeout=1)
-    except:
-        pass
 
     # Record script completion time
     total_elapsed = (time.time() - start_time) * 1000

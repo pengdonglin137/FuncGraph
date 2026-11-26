@@ -96,11 +96,91 @@ class FgreportTest(unittest.TestCase):
                                  input=''.join(json.dumps(request) + '\n' for request in requests),
                                  capture_output=True, text=True, timeout=10, check=True)
         catalog, default, selected, unknown, no_preset = map(json.loads, process.stdout.splitlines())
-        self.assertEqual(catalog, {'id': 0, 'presets': ['alpha', 'beta'], 'default': 'beta'})
+        self.assertEqual(catalog, {'id': 0, 'presets': ['alpha', 'beta'], 'default': 'beta', 'config_path': self.env['FG_CONFIG']})
         self.assertEqual(default, {'id': 1, 'source': [], 'caller_source': []})
         self.assertEqual(selected, {'id': 2, 'source': [], 'caller_source': []})
         self.assertIn("preset 'unknown'", unknown['error'])
         self.assertEqual(no_preset, {'id': 4, 'source': [], 'caller_source': []})
+
+    def test_kernelshark_source_frames(self):
+        from fglib.kernelshark import source_frames
+
+        frames = source_frames('f+0x0/0x12:\nf at file.c:52\n 51 \t\tint x;\n'
+                               '>52<\t\treturn x < 2;\n(inlined by) main at root.c:3\n')
+        self.assertEqual([frame['line'] for frame in frames], [52, 3])
+        self.assertIn('return</span> x &lt;', frames[0]['code'][1][1])
+        self.assertTrue(frames[0]['code'][0][1].startswith('    '))
+        self.assertEqual(frames[1]['code'], [])
+
+    def test_kernelshark_reuses_symbols_and_recovers_source_worker(self):
+        try:
+            import fastfaddr2line as resolver
+        except ImportError:
+            self.skipTest('pyelftools is not installed')
+        from fglib import kernelshark
+
+        image = os.path.join(self.tmp.name, 'vmlinux')
+        with open(image, 'w'), open(self.env['FG_CONFIG'], 'w', encoding='utf-8') as config_file:
+            config_file.write(f'[preset test]\nvmlinux = {image}\nkernel-src = {self.tmp.name}\n'
+                              'path-prefix = /build/kernel\nentry-offset = 4\nno-btf = true\n')
+        with open(os.path.join(self.tmp.name, 'fixture.c'), 'w', encoding='utf-8') as source:
+            source.write('int caller(void) {\n    return 1;\n}\n')
+        old, replacement, after_idle = mock.Mock(), mock.Mock(), mock.Mock()
+        old.query.side_effect = [['child at /build/kernel/fixture.c:1'], TimeoutError()]
+        replacement.query.return_value = ['caller at /build/kernel/fixture.c:2']
+        after_idle.query.return_value = ['other at /build/kernel/fixture.c:3']
+        with mock.patch.object(resolver, 'Addr2Line', side_effect=[old, replacement, after_idle]) as start, \
+                mock.patch.object(resolver, 'load_elf_data', return_value=({}, {}, None)) as load, \
+                mock.patch.object(resolver, 'find_matching_symbol', side_effect=[(16, '.text', 20), (32, '.text', 40),
+                                                                                (32, '.text', 40), (48, '.text', 52)]) as match, \
+                mock.patch.object(kernelshark, 'Timer') as timer, \
+                mock.patch.object(kernelshark.time, 'monotonic', return_value=800.0) as clock:
+            metadata = kernelshark.Metadata(self.env['FG_CONFIG'], 'test')
+            self.addCleanup(metadata.close)
+            request = {'function': 'child', 'return_site': 'caller+0x8/0x10'}
+            first = metadata.inspect(request)
+            self.assertEqual(first['source'][0]['location'], 'child at fixture.c:1')
+            self.assertEqual(first['caller_source'], [])
+            self.assertIn('timed out', first['error'])
+            self.assertEqual([call.args[0] for call in old.query.call_args_list], [20, 40])
+            old.close.assert_called_once()
+            second = metadata.inspect(request)
+            self.assertNotIn('error', second)
+            self.assertEqual(second['source'], first['source'])
+            caller = second['caller_source'][0]
+            self.assertEqual(caller['location'], 'caller at fixture.c:2')
+            self.assertIn('return</span>', caller['code'][1][1])
+            self.assertEqual([call.kwargs['entry_offset'] for call in match.call_args_list], [4, 0, 0])
+            self.assertEqual(start.call_count, 2)
+            replacement.query.assert_called_once_with(40)
+            interval, expire, args = timer.call_args.args
+            clock.return_value += interval + 0.1
+            expire(*args)
+            replacement.close.assert_called_once()
+            self.assertEqual(metadata.inspect(request), second)
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(metadata.inspect({'function': 'other'})['source'][0]['line'], 3)
+            self.assertEqual(start.call_count, 3)
+            load.assert_called_once_with(image)
+            metadata.close()
+            after_idle.close.assert_called_once()
+
+    def test_kernelshark_closes_each_preset_session(self):
+        from fglib import kernelshark
+
+        requests = [{'id': index, 'op': 'inspect', 'preset': preset}
+                    for index, preset in enumerate(('one', 'one', 'two'))]
+        stdin = ''.join(json.dumps(request) + '\n' for request in requests)
+        sessions = [mock.Mock(), mock.Mock()]
+        for session in sessions:
+            session.inspect.return_value = {}
+        with mock.patch.object(kernelshark, 'Metadata', side_effect=sessions) as metadata, \
+                mock.patch('sys.stdin', stdin.splitlines()), mock.patch('sys.stdout'):
+            kernelshark.serve(lambda: self.env['FG_CONFIG'], lambda: None)
+        self.assertEqual([call.args[1] for call in metadata.call_args_list], ['one', 'two'])
+        self.assertEqual([session.inspect.call_count for session in sessions], [2, 1])
+        for session in sessions:
+            session.close.assert_called_once()
 
     def test_passthrough_and_large_offline_default(self):
         command = self.command('t.txt', '--', '--pid', '7')

@@ -35,6 +35,42 @@ def table(entries, sec_end=0x2000):
 
 
 @unittest.skipIf(ff is None, 'fastfaddr2line not importable (pyelftools?)')
+class SymbolizerTest(unittest.TestCase):
+    def test_response_framing(self):
+        script = '''
+import sys
+for line in sys.stdin:
+    address = int(line, 16)
+    print(f"0x{address:x}: {'inner at /src/entry.c:3' if address else '?? ??:0'}", flush=True)
+    print(' (inlined by) outer at /src/entry.c:9', flush=True)
+'''
+        with patch.object(ff.subprocess, 'Popen', side_effect=self.symbolizer(script, subprocess.Popen)):
+            with ff.Addr2Line('unused') as resolver:
+                self.assertEqual(resolver.query(0)[0], '?? ??:0')
+                self.assertEqual(resolver.query(42), ['inner at /src/entry.c:3', ' (inlined by) outer at /src/entry.c:9'])
+                self.assertEqual(resolver.query(7)[0], 'inner at /src/entry.c:3')
+
+    def test_bad_response_reaps_child(self):
+        cases = [
+            ('import time; time.sleep(30)', TimeoutError),
+            ('pass', (EOFError, BrokenPipeError)),
+            ('print("X" * 65537, flush=True)', ValueError),
+        ]
+        for script, error in cases:
+            with self.subTest(error=error), \
+                    patch.object(ff.subprocess, 'Popen', side_effect=self.symbolizer(script, subprocess.Popen)):
+                with self.assertRaises(error), ff.Addr2Line('unused') as resolver:
+                    resolver.query(42, timeout=1)
+                self.assertIsNotNone(resolver.proc.poll())
+
+    @staticmethod
+    def symbolizer(script, popen):
+        def start(_command, **kwargs):
+            return popen([sys.executable, '-c', script], **kwargs)
+        return start
+
+
+@unittest.skipIf(ff is None, 'fastfaddr2line not importable (pyelftools?)')
 class MatchTest(unittest.TestCase):
     def setUp(self):
         # foo: 0x1000-0x1100, foo_alias at same addr, bar.isra.0: 0x1100-0x1180, dup twice with different sizes
