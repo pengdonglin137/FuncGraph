@@ -1414,8 +1414,9 @@ class FunctionDetails : public QWidget {
 public:
     explicit FunctionDetails(KsMainWindow *window, DisplayPreferences &display, std::function<bool(ssize_t)> selectFrame,
                              std::function<void()> locateSelection, std::function<void()> showFilteredSelection,
-                             std::function<void(ssize_t)> inspectWaitCall, std::function<void()> returnToWait)
-        : QWidget(window), window(window), selectFrame(std::move(selectFrame))
+                             std::function<void(ssize_t)> inspectWaitCall, std::function<void()> returnToWait,
+                             std::function<void()> fitSelection)
+        : QWidget(window), window(window), selectFrame(std::move(selectFrame)), fitSelection(std::move(fitSelection))
     {
         setObjectName(QStringLiteral("funcgraph-function-details"));
         auto *layout = new QVBoxLayout(this);
@@ -1483,7 +1484,11 @@ public:
         locateButton->setIcon(style()->standardIcon(QStyle::SP_ArrowUp));
         locateButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         locateButton->setAccessibleName(QStringLiteral("Locate selection on timeline"));
+#ifdef KS_HAS_TIMELINE_KEYS
+        locateButton->setToolTip(QStringLiteral("Locate the inspected call or wait on the timeline. Press F in the details text to fit it without leaving the pane."));
+#else
         locateButton->setToolTip(QStringLiteral("Locate the inspected call or wait on the timeline"));
+#endif
         connect(locateButton, &QToolButton::clicked, this, std::move(locateSelection));
         headerActions->addWidget(locateButton);
         eventButton = new QToolButton(header);
@@ -2268,6 +2273,24 @@ private:
 
     bool eventFilter(QObject *object, QEvent *event) override
     {
+#ifdef KS_HAS_TIMELINE_KEYS
+        if (event->type() == QEvent::KeyPress && qobject_cast<QTextBrowser *>(object)) {
+            auto *timeline = window->graphPtr();
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (timeline->isVisible() && !timeline->isBusy()) {
+                if (key->key() == Qt::Key_F && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+                    if (!key->isAutoRepeat())
+                        fitSelection();
+                    key->accept();
+                    return true;
+                }
+                if (timeline->glPtr()->handleTimelineKey(key, true)) {
+                    key->accept();
+                    return true;
+                }
+            }
+        }
+#endif
         if (object == header && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)) {
             const auto margins = headerBar->contentsMargins();
             const int available = header->contentsRect().width() - margins.left() - margins.right();
@@ -2407,7 +2430,7 @@ private:
             .arg(heading.toHtmlEscaped(), message.toHtmlEscaped()));
     }
 
-    static QTextBrowser *makePane(QWidget *parent, const char *label, const char *objectName, bool code = false)
+    QTextBrowser *makePane(QWidget *parent, const char *label, const char *objectName, bool code = false)
     {
         auto *pane = new QTextBrowser(parent);
         pane->setObjectName(QString::fromLatin1(objectName));
@@ -2418,10 +2441,13 @@ private:
         pane->document()->setDocumentMargin(code ? 8 : 7);
         if (code)
             pane->setLineWrapMode(QTextEdit::NoWrap);
+#ifdef KS_HAS_TIMELINE_KEYS
+        pane->installEventFilter(this);
+#endif
         return pane;
     }
 
-    static QTextBrowser *addPane(QTabWidget *tabs, const char *label, const char *objectName)
+    QTextBrowser *addPane(QTabWidget *tabs, const char *label, const char *objectName)
     {
         auto *pane = makePane(tabs, label, objectName);
         tabs->addTab(pane, QString::fromLatin1(label));
@@ -2929,6 +2955,7 @@ private:
 
     KsMainWindow *window;
     std::function<bool(ssize_t)> selectFrame;
+    std::function<void()> fitSelection;
     std::vector<CallNavigation> stackTrail;
     std::optional<DirectCalls> directCalls;
     std::optional<StackPages> stackPages;
@@ -3327,8 +3354,9 @@ public:
         setObjectName(QString::fromLatin1(timelineName));
 #ifdef KS_HAS_TRACE_DETAILS
         details = new FunctionDetails(window, displayPreferences, [this](ssize_t row) { return revealStackFrame(row); },
-                                      [this] { focusInspection(true); }, [this] { showFilteredInspection(); },
-                                      [this](ssize_t row) { inspectWaitCall(row); }, [this] { returnToWait(); });
+                                      [this] { focusInspection(InspectionFocus::Locate); }, [this] { showFilteredInspection(); },
+                                      [this](ssize_t row) { inspectWaitCall(row); }, [this] { returnToWait(); },
+                                      [this] { focusInspection(InspectionFocus::DetailsFit); });
         window->addTraceDetailsTab(details, QString::fromLatin1("Selection Details"));
 #endif
         controls = new QToolBar(QStringLiteral("FuncGraph Timeline"), window);
@@ -3505,7 +3533,7 @@ public:
 #if defined(KS_HAS_TIMELINE_SELECTION_FIT) && defined(KS_HAS_TRACE_DETAILS)
         connect(graph, &KsGLWidget::fitTimelineSelection, this, [this](bool &handled) {
             if (!handled)
-                handled = focusInspection(false);
+                handled = focusInspection(InspectionFocus::TimelineFit);
         }, Qt::DirectConnection);
 #endif
         connect(window->graphPtr(), &KsTraceGraph::prepareTaskContextMenu, this,
@@ -6163,13 +6191,15 @@ private:
             }
             depth->setCurrentIndex(best);
         }
-        focusInspection(true);
+        focusInspection(InspectionFocus::Locate);
     }
 
-    bool focusInspection(bool fromDetails)
+    enum class InspectionFocus { TimelineFit, DetailsFit, Locate };
+
+    bool focusInspection(InspectionFocus mode)
     {
         const auto track = inspectionTrack();
-        if (!track || (!fromDetails && !picked) || window->graphPtr()->isBusy())
+        if (!track || (mode == InspectionFocus::TimelineFit && !picked) || window->graphPtr()->isBusy())
             return false;
         const auto &inspection = *lastInspection;
         const auto *filterMessage = inspection.wait ? "The CPU filter hides this wait in the timeline."
@@ -6180,7 +6210,7 @@ private:
         }
         if (window->statusBar()->currentMessage() == QLatin1String(filterMessage))
             window->statusBar()->clearMessage();
-        if (fromDetails) {
+        if (mode == InspectionFocus::Locate) {
             fitIfNeeded(inspection.range);
             picked = inspection.range;
             selected = inspection.eventRow;

@@ -50,3 +50,5 @@
 0050-reuse-events-filter-projections.patch
 0051-compact-dense-events-row-mappings.patch
 0052-specialize-first-events-type-filter.patch
+0053-wrap-timeline-marker-controls-in-narrow-windows.patch
+0054-keep-events-search-field-readable-in-narrow-windows.patch

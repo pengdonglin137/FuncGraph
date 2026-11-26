@@ -1,0 +1,145 @@
+diff --git a/src/KsDualMarker.cpp b/src/KsDualMarker.cpp
+index de457c6a2a2f..9b91cd5bf3fd 100644
+--- a/src/KsDualMarker.cpp
++++ b/src/KsDualMarker.cpp
+@@ -276,11 +276,9 @@ KsGraphMark &KsDualMarkerSM::getMarker(DualMarkerState s)
+ /** Position all buttons and labels of the Dual Marker in a toolbar. */
+ void KsDualMarkerSM::placeInToolBar(QToolBar *tb)
+ {
+-	tb->addWidget(new QLabel("   "));
+ 	tb->addWidget(&_buttonA);
+ 	tb->addWidget(&_labelMA);
+ 	tb->addSeparator();
+-	tb->addWidget(new QLabel("   "));
+ 	tb->addWidget(&_buttonB);
+ 	tb->addWidget(&_labelMB);
+ 	tb->addSeparator();
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+index a006bd710f07..52c50e307e48 100644
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -185,7 +185,10 @@ private:
+ KsTraceGraph::KsTraceGraph(QWidget *parent)
+ : KsWidgetsLib::KsDataWidget(parent),
+   _pointerBar(this),
+-  _navigationBar(this),
++  _navigationControls(this),
++  _navigationRows(QBoxLayout::LeftToRight, &_navigationControls),
++  _navigationBar(&_navigationControls),
++  _markerBar(&_navigationControls),
+   _cpuTracksAction(this),
+   _collapsedCpuHint(this),
+   _zoomInButton("+", this),
+@@ -219,9 +222,19 @@ KsTraceGraph::KsTraceGraph(QWidget *parent)
+ 	_pointerBar.setMaximumHeight(FONT_HEIGHT * 1.75);
+ 	_pointerBar.setOrientation(Qt::Horizontal);
+ 
++	_navigationControls.setObjectName(QStringLiteral("trace-navigation-controls"));
++	_navigationRows.setContentsMargins(0, 0, 0, 0);
++	_navigationRows.setSpacing(2);
++	_navigationRows.setSizeConstraint(QLayout::SetNoConstraint);
++	_navigationBar.setObjectName(QStringLiteral("trace-navigation-tools"));
+ 	_navigationBar.setMaximumHeight(FONT_HEIGHT * 1.75);
+-	_navigationBar.setMinimumWidth(FONT_WIDTH * 90);
+ 	_navigationBar.setOrientation(Qt::Horizontal);
++	_markerBar.setObjectName(QStringLiteral("trace-marker-tools"));
++	_markerBar.setMaximumHeight(_navigationBar.maximumHeight());
++	_markerBar.setOrientation(Qt::Horizontal);
++	_navigationRows.addWidget(&_navigationBar, 0, Qt::AlignLeft);
++	_navigationRows.addWidget(&_markerBar, 0, Qt::AlignLeft);
++	_navigationRows.addStretch(1);
+ 	_cpuTracksAction.setObjectName(QStringLiteral("trace-cpu-tracks"));
+ 	_cpuTracksAction.setCheckable(true);
+ 	_navigationBar.addAction(&_cpuTracksAction);
+@@ -307,7 +320,7 @@ KsTraceGraph::KsTraceGraph(QWidget *parent)
+ 		this,			&KsTraceGraph::_quickZoomOut);
+ 
+ 	_layout.addWidget(&_pointerBar);
+-	_layout.addWidget(&_navigationBar);
++	_layout.addWidget(&_navigationControls);
+ 	auto *plotLayout = new QVBoxLayout;
+ 	plotLayout->setSpacing(0);
+ 	plotLayout->addWidget(_timeRuler);
+@@ -340,9 +353,9 @@ void KsTraceGraph::loadData(KsDataStore *data, bool resetPlots)
+ void KsTraceGraph::setMarkerSM(KsDualMarkerSM *m)
+ {
+ 	_mState = m;
+-	_navigationBar.addSeparator();
+-	_mState->placeInToolBar(&_navigationBar);
++	_mState->placeInToolBar(&_markerBar);
+ 	_glWindow.setMarkerSM(m);
++	_updateNavigationRows();
+ }
+ 
+ /** Reset (empty) the widget. */
+@@ -740,6 +753,24 @@ void KsTraceGraph::_movePlotSurface()
+ 	_glWindow.move(0, top);
+ }
+ 
++int KsTraceGraph::_updateNavigationRows()
++{
++	const int navigationWidth = _navigationBar.sizeHint().width();
++	const int markerWidth = _markerBar.sizeHint().width();
++	const int minWidth = qMax(navigationWidth, markerWidth);
++	const int available = width() - _layout.contentsMargins().left() - _layout.contentsMargins().right();
++	const bool wide = available >= navigationWidth + _navigationRows.spacing() + markerWidth;
++	const auto direction = wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
++	if (_navigationRows.direction() != direction)
++		_navigationRows.setDirection(direction);
++	if (_navigationControls.minimumWidth() != minWidth)
++		_navigationControls.setMinimumWidth(minWidth);
++	const int navigationHeight = _navigationRows.sizeHint().height();
++	if (_navigationControls.height() != navigationHeight || _navigationControls.maximumHeight() != navigationHeight)
++		_navigationControls.setFixedHeight(navigationHeight);
++	return navigationHeight;
++}
++
+ /** Update the geometry of the widget. */
+ void KsTraceGraph::updateGeom()
+ {
+@@ -754,6 +785,7 @@ void KsTraceGraph::updateGeom()
+ 	_cpuTracksAction.setText(expanded ? tr("Collapse CPUs") : tr("Expand CPUs"));
+ 	_cpuTracksAction.setToolTip(expanded ? tr("Collapse %n CPU track(s) without filtering events", nullptr, cpuTracks) :
+ 				  tr("Expand %n CPU track(s)", nullptr, cpuTracks));
++	const int navigationHeight = _updateNavigationRows();
+ 	const bool showHint = !expanded && cpuTracks > 0 && !showRuler;
+ 	_collapsedCpuHint.setVisible(showHint);
+ 	_scrollArea.setVisible(!showHint);
+@@ -765,7 +797,7 @@ void KsTraceGraph::updateGeom()
+ 			    _layout.contentsMargins().right();
+ 
+ 	saHeight = height() - _pointerBar.height() -
+-			      _navigationBar.height() -
++			      navigationHeight -
+ 			      rulerHeight -
+ 			      _layout.spacing() * 2 -
+ 			      _layout.contentsMargins().top() -
+@@ -778,7 +810,7 @@ void KsTraceGraph::updateGeom()
+ 	/* Set the minimum height of the Graph widget. */
+ 	hMin = qMin(_glWindow.height(), KS_GRAPH_HEIGHT + _glWindow.vSpacing()) +
+ 	       _pointerBar.height() +
+-	       _navigationBar.height() +
++	       navigationHeight +
+ 	       rulerHeight +
+ 	       _layout.spacing() * 2 +
+ 	       _layout.contentsMargins().top() +
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+index f09b75cec749..8804fa396e6b 100644
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -123,10 +123,14 @@ private:
+ 	void _updateGraphs(KsWidgetsLib::KsDataWork action);
+ 
+ 	void _onCustomContextMenu(const QPoint &point);
++	int _updateNavigationRows();
+ 
+ 	QString _t2str(uint64_t sec, uint64_t usec);
+ 
+-	QToolBar	_pointerBar, _navigationBar;
++	QToolBar	_pointerBar;
++	QWidget		_navigationControls;
++	QBoxLayout	_navigationRows;
++	QToolBar	_navigationBar, _markerBar;
+ 	QAction		_cpuTracksAction;
+ 	QLabel		_collapsedCpuHint;
+ 

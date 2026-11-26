@@ -939,6 +939,43 @@ void verifyAllLevels(KsMainWindow &window, int expected, [[maybe_unused]] bool v
         qInfo("PASS Locate and filter hint: compact header, opt-in CPU/depth adjustment and preserved reading state");
 
 #ifdef KS_HAS_TIMELINE_SELECTION_FIT
+        stack->setFocus(Qt::TabFocusReason);
+        waitFor([&] { return stack->hasFocus(); }, "Call Stack did not receive keyboard focus");
+        require(graph->zoomToTimeRange(start, start + int64_t(histo->n_bins) * 8),
+                "could not set the timeline range for Call Stack keyboard navigation");
+        const auto beforePan = histo->min, beforeZoom = histo->bin_size;
+        keyPress(Qt::Key_D, QStringLiteral("d"));
+        require(histo->min > beforePan, "D did not pan while reading Call Stack");
+        keyPress(Qt::Key_W, QStringLiteral("w"));
+        require(histo->bin_size < beforeZoom, "W did not zoom while reading Call Stack");
+        const auto beforeReadingKeys = std::make_pair(histo->min, histo->max);
+        const int beforePageDown = bar->value();
+        keyPress(Qt::Key_PageDown);
+        require(beforeReadingKeys == std::make_pair(histo->min, histo->max) && bar->value() > beforePageDown,
+                "Page Down did not remain a Call Stack reading key");
+        keyPress(Qt::Key_Home);
+        keyPress(Qt::Key_Left);
+        require(beforeReadingKeys == std::make_pair(histo->min, histo->max), "reading keys in Call Stack moved the timeline");
+        bar->setValue(currentReadingPosition);
+        showRange(graph, start, start + int64_t(histo->n_bins) * 2);
+        scroll->verticalScrollBar()->setValue(0);
+        depth->setCurrentIndex(depth->findData(4));
+        const auto hiddenRange = std::make_pair(histo->min, histo->max);
+        keyPress(Qt::Key_F, QStringLiteral("f"));
+        require(hiddenRange == std::make_pair(histo->min, histo->max) && stack->hasFocus() &&
+                window.statusBar()->currentMessage().contains(QStringLiteral("filter hides")),
+                "F in Call Stack did not honor the current depth filter");
+        depth->setCurrentIndex(depth->findData(0));
+        keyPress(Qt::Key_F, QStringLiteral("f"));
+        graph->grabFramebuffer();
+        const QPoint fittedFromStack(xAt(graph, first->ts), graph->taskExtensionRect().top() + expected * laneHeight + laneHeight / 2);
+        require(histo->max > away && histo->min <= first->ts && histo->max >= last->ts && stack->hasFocus() &&
+                scroll->viewport()->rect().contains(graph->mapTo(scroll->viewport(), fittedFromStack)) &&
+                tabs->currentWidget() == stack->parentWidget() && bar->value() == currentReadingPosition && selectedRow() == 0 &&
+                window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == data->size() - 1,
+                "F in Call Stack did not fit the call independently of the Events row or changed reading state");
+        qInfo("PASS timeline keys in Selection Details: pan, zoom, fit, scroll and preserved focus");
+
         window.showTraceDetailsTab(window.viewPtr());
         window.revealTraceRow(boundary.back());
         table->setFocus(Qt::TabFocusReason);
@@ -4087,10 +4124,31 @@ void verifyDenseEventSearch(KsMainWindow &window, bool compact)
     const auto centerY = [](const QWidget *widget) { return widget->mapToGlobal(widget->rect().center()).y(); };
     const auto wide = window.size();
     if (compact) {
-        window.resize(650, wide.height());
-        waitFor([&] { return view->width() < 720 && search->isVisible() && follows->isVisible() &&
+        auto *cpu = toolbar->findChild<QComboBox *>(QStringLiteral("trace-events-cpu"));
+        auto *type = toolbar->findChild<QComboBox *>(QStringLiteral("trace-events-type"));
+        require(cpu && type, "missing Events filters");
+        window.activateWindow();
+        search->setFocus(Qt::OtherFocusReason);
+        waitFor([&] { return search->hasFocus(); }, "Events query did not receive keyboard focus");
+        search->setText(QStringLiteral("sched/sched_switch"));
+        search->setSelection(6, 5);
+        window.resize(900, wide.height());
+        waitFor([&] { return qAbs(centerY(cpu) - centerY(search)) <= 4 &&
+                             centerY(follows) > centerY(search) + search->height() / 2; },
+                "medium-width Events window did not keep filters and query together above the results");
+        window.resize(630, wide.height());
+        waitFor([&] { return window.width() == 630 && search->isVisible() && follows->isVisible() &&
+                             centerY(search) > centerY(cpu) + cpu->height() / 2 &&
                              centerY(follows) > centerY(search) + search->height() / 2; },
                 "narrow Events window did not wrap its search controls while keeping them visible");
+        qInfo("Compact Events query width: %d px at %d px window (preferred %d px)",
+              search->width(), window.width(), search->sizeHint().width());
+        require(search->width() >= search->sizeHint().width() && cpu->isVisible() && type->isVisible() &&
+                centerY(search) > centerY(cpu) + cpu->height() / 2 && qAbs(centerY(cpu) - centerY(type)) <= 4,
+                "narrow Events did not give the query a readable width on its own row");
+        require(search->hasFocus() && search->text() == QStringLiteral("sched/sched_switch") &&
+                search->selectionStart() == 6 && search->selectedText() == QStringLiteral("sched"),
+                "reflow interrupted typing or lost the query selection");
     }
     const int switchType = data->rows()[0]->event_id;
     const int stream = data->rows()[0]->stream_id;
@@ -5216,6 +5274,49 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
     require(back && back->isVisible() && back->text() == QStringLiteral("Back to Selection Details"),
             "the filtered original event has no return to its inspection");
+    auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
+    auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
+    auto *navigation = window.findChild<QToolBar *>(QStringLiteral("trace-navigation-tools"));
+    auto *markerTools = window.findChild<QToolBar *>(QStringLiteral("trace-marker-tools"));
+    require(tabs && toggle && tabs->count() == 3 && navigation && markerTools, "missing trace navigation controls");
+    const auto markerButtons = markerTools->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly);
+    const auto markerLabels = markerTools->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly);
+    require(markerButtons.size() == 2 && markerLabels.size() == 4, "missing A/B buttons, timestamps or delta");
+    const auto allMarkerControlsVisible = [&] {
+        for (const auto *button : markerButtons)
+            if (!button->isVisible() || !markerTools->rect().contains(button->geometry()))
+                return false;
+        for (const auto *label : markerLabels)
+            if (!label->isVisible() || !markerTools->rect().contains(label->geometry()))
+                return false;
+        return true;
+    };
+    const auto expandedSize = window.size();
+    const auto tabWidths = [&] {
+        return std::array<int, 3>{tabs->tabRect(0).width(), tabs->tabRect(1).width(), tabs->tabRect(2).width()};
+    };
+    QApplication::processEvents();
+    const auto naturalWidths = tabWidths();
+    require(qAbs(navigation->y() - markerTools->y()) <= 2 && allMarkerControlsVisible(),
+            "wide timeline did not fit all navigation controls on one row");
+    for (int width : {640, 630}) {
+        window.resize(width, expandedSize.height());
+        waitFor([&] { return markerTools->y() >= navigation->geometry().bottom() && allMarkerControlsVisible(); },
+                "narrow timeline did not wrap the marker tools without clipping them");
+        require(window.width() == width && tabWidths() == naturalWidths && back->isVisible() && toggle->isVisible() &&
+                markers->markerAPos() == 0 && markers->markerBPos() == last,
+                "the marker row imposed a minimum width, clipped details tabs or changed A/B");
+    }
+    if (const auto screenshot = qEnvironmentVariable("FG_DETAILS_HEADER_SCREENSHOT"); !screenshot.isEmpty()) {
+        QEventLoop present;
+        QTimer::singleShot(100, &present, &QEventLoop::quit);
+        present.exec();
+        require(window.screen()->grabWindow(window.winId()).save(screenshot), "could not capture the trace details header");
+    }
+    window.resize(expandedSize);
+    waitFor([&] { return qAbs(navigation->y() - markerTools->y()) <= 2 && allMarkerControlsVisible(); },
+            "widening the timeline did not restore a single navigation row");
+    qInfo("PASS timeline navigation: separate marker row in narrow windows, all controls visible and A/B unchanged");
     require(table->model()->rowCount() == filteredCount, "the preview inserted an exception into the filtered table");
     fields->selectAll();
     data->applyNegEventFilter(stream, {exitId});
@@ -5815,6 +5916,22 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     window.activateWindow();
     events->setFocus(Qt::TabFocusReason);
     waitFor([&] { return events->hasFocus(); }, "could not focus the wait event list before visiting the raw event");
+#ifdef KS_HAS_TIMELINE_SELECTION_FIT
+    if (!gapped) {
+        const auto *histo = graph->model()->histo();
+        require(graph->zoomToTimeRange(rows[wake]->ts + 3000, rows[in]->ts - 2000) && histo->min > rows[wake]->ts,
+                "could not move the timeline away from the inspected blocked phase");
+        keyPress(Qt::Key_F, QStringLiteral("f"));
+        require(histo->min <= rows[out]->ts && histo->max >= rows[wake]->ts && histo->max < rows[in]->ts &&
+                events->hasFocus() && selected() == in && badge->text() == QStringLiteral("Blocked"),
+                "F in Related events did not fit the inspected wait phase without leaving the pane");
+        keyPress(Qt::Key_0, QStringLiteral("0"));
+        require(histo->min <= rows[out]->ts && histo->max >= rows[in]->ts && events->hasFocus() && selected() == in &&
+                window.traceMarkers()->markerAPos() == out && window.traceMarkers()->markerBPos() == in,
+                "0 in Related events did not restore the full range or changed focus, selection or markers");
+        qInfo("PASS timeline keys in wait details: fit the inspected phase, restore the full range and keep the raw row");
+    }
+#endif
     clickTraceLink(events, QStringLiteral("trace-event:%1").arg(wake));
     require(window.viewPtr()->isVisible() && selected() == wake, "wake-up link did not reveal the original event");
     auto *backFromEvent = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));

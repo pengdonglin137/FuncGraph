@@ -130,7 +130,7 @@ Switching back to a recent filter combination can reuse its row mapping. When a 
 
 When no event is selected, changing a filter keeps the top event in view or starts at the next matching event. 没有选中事件时，切换筛选保留表格顶部的阅读位置；若该行被隐藏，则从下一条可见事件开始显示。
 
-**Events** searches only visible rows. You can still navigate the timeline while it searches. Use **Pause** and **Resume** to continue from the same row, or edit the query to stop the current search. Changing filters or reloading the trace also cancels the search. On narrow windows the result controls wrap onto a second row. **Events** 只搜索可见行，期间仍可操作时间轴。可用暂停和继续从原处接着查；修改搜索条件、切换筛选或重载记录会停止本次搜索。窄窗口会把结果控件移到第二行。
+**Events** searches only visible rows. You can still navigate the timeline while it searches. Use **Pause** and **Resume** to continue from the same row, or edit the query to stop the current search. Changing filters or reloading the trace also cancels the search. As the window narrows, results move to a separate row. If more room is needed, the CPU and event-type filters move above the search field so the query stays readable. **Events** 只搜索可见行，期间仍可操作时间轴。可用暂停和继续从原处接着查；修改搜索条件、切换筛选或重载记录会停止本次搜索。窗口变窄时，结果控件先换行；再缩窄时，CPU 和事件类型移到查找条件上方，给输入框留出空间。
 
 Turn off **Follow in timeline** to browse by mouse, keyboard, or search without moving the timeline or A/B markers. To locate one event without re-enabling automatic following, right-click it and choose **Show in timeline**. This brings the event into view at the current zoom and keeps both markers. 关闭 **Follow in timeline** 后，用鼠标、键盘或搜索浏览事件都不会移动时间轴或 A/B。需要单次定位时，右击目标事件并选择 **Show in timeline**；仅在需要时平移，不改缩放、A/B 或跟随开关。
 
@@ -281,7 +281,11 @@ The shortcuts work in the graph and after selecting a row in **Events**, even wi
 
 平移、缩放和回到全图都不会移动 A/B 标记。原有的 `Ctrl+A`、`Ctrl+B` 仍用于切换活动标记。
 
+宽窗中，缩放、平移和 A/B 标记共用一行。宽度不足时，**Marker A**、**Marker B**、时间戳和差值一起换到下一行，仍可直接点击或复制时间。 In narrow windows the A/B controls, timestamps, and delta move to a second row instead of disappearing into an overflow menu.
+
 从详情跳到同一次调用的入口、返回，或同一等待阶段的原始事件后，可直接在 **Events** 里按 `F`，无需切回时间轴。选择无关事件后，`F` 恢复为聚焦 A–B；如果活动切片被筛选隐藏，则提示原因，不改变视口。 From the related original event in **Events**, `F` still fits the inspected call or phase without stealing table focus. An unrelated event restores A–B fit.
+
+阅读 **Selection Details** 正文（包括调用栈、源码和等待详情）时，可以直接用 `W` / `S` 缩放、`A` / `D` 平移、`0` 回到全图。按 `F` 聚焦详情当前显示的调用或等待阶段，即使 **Events** 当前选中的是其他行。焦点和阅读位置留在详情；方向键、`Home` 与翻页键仍用于阅读。 In **Selection Details** text panes, `W` / `S`, `A` / `D`, and `0` still control the timeline. `F` fits the call or wait phase shown in the pane, even if Events has a different row selected. Focus and reading position stay in the pane, and arrows, `Home`, and page keys still navigate the text.
 
 时间轴最细可放大到 **1 ns / 逻辑像素**，到达上限时标尺左侧会显示 **Max · 1 ns/px**。双击切片或选中后按 `F`，可直接聚焦到该次调用。即使到达上限，极短的调用也可能只有几像素宽；在切片上悬停或单击打开详情即可读取全名和耗时。
 
@@ -337,7 +341,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态、可见的选中行和手调列宽，搜索结果随可见行刷新；实际重载则重建索引。
 
-同一样本用 `--filtered-original-event` 验证通过 **Original events** 预览被筛选的返回事件，可返回原详情；也检查取消筛选、关闭预览和重载时的行为。
+同一样本用 `--filtered-original-event` 验证通过 **Original events** 预览被筛选的返回事件，可返回原详情；也检查窄窗下 A/B 操作换行而不遮挡详情页签，以及取消筛选、关闭预览和重载时的行为。
 
 同一样本用 `--event-copy` 验证筛选后双击 `Info` 读取的是正确事件，快捷键复制选中行，右键复制所指行。`--filtered-original-event` 也验证可复制隐藏行。
 
@@ -387,7 +391,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用 `--dense-event-search` 在同一样本的 **Info** 列搜索，验证搜索期间 UI 仍能处理事件、暂停后继续不会漏匹配、结果首尾可以循环跳转，以及修改筛选后不会出现旧结果。
 
-用 `--compact-event-search` 验证同一搜索在窄窗口自动换行、暂停后拉宽窗口不丢进度或查询；可设置 `FG_EVENT_SEARCH_SCREENSHOT=/path/to/events.png` 保存窄窗口截图。
+用 `--compact-event-search` 验证搜索栏随宽度切换一到三行，窄窗下输入框可读，换行保留焦点和选中的输入文字，暂停后拉宽窗口不丢进度；可设置 `FG_EVENT_SEARCH_SCREENSHOT=/path/to/events.png` 保存窄窗口截图。
 
 同一个含阻塞原因的调度样本可用 `--inspect-wait` 验证 Events 反查及切出／切入 PID。 Use `--inspect-wait` with that scheduling-only fixture to verify event-to-wait navigation and the switch-out/in PID choices.
 
@@ -449,7 +453,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 ```
 
 验证深层时间轴时，可用首条事件所属任务有 31 个完整调用层级的记录，并把第二份记录参数换成 `--all-levels=31`。
-用 `container(repeated_child=True)` 生成的同类记录可运行 `--stack-reading`，验证窄屏详情中的筛选提示、显式调整筛选后返回深层切片，以及保留调用栈阅读位置和原始事件选中项。
+用 `container(repeated_child=True)` 生成的同类记录可运行 `--stack-reading`，验证窄屏筛选提示、显式调整筛选后返回深层切片，以及在调用栈中用键盘操作时间轴时保留阅读位置、焦点和原始事件选中项。
 
 用 `container(stack_frames=1024, args=False)` 和 `--deep-stack-pages` 验证深栈按需加载、分页可访问最外层帧、精确跳转和重载清理，并测量在 **Arguments** 页反查相邻深层调用的耗时。
 同一样本用 `--tall-timeline` 验证超高画布仍只分配视口大小的帧缓冲区、各层切片与底部原生轨道精确命中，以及标尺和 A/B 不受滚动影响。设置 `QT_SCALE_FACTOR=1.25` 可复测高 DPI；设置 `FG_TALL_TIMELINE_FRAME` 可保存各位置的帧缓冲区截图。
