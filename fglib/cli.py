@@ -99,7 +99,7 @@ def load_rettypes(parsed_lines, vmlinux_path, module_dirs, args, module_index=No
 
 
 def build_timeline_data(lines, vmlinux_path, module_dirs, args, structured_data=None, module_index=None,
-                        rettype_resolver=None):
+                        rettype_resolver=None, wait_focus=None):
     """Build the Timeline tab data set. Returns a JSON-serializable dict or None on failure."""
     from . import timeline as tlmod
     t0 = time.time()
@@ -107,7 +107,7 @@ def build_timeline_data(lines, vmlinux_path, module_dirs, args, structured_data=
         resolver = rettype_resolver if rettype_resolver is not None else ReturnTypeResolver(
             vmlinux_path, module_dirs, args, module_index=module_index)
         builder = tlmod.build_timeline(lines, rettype_resolver=resolver, errno_map=ERROR_CODE_MAP, verbose=args.verbose,
-                                       overhead=parse_overhead(args.overhead))
+                                       overhead=parse_overhead(args.overhead), wait_focus=wait_focus)
         data = builder.to_data()
     else:
         data = structured_data
@@ -184,8 +184,12 @@ def build_parser():
                         help='Initially display calls entered and waits started on CPU N; keep other events in the report')
     parser.add_argument('--initial-timeline-depth', type=int, metavar='N',
                         help='Initially show recorded call depths through N (inclusive); keep all calls and waits')
-    parser.add_argument('--initial-raw-call', metavar='CPU:OFFSET',
-                        help='Select a trace-cmd call by its raw record identity on opening Timeline (KernelShark handoff)')
+    raw_selection = parser.add_mutually_exclusive_group()
+    raw_selection.add_argument('--initial-raw-call', metavar='CPU:OFFSET',
+                               help='Select a trace-cmd call by its raw record identity on opening Timeline (KernelShark handoff)')
+    raw_selection.add_argument('--initial-raw-wait', metavar='OUT,IN,WAKE,PHASE',
+                               help='Open an exact trace-cmd wait. OUT, IN, WAKE are CPU:OFFSET (WAKE may be -); '
+                                    'PHASE is off-cpu or runnable (KernelShark handoff)')
     parser.add_argument('--report-mode', choices=('single', 'single-windowed', 'sidecar', 'auto'),
                         help=f'default: offline HTML, gzip-windowed with Timeline and {LARGE_OFFLINE_TEXT_ROWS:,}+ Text rows; '
                              'single: always render full Text; single-windowed: offline HTML with on-demand Text; '
@@ -278,6 +282,22 @@ def parse_initial_range(spec):
     return start, end
 
 
+def is_raw_identity(value):
+    match = re.fullmatch(r'([0-9]{1,10}):([0-9]{1,20})', value)
+    return bool(match and int(match[1]) < 2**31 and int(match[2]) < 2**64)
+
+
+def parse_raw_wait(value):
+    parts = value.split(',')
+    if len(parts) != 4:
+        return None
+    out, resume, wake, phase = parts
+    if (not is_raw_identity(out) or not is_raw_identity(resume) or not (wake == '-' or is_raw_identity(wake)) or
+            phase not in ('off-cpu', 'runnable') or (wake == '-' and phase == 'runnable')):
+        return None
+    return out, resume, wake, phase
+
+
 def validate_args(args):
     """Check paths/URLs; exits on fatal errors, warns otherwise."""
     if bool(args.uftrace) == bool(args.ftrace_file):
@@ -286,11 +306,16 @@ def validate_args(args):
     if args.uftrace and (not os.path.isdir(args.uftrace) or args.input_format not in ('auto', 'uftrace')):
         print('Error: --uftrace needs an existing recording directory and auto or uftrace input format', file=sys.stderr)
         sys.exit(1)
-    if args.initial_raw_call is not None:
-        match = re.fullmatch(r'([0-9]{1,10}):([0-9]{1,20})', args.initial_raw_call)
-        if (not match or int(match[1]) >= 2**31 or int(match[2]) >= 2**64 or not args.timeline or
-                len(args.ftrace_file) != 1 or args.input_format not in ('auto', 'raw')):
-            print('Error: --initial-raw-call needs CPU:OFFSET, --timeline and one trace-cmd container', file=sys.stderr)
+    if args.initial_raw_call is not None or args.initial_raw_wait is not None:
+        if args.initial_raw_wait is not None:
+            args.initial_raw_wait = parse_raw_wait(args.initial_raw_wait)
+            option, syntax = '--initial-raw-wait', 'OUT,IN,WAKE,PHASE (see --help)'
+            valid = args.initial_raw_wait is not None
+        else:
+            option, syntax = '--initial-raw-call', 'CPU:OFFSET'
+            valid = is_raw_identity(args.initial_raw_call)
+        if not valid or not args.timeline or len(args.ftrace_file) != 1 or args.input_format not in ('auto', 'raw'):
+            print(f'Error: {option} needs {syntax}, --timeline and one trace-cmd container', file=sys.stderr)
             sys.exit(1)
     if args.user_src and not os.path.isdir(args.user_src):
         print('Error: --user-src needs an existing source directory', file=sys.stderr)
@@ -639,24 +664,29 @@ def main():
     
     # 解析ftrace文件
     start_time = time.time()
+    pre = prefilter.Filter(pids=args.pid, comms=args.comm, cpus=args.cpu, time_range=args.time_range,
+                           graph=args.graph, notrace=args.notrace)
+    raw_pids = (pre.raw_pid_selection(inputs.raw.FOCUS_MARKER)
+                if len(args.ftrace_file) == 1 and not args.initial_raw_wait else None)
     progress('read')
     try:
         if args.uftrace:
             raw_lines, note = inputs.read_uftrace_directory(args.uftrace, args.uftrace_bin), None
         else:
-            raw_lines, note = inputs.read_lines(args.ftrace_file, args.input_format, args.raw_instance, args.initial_raw_call)
+            raw_focus = args.initial_raw_wait[:3] if args.initial_raw_wait else args.initial_raw_call
+            raw_lines, note = inputs.read_lines(args.ftrace_file, args.input_format, args.raw_instance, raw_focus,
+                                                raw_project=raw_pids)
     except (OSError, EOFError, lzma.LZMAError, inputs.raw.RawInputError, UftraceInputError, UnicodeError) as e:
         print(f"Error: cannot read trace input: {e}", file=sys.stderr)
         sys.exit(1)
     if note:
         print(f"Input: {note}")
     progress('parse')
-    pre = prefilter.Filter(pids=args.pid, comms=args.comm, cpus=args.cpu, time_range=args.time_range,
-                           graph=args.graph, notrace=args.notrace)
     structured_data = None
     timeline_lines = None
     report_headers = None
     focus_line = None
+    wait_focus = None
     if isinstance(raw_lines, inputs.UftraceInput):
         if pre.active():
             print('Error: CLI pre-filters are not supported for uftrace; use the report filters', file=sys.stderr)
@@ -676,6 +706,7 @@ def main():
         del builder, raw_lines
     else:
         focus_record = None
+        wait_records = inputs.raw.extract_wait_records(raw_lines) if args.initial_raw_wait else None
         if args.initial_raw_call is not None:
             markers = [index for index, line in enumerate(raw_lines) if line == inputs.raw.FOCUS_MARKER]
             if len(markers) == 1 and markers[0] + 1 < len(raw_lines):
@@ -683,12 +714,21 @@ def main():
             for index in reversed(markers):
                 del raw_lines[index]
         if pre.active():
-            raw_lines, st = prefilter.apply(raw_lines, pre)
+            st = raw_pids.stats if raw_pids else None
+            if st is None:
+                raw_lines, st = prefilter.apply(raw_lines, pre, wake_context=wait_records[3] if wait_records else None)
             print(f"Pre-filter ({pre.describe()}): kept {st['out']} of {st['in']} lines")
             if not any(line and not line.startswith('#') for line in raw_lines):
                 print("Warning: the pre-filter kept no trace lines (check --pid/--comm/--graph/--time-range)", file=sys.stderr)
         if focus_record is not None:
             focus_line = next((number for number, line in enumerate(raw_lines, 1) if line is focus_record), None)
+        if wait_records:
+            required = wait_records[:3] if args.initial_raw_wait[2] == '-' else wait_records
+            if all(record is not None for record in required):
+                record_ids = set(map(id, required))
+                lines_by_id = {id(line): number for number, line in enumerate(raw_lines, 1) if id(line) in record_ids}
+                if len(lines_by_id) == len(required):
+                    wait_focus = tuple(lines_by_id[id(record)] for record in required)
         if args.timeline and args.no_text_view and not (args.keep_source or args.compare or args.export):
             parsed_lines = []
             timeline_lines = raw_lines
@@ -707,18 +747,30 @@ def main():
 
     # 构建时间轴数据（可选）
     timeline_json = None
+    missing_selection = None
     if args.timeline:
         progress('timeline')
         if timeline_lines is None and structured_data is None:
             timeline_lines = [line.raw_line for line in parsed_lines]
         timeline_json = build_timeline_data(timeline_lines, vmlinux_path, module_dirs, args, structured_data,
-                                            module_index=module_index, rettype_resolver=rettype_resolver)
+                                            module_index=module_index, rettype_resolver=rettype_resolver, wait_focus=wait_focus)
         del timeline_lines
-        if timeline_json is not None and args.initial_raw_call is not None:
-            indices = [index for index, number in enumerate(timeline_json['cols']['line']) if number == focus_line]
-            timeline_json['initial_call'] = indices[0] if len(indices) == 1 else -1
-            if timeline_json['initial_call'] < 0:
+        if args.initial_raw_call is not None:
+            selected = -1
+            if timeline_json is not None:
+                indices = [index for index, number in enumerate(timeline_json['cols']['line']) if number == focus_line]
+                selected = indices[0] if len(indices) == 1 else -1
+                timeline_json['initial_call'] = selected
+            if selected < 0:
+                missing_selection = 'call'
                 print('Warning: the selected raw call is not present in the report', file=sys.stderr)
+        if args.initial_raw_wait is not None:
+            wait = timeline_json.pop('initial_wait_index', -1) if timeline_json is not None else -1
+            if timeline_json is not None:
+                timeline_json['initial_wait'] = [wait, args.initial_raw_wait[3]]
+            if wait < 0:
+                missing_selection = 'wait'
+                print('Warning: the selected raw wait is not present in the report', file=sys.stderr)
         if timeline_json is not None and args.initial_timeline_range is not None:
             initial_range = parse_initial_range(args.initial_timeline_range)
             if initial_range and (timeline_json['mode'] != 'abs' or not timeline_json.get('uftrace', {}).get('aligned', True)):
@@ -763,7 +815,10 @@ def main():
     text_lines = parsed_lines
     if args.no_text_view:
         if not (timeline_json or compare_json):
-            print("Error: --no-text-view needs --timeline or --compare", file=sys.stderr)
+            if missing_selection:
+                print('Error: no Timeline data remains. Widen the export filters or include Text.', file=sys.stderr)
+            else:
+                print("Error: --no-text-view needs --timeline or --compare", file=sys.stderr)
             sys.exit(1)
         if timeline_json is not None:
             timeline_json['no_text'] = True
@@ -821,6 +876,7 @@ def main():
             enable_fold=args.enable_fold,  # 传递折叠功能开关
             timeline_json=timeline_json,
             compare_json=compare_json,
+            missing_selection=missing_selection,
             source_provider=source_provider
         )
         verbose_print(f"Output written to: {args.output} ({report_output.byte_count} bytes)", args.verbose)

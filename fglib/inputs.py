@@ -43,12 +43,12 @@ def read_uftrace_directory(directory, executable=None):
         return trace
 
 
-def _read_stream(stream, path, input_format, raw_instance, as_lines, raw_focus=None):
+def _read_stream(stream, path, input_format, raw_instance, as_lines, raw_focus=None, raw_project=None):
     prefix = stream.read(4096)
     stream.seek(0)
     binary = prefix.startswith(raw.MAGIC)
     if raw_focus is not None and not binary:
-        raise raw.RawInputError('initial raw call selection requires a trace-cmd container')
+        raise raw.RawInputError('initial raw selection requires a trace-cmd container')
     if input_format == 'uftrace' or (as_lines and input_format == 'auto' and prefix.lstrip().startswith(b'{') and
                                     b'funcgraph.uftrace.v' in prefix):
         if not as_lines:
@@ -61,15 +61,17 @@ def _read_stream(stream, path, input_format, raw_instance, as_lines, raw_focus=N
     if input_format == 'text' and binary:
         raise raw.RawInputError('binary trace-cmd input cannot be read as text (use --input-format auto or raw)')
     if binary:
-        focus_options = {} if raw_focus is None else {'focus': raw_focus}
+        options = {} if raw_focus is None else {'focus': raw_focus}
+        if raw_project is not None:
+            options['project'] = raw_project
         if path is not None:
-            lines = raw.read_lines(path, instance=raw_instance, **focus_options)
+            lines = raw.read_lines(path, instance=raw_instance, **options)
         else:
             with tempfile.TemporaryDirectory(prefix='funcgraph-input-') as directory:
                 temporary = directory + '/trace.dat'
                 with open(temporary, 'wb') as output:
                     shutil.copyfileobj(stream, output, length=1024 * 1024)
-                lines = raw.read_lines(temporary, instance=raw_instance, **focus_options)
+                lines = raw.read_lines(temporary, instance=raw_instance, **options)
         return lines if as_lines else '\n'.join(lines) + '\n'
     if b'\0' in prefix:
         raise raw.RawInputError('unrecognized binary trace: use a trace-cmd trace.dat container, '
@@ -79,7 +81,7 @@ def _read_stream(stream, path, input_format, raw_instance, as_lines, raw_focus=N
     return split_lines(content) if as_lines else content
 
 
-def _read_input(path, input_format, raw_instance, as_lines, raw_focus=None):
+def _read_input(path, input_format, raw_instance, as_lines, raw_focus=None, raw_project=None):
     if input_format not in ('auto', 'text', 'raw', 'uftrace'):
         raise ValueError('unknown input format: ' + input_format)
     if path == '-':
@@ -93,13 +95,13 @@ def _read_input(path, input_format, raw_instance, as_lines, raw_focus=None):
         with tempfile.TemporaryFile() as stream:
             shutil.copyfileobj(sys.stdin.buffer, stream, length=1024 * 1024)
             stream.seek(0)
-            return _read_stream(stream, None, input_format, raw_instance, as_lines, raw_focus)
+            return _read_stream(stream, None, input_format, raw_instance, as_lines, raw_focus, raw_project)
     for ext, op in OPENERS.items():
         if path.endswith(ext):
             with op(path, 'rb') as stream:
-                return _read_stream(stream, None, input_format, raw_instance, as_lines, raw_focus)
+                return _read_stream(stream, None, input_format, raw_instance, as_lines, raw_focus, raw_project)
     with open(path, 'rb') as stream:
-        return _read_stream(stream, path, input_format, raw_instance, as_lines, raw_focus)
+        return _read_stream(stream, path, input_format, raw_instance, as_lines, raw_focus, raw_project)
 
 
 def read_text(path, input_format='auto', raw_instance=None):
@@ -138,12 +140,13 @@ def _chunks(lines):
     return head, chunks, timed
 
 
-def read_lines(paths, input_format='auto', raw_instance=None, raw_focus=None):
+def read_lines(paths, input_format='auto', raw_instance=None, raw_focus=None, raw_project=None):
     """Return (lines or UftraceInput, note). Merge timed ftrace files by timestamp."""
     if len(paths) == 1:
-        return _read_input(paths[0], input_format, raw_instance, as_lines=True, raw_focus=raw_focus), None
+        return _read_input(paths[0], input_format, raw_instance, as_lines=True,
+                           raw_focus=raw_focus, raw_project=raw_project), None
     if raw_focus is not None:
-        raise raw.RawInputError('initial raw call selection requires a single trace-cmd container')
+        raise raw.RawInputError('initial raw selection requires a single trace-cmd container')
     parts = []
     for path in paths:
         lines = _read_input(path, input_format, raw_instance, as_lines=True)

@@ -123,7 +123,7 @@
 | 输出与视图 | 作用与默认值 |
 | --- | --- |
 | `--output PATH` | 输出 HTML 或专用报告目录；默认 `ftrace_viz.html`。父目录应已存在。 |
-| `--report-mode MODE` | `single`：完整 Text 单 HTML；`single-windowed`：按需绘制 Text 的离线单 HTML；`sidecar`：分块目录；`auto`：按阈值决定是否用分块资源。非 `single` 的显式模式需要 Timeline。省略时输出离线 HTML，有 Timeline 且 Text 达到 75,000 行时自动用 gzip 窗口化。 |
+| `--report-mode MODE` | `single`：完整 Text 单 HTML；`single-windowed`：按需绘制 Text 的离线单 HTML；`sidecar`：分块目录；`auto`：按阈值决定是否用分块资源。非 `single` 的显式模式需要 `--timeline`。没有剩余时间轴数据时，`single-windowed` 仍可打开 Text。省略时输出离线 HTML，有 Timeline 且 Text 达到 75,000 行时自动用 gzip 窗口化。 |
 | `--windowed-compression none/gzip` | `single-windowed` 内嵌 Text／源码的压缩方式。筛选后至少 75,000 行默认 gzip，否则为 `none`。浏览器不支持 `DecompressionStream` 时可用 `none`。 |
 | `--sidecar-threshold BYTES` | `auto` 必填；完整未压缩 UTF-8 HTML **大于**这个非负字节数才拆分。不是输入文件大小。 |
 | `--timeline` | 生成按任务／CPU 分析的时间轴。 |
@@ -147,6 +147,7 @@
 | `--initial-timeline-cpu N` | 打开 Timeline 时只显示在 CPU N 进入的调用和在 CPU N 切出的等待。可在 Timeline 的 **Tools** 中切回 **All CPUs**。与 `--cpu` 不同，此选项不裁剪数据。需要 `--timeline`。 |
 | `--initial-timeline-depth N` | 打开 Timeline 时显示深度不超过 N 的调用（根调用深度为 0）。更深的调用仍保留，等待段继续显示。可在 Timeline 的 **Tools** 中切回 **All levels**。需要 `--timeline`。 |
 | `--initial-raw-call CPU:OFFSET` | 打开 Timeline 时选中 trace-cmd 中指定入口记录对应的调用。KernelShark 的 **Open with selected call** 会自动填写此参数。需要 `--timeline` 和一份 trace-cmd 容器；不改变初始缩放，记录不存在时也不会匹配同名调用。 |
+| `--initial-raw-wait OUT,IN,WAKE,PHASE` | KernelShark 的 **Open with selected wait phase** 会自动填写此参数。依次传入切出、切入和唤醒记录的 `CPU:OFFSET`，没有唤醒记录时用 `-`。`PHASE` 为 `off-cpu`（唤醒前；未记录唤醒时为整段等待）或 `runnable`（唤醒至重新运行）。需要 `--timeline` 和一份 trace-cmd 容器；不会用其他等待替代缺失或已过滤的记录。 |
 | `--graph RE[,RE]` | 保留匹配函数为根的调用树。 |
 | `--notrace RE[,RE]` | 排除匹配函数为根的调用树。 |
 

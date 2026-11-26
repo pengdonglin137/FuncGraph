@@ -763,7 +763,19 @@ function drawTrack(t, y, vs, ve, k) {
         if (ry > H) break;
         drawRow(displayCallRow(t, t.rows[depth]), ry, ROW - 1, vs, ve, k, true);
     }
-    if (ov.off && t.off.length) drawOffTrack(t, top, vs, ve, k);
+    if (ov.off && t.off.length) {
+        drawOffTrack(t, top, vs, ve, k);
+        if (AN.kind === 'wait' && AN.waitPhase && AN.off[0] === t.id && displayWait(AN.off)) {
+            const bounds = waitPhaseBounds(AN.off, AN.waitPhase);
+            const rowTop = top + offRow(AN.off) * ROW;
+            if (bounds && bounds[0] <= ve && bounds[1] >= vs && rowTop > -ROW && rowTop <= H) {
+                const left = Math.max(-2, (bounds[0] - vs) * k), right = Math.min(W + 2, (bounds[1] - vs) * k);
+                ctx.strokeStyle = P.sel;
+                ctx.lineWidth = 2;
+                ctx.strokeRect(left + 1, rowTop + 1, Math.max(1, right - left - 2), ROW - 3);
+            }
+        }
+    }
     if (t.kvmEvents.length) drawKvmTrack(t, top + (t.displayRowsEnd + 1) * ROW, ROW - 1, vs, ve, k);
     if (ov.err) {
         // origins are always marked, even when merged into dense blocks

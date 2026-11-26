@@ -161,7 +161,10 @@ int main(int argc, char **argv)
     bool hasScopeDepth = false;
     const auto scopeDepth = qEnvironmentVariableIntValue("FG_TEST_REPORT_VIEW_DEPTH", &hasScopeDepth);
     const auto focusMode = qEnvironmentVariable("FG_TEST_REPORT_CALL");
-    require(focusMode.isEmpty() || !scopeMode.isEmpty(), "call handoff needs a Timeline scope");
+    const auto waitPhase = qEnvironmentVariable("FG_TEST_REPORT_WAIT");
+    require((focusMode.isEmpty() && waitPhase.isEmpty()) || !scopeMode.isEmpty(), "selection handoff needs a Timeline scope");
+    require(waitPhase.isEmpty() || (focusMode.isEmpty() && (waitPhase == QStringLiteral("off-cpu") ||
+            waitPhase == QStringLiteral("runnable"))), "unexpected wait handoff test mode");
     const bool timelineOnly = qEnvironmentVariableIntValue("FG_TEST_REPORT_TIMELINE_ONLY") != 0;
     const bool expectGzip = qEnvironmentVariableIntValue("FG_TEST_REPORT_EXPECT_GZIP") != 0;
     const bool compactDialog = qEnvironmentVariableIntValue("FG_TEST_REPORT_COMPACT_DIALOG") != 0;
@@ -193,6 +196,7 @@ int main(int argc, char **argv)
         QAction *analyze = nullptr;
         QString openingRange;
         QString focusIdentity;
+        QString waitIdentity;
 #if defined(KS_HAS_FUNCGRAPH_BRIDGE) && defined(KS_HAS_TASK_TRACK_EXTENSION)
         ssize_t markerA = -1, markerB = -1;
         int64_t left = 0, right = 0;
@@ -266,6 +270,29 @@ int main(int argc, char **argv)
                 depth->setCurrentIndex(depth->findData(1));
             }
 #if defined(KS_HAS_EVENT_MENU_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
+            if (!waitPhase.isEmpty()) {
+                require(data->size() == 4, "expected the four-event wait fixture");
+                constexpr ssize_t out = 0, wake = 2, resume = 3;
+                const auto identity = [&](ssize_t row) {
+                    const auto *entry = data->rows()[row];
+                    return QStringLiteral("%1:%2").arg(entry->cpu).arg(entry->offset);
+                };
+                const ssize_t selected = waitPhase == QStringLiteral("runnable") ? wake : out;
+                QMenu eventMenu;
+                window.viewPtr()->prepareEventContextMenu(&eventMenu, size_t(selected));
+                auto *inspect = eventMenu.findChild<QAction *>(selected == out ? QStringLiteral("funcgraph-inspect-switch-out") :
+                                                                                QStringLiteral("funcgraph-inspect-wait"));
+                require(inspect, "wait inspection action is missing");
+                inspect->trigger();
+                QElapsedTimer waiting;
+                waiting.start();
+                while (window.viewPtr()->selectedRow() != selected && waiting.elapsed() < 10000) {
+                    QApplication::processEvents();
+                    QThread::msleep(2);
+                }
+                require(window.viewPtr()->selectedRow() == selected, "wait phase inspection did not select its event");
+                waitIdentity = QStringLiteral("%1,%2,%3,%4").arg(identity(out), identity(resume), identity(wake), waitPhase);
+            }
             if (!focusMode.isEmpty()) {
                 for (ssize_t row = data->size() - 1; row >= 0; --row) {
                     const auto *entry = data->rows()[row];
@@ -446,6 +473,31 @@ int main(int argc, char **argv)
                     "call handoff does not match the inspected call");
             if (call && focusMode == QStringLiteral("off"))
                 call->setChecked(false);
+            auto *wait = dialog->findChild<QCheckBox *>(QStringLiteral("funcgraph-report-selected-wait"));
+            require(waitPhase.isEmpty() ? !wait : (wait && wait->isChecked() && wait->isEnabled()),
+                    "wait handoff does not match the inspected phase");
+            if (wait) {
+                auto *exportCpu = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-export-cpu"));
+                auto *hint = dialog->findChild<QWidget *>(QStringLiteral("funcgraph-report-wait-cpu-hint"));
+                auto *all = dialog->findChild<QPushButton *>(QStringLiteral("funcgraph-report-wait-all-cpus"));
+                require(exportCpu && hint && all && !hint->isVisible(), "wait export should open without a CPU warning");
+                if (exportCpu->count() > 2) {
+                    exportCpu->setCurrentIndex(exportCpu->findData(0));
+                    require(hint->isVisible(), "CPU export filter did not warn about the migrating wait");
+                    wait->setChecked(false);
+                    require(!hint->isVisible(), "unchecked wait selection still warns about its CPU records");
+                    wait->setChecked(true);
+                    require(hint->isVisible(), "restoring the selected wait did not restore the warning");
+                    all->click();
+                    require(!hint->isVisible() && !exportCpu->currentData().isValid() && wait->isChecked(),
+                            "Use All CPUs did not clear only the export CPU restriction");
+                }
+                const int taskIndex = tasks->currentIndex();
+                tasks->setCurrentIndex(0);
+                require(!wait->isEnabled(), "wait handoff remained enabled for another task scope");
+                tasks->setCurrentIndex(taskIndex);
+                require(wait->isChecked() && wait->isEnabled(), "restoring task lost the wait handoff");
+            }
             if (!scopeMode.isEmpty()) {
                 require(opening && tasks->currentData() == requestedPid && opening->currentIndex() == 0,
                         "Timeline scope did not preselect the task and viewport");
@@ -589,6 +641,9 @@ int main(int argc, char **argv)
         const auto focus = arguments.filter(QRegularExpression(QStringLiteral("^--initial-raw-call=")));
         require(focus == (expectFocus ? QStringList{QStringLiteral("--initial-raw-call=") + focusIdentity} : QStringList{}),
                 "report did not pass the inspected entry's exact raw identity");
+        const auto waitFocus = arguments.filter(QRegularExpression(QStringLiteral("^--initial-raw-wait=")));
+        require(waitFocus == (waitIdentity.isEmpty() ? QStringList{} : QStringList{QStringLiteral("--initial-raw-wait=") + waitIdentity}),
+                "report did not pass the inspected wait's exact record identities and phase");
         require(openingRange.isEmpty() ? range.isEmpty() : range == QStringList{QStringLiteral("--initial-timeline-range=") + openingRange},
                 "wrong report opening range argument");
         const auto timeFilters = arguments.filter(QRegularExpression(QStringLiteral("^--time-range=")));
@@ -686,7 +741,7 @@ int main(int argc, char **argv)
                 qFatal("Unexpected report error: %s\n%s", qPrintable(error->text()), qPrintable(error->detailedText()));
         });
         errors->start(10);
-        QObject::connect(window.statusBar(), &QStatusBar::messageChanged, &window, [&, output, reportDir, expectFocus, focusIdentity, errors](const QString &message) {
+        QObject::connect(window.statusBar(), &QStatusBar::messageChanged, &window, [&, output, reportDir, expectFocus, focusIdentity, waitIdentity, errors](const QString &message) {
             if (message != QStringLiteral("FuncGraph report: ") + output)
                 return;
             errors->stop();
@@ -718,6 +773,11 @@ int main(int argc, char **argv)
                 if (const auto copy = qEnvironmentVariable("FG_TEST_REPORT_COPY_HTML"); !copy.isEmpty())
                     require(QFile::copy(output, copy), "could not copy HTML for browser verification");
                 qInfo() << "PASS selected report call:" << focusIdentity;
+            }
+            if (!waitIdentity.isEmpty()) {
+                require(document.contains(QByteArray("\"initial_wait\":[0,\"") + waitPhase.toUtf8() + "\"]"),
+                        "selected wait phase did not resolve in the report");
+                qInfo() << "PASS selected report wait:" << waitIdentity;
             }
             if (expectGzip)
                 require(document.contains("type=\"application/x-funcgraph-gzip\" id=\"fgTextIndex\""),

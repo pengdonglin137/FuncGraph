@@ -3,11 +3,16 @@ import base64
 import csv
 import io
 from itertools import product
+import json
 import os
+from pathlib import Path
+import re
 import unittest
 from urllib.parse import unquote, urlsplit
 
 import helpers
+from fglib.parser import parse_ftrace_file
+from fglib.report import write_html
 from fglib.timeline import F_LEAF
 
 try:
@@ -73,6 +78,56 @@ class BrowserSmokeTest(unittest.TestCase):
         self.assertEqual(changed, {key: value for key, value in initial.items() if key != 'color'})
         picker.select_option('cpu')
         self.assertEqual(self.ev(state), initial)
+
+    def test_initial_wait_preserves_zoom_and_opens_only_the_requested_phase(self):
+        template = (Path(self.k.dir) / 'report.html').read_text(encoding='utf-8')
+        template = template.replace('data-default-view="text"', 'data-default-view="timeline"', 1)
+        model = re.search(r'<script type="application/json" id="tlData">(.*?)</script>', template, re.S)
+        data = json.loads(model[1])
+        wait = data['offcpu'][0]
+        track, start, end = wait[:3]
+        wake_time = start + (end - start) // 2
+        data.update(initial_range=[start, end], offcpu=[wait, [*wait[:1], end, end + 1000, *wait[3:]]],
+                    wakeups=[[track, wake_time, track, 0, -1, 0]])
+        baseline = None
+        for case, (selection, label) in enumerate(((None, None), ([0, 'off-cpu'], 'Switch-out → wakeup'),
+                                                    ([0, 'runnable'], 'Wakeup → resume'), ([-1, 'runnable'], None))):
+            with self.subTest(selection=selection):
+                data['initial_wait'] = selection
+                page_file = Path(self.k.dir) / f'wait-case-{case}.html'
+                page_file.write_text(template[:model.start(1)] + json.dumps(data) + template[model.end(1):], encoding='utf-8')
+                self.page.goto(page_file.as_uri(), wait_until='load')
+                self.page.wait_for_function("fgCurrentView() === 'timeline' && !!fgView('timeline')")
+                view = self.ev("fgView('timeline').probe().view()")
+                if selection is None:
+                    baseline = view
+                self.assertEqual(view, baseline)
+                phase = self.page.locator('.an-wait-phase')
+                if label:
+                    self.assertTrue(phase.inner_text().startswith(label + ' · '))
+                    self.page.locator('.an-wait-head .tl-close').click()
+                    self.page.evaluate("async () => { await fgSwitchView('text'); await fgSwitchView('timeline'); }")
+                self.assertEqual(phase.count(), 0)
+                if selection and selection[0] == -1:
+                    self.page.locator('.tl-toast').filter(has_text='The selected wait is not present').wait_for()
+
+    def test_missing_selection_notice_stays_visible_without_timeline_and_can_be_dismissed(self):
+        page_file = Path(self.k.dir) / 'no-timeline-selection.html'
+        lines = parse_ftrace_file(str(page_file), lines=['# retained context', 'CPU:0 [LOST 3 EVENTS]'])
+        write_html(page_file, lines, None, None, report_mode='single-windowed', missing_selection='wait')
+        self.page.set_viewport_size({'width': 375, 'height': 720})
+        self.page.goto(page_file.as_uri(), wait_until='load')
+        notice = self.page.get_by_role('complementary', name='Report selection')
+        self.assertIn('Selected wait phase not included', notice.inner_text())
+        self.assertEqual(self.page.locator('[data-view=timeline]').count(), 0)
+        self.page.wait_for_function("fgCurrentView() === 'text' && !!fgTextWindow")
+        self.page.locator('#content').get_by_text('CPU:0 [LOST 3 EVENTS]', exact=False).wait_for()
+        box = notice.bounding_box()
+        self.assertLessEqual(box['x'] + box['width'], 375)
+        dismiss = notice.get_by_role('button', name='Dismiss')
+        dismiss.focus()
+        self.page.keyboard.press('Enter')
+        self.assertFalse(notice.is_visible())
 
     def test_timeline_cpu_is_reversible_and_uses_entry_and_switch_out(self):
         self.open_range_data(['first_cpu', 'second_cpu'], starts=[0, 2000], durations=[750, 800], columns={'cpu': [0, 1]},

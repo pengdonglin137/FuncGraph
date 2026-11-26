@@ -2410,6 +2410,7 @@ function openDetail(html, fillContent, sliceIndex = null, dense = null, initialS
     scheduleDetailScrollReset();
 }
 function hideDetail() {
+    AN.waitPhase = null;
     childListReturn = null;
     rangeJob = null;
     rangeCsvJob = null;
@@ -3870,7 +3871,7 @@ function refreshPanel(reason) {
     else if (AN.kind === 'lat') showLatency();
     else if (AN.kind === 'sec') showSections();
     else if (AN.kind === 'dist') showDist(AN.func);
-    else if (AN.kind === 'wait') showWaitChain(AN.off);
+    else if (AN.kind === 'wait') showWaitChain(AN.off, AN.denseOff, AN.waitPhase);
     else if (AN.kind === 'tasks') showTasks();
     else if (AN.kind === 'children') showChildren();
     else if (range) {
@@ -4102,6 +4103,7 @@ const probe = () => ({ N, NA, SYN, S, sName, sStart, sEnd, sDepth, sParent, sTas
     errors: showErrors, latency: showLatency, sections: showSections, dist: showDist, wait: showWaitChain,
     inline: (on) => { if (!!on !== inlineView) toggleInlineView(); } });
 let pendingInitialCall = D.initial_call;
+let pendingInitialWait = D.initial_wait;
 return { resize: () => {
     resumeSearch(); resize(); scheduleDetailScrollReset(); queueRangeSummary(); queueRangeCsv(); queueContextCsv(); queueChildrenCsv();
     queueDistCsv(); queueSlowFastCsv(); queueWindowCsv(); queueErrorCsv(); queueTaskCsv(); queueWaitCsv();
@@ -4112,7 +4114,25 @@ return { resize: () => {
             revealRow(call);
             select(call);
             if (!displayCall(call)) toast('The selected call is hidden by the Timeline display settings.');
-        } else toast('The selected call is not present in this report.');
+        } else if (!document.getElementById('fgSelectionNotice')) toast('The selected call is not present in this report.');
+    }
+    if (Array.isArray(pendingInitialWait)) {
+        const [index, phase] = pendingInitialWait;
+        pendingInitialWait = undefined;
+        const off = D.offcpu[index];
+        if (off && waitPhaseBounds(off, phase)) {
+            const track = TRACKS[off[0]];
+            showWaitChain(off, 0, phase);
+            if (!ov.off || !displayWait(off) || track.hidden) {
+                toast('The selected wait is hidden by the Timeline display settings.');
+            } else {
+                if (track.collapsed) { track.collapsed = false; layout(); }
+                const top = track.y + HDR + offRow(off) * ROW;
+                if (top < elScroll.scrollTop || top + ROW > elScroll.scrollTop + H)
+                    elScroll.scrollTop = Math.max(0, top - H / 3);
+            }
+            draw();
+        } else if (!document.getElementById('fgSelectionNotice')) toast('The selected wait is not present in this report.');
     }
     queueDetailWork();
 }, revealLine: revealLine, draw: draw, probe: probe, traceJumpFullscreen, restoreTraceJumpFullscreen,

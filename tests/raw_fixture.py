@@ -13,7 +13,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               child_duration=209, tied_child_calls=0, gap_wait=False, sched_noise_pages=0,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
               entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
-              nested_tied_child=False, stack_frames=0, dense_wait_cpus=2, dense_cpus=1, dense_cpu_step=1):
+              nested_tied_child=False, stack_frames=0, dense_wait_cpus=2, dense_cpus=1, dense_cpu_step=1,
+              migrate_wait=False):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -96,7 +97,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     if instance:
         name = instance.encode() + b'\0'
         buffer_option = packed('HI', 3, len(name) + 8) + packed('Q', 0) + name
-    cpu_count = dense_wait_cpus if dense_wait_pages else 2 if repeated_child else dense_cpus
+    cpu_count = dense_wait_cpus if dense_wait_pages else 2 if repeated_child or migrate_wait else dense_cpus
+    assert not migrate_wait or (sched and sched_only and not (instance or repeated_child or dense_wait_pages or dense_pages))
     assert 2 <= dense_wait_cpus <= 128 and (dense_wait_pages or dense_wait_cpus == 2)
     assert 1 <= dense_cpu_step <= dense_cpus <= 128
     assert dense_cpus == 1 or (dense_pages and not (dense_wait_pages or repeated_child or instance or empty_top))
@@ -177,6 +179,12 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
             scheduled.extend([(400, switching_data(42, 43, 256)), (500, switching_data(43, 42, 0)),
                               (800, switching_data(42, 43, 0)), (1000, switching_data(43, 42, 0))])
         scheduled = [(timestamp * sched_scale, entry) for timestamp, entry in scheduled]
+        if migrate_wait:
+            first, second = (200 if wake_at_switch_out else 225) * sched_scale, 250 * sched_scale
+            migrated = [(first, packed('HBBi', 14, 0, wakeup_preempt, 57) + b'worker\0'.ljust(16, b'\0') +
+                         packed('iii', 42, 120, 1)), (second, switching_data(57, 42, 0))]
+            wake_index = 1 + int(blocked_reason)
+            del scheduled[wake_index:wake_index + 2]
         if switch_out_before_return:
             records[:0] = scheduled
         else:
@@ -322,7 +330,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
     offset = (len(metadata) + 16 * cpu_count + 8 + len(clock_text) + 4095) // 4096 * 4096
     data_size = (len(page) + 4095) // 4096 * 4096
     metadata += packed('QQ', 0 if empty_top else offset, 0 if empty_top else data_size)
-    if repeated_child:
+    if repeated_child or migrate_wait:
         assert not instance and not empty_top and not warmup_pages
         metadata += packed('QQ', offset + 4096, 4096)
     elif dense_wait_pages:
@@ -343,6 +351,8 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
             second_cpu.append((end, exit_data(0x1200 if depth == 30 else 0x1000, depth, 90000 + 100 * depth, end, 0)))
         second_cpu.append((98000, exit_data(0x1100, 1, 90000, 98000, 0)))
         result += make_page(second_cpu).ljust(4096, b'\0')
+    elif migrate_wait:
+        result += make_page(migrated).ljust(4096, b'\0')
     elif dense_wait_pages:
         result = b''.join([result] + [wait_pages(cpu) for cpu in range(1, cpu_count)])
     elif dense_cpus > 1:

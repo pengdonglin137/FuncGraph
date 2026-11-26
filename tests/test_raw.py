@@ -271,6 +271,8 @@ class RawInputTest(unittest.TestCase):
         with mock.patch.object(raw, '_helper', return_value=str(executable)):
             with self.assertRaisesRegex(raw.RawInputError, 'corrupt container'):
                 raw.read_lines(str(self.path))
+            with self.assertRaisesRegex(raw.RawInputError, 'corrupt container'):
+                raw.read_lines(str(self.path), project=prefilter.Filter(pids=[42]).raw_pid_selection(raw.FOCUS_MARKER))
 
     def test_nanosecond_merge_and_model(self):
         self.path.write_text('1.000000100 |  0) task-42 |  root() {\n'
@@ -305,6 +307,40 @@ class NativeRawTest(unittest.TestCase):
     def decode(self, **options):
         self.path.write_bytes(container(**options))
         return inputs.read_lines([str(self.path)])[0]
+
+    def test_raw_pid_projection_matches_batch_filter(self):
+        for fixture in (dict(sched=True, retaddr=True, blocked_reason=True, lost=1),
+                        dict(sched=True, sched_only=True, migrate_wait=True, wake_at_switch_out=True),
+                        dict(kvm=True, repeated_child=True)):
+            decoded = self.decode(**fixture)
+            for pids in ([0], [42], [43, 57], [42, 57], [10000]):
+                with self.subTest(fixture=fixture, pids=pids):
+                    selection = prefilter.Filter(pids=pids)
+                    projection = selection.raw_pid_selection(raw.FOCUS_MARKER)
+                    expected, stats = prefilter.apply(decoded, selection)
+                    actual, _ = inputs.read_lines([str(self.path)], raw_project=projection)
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(projection.stats, stats)
+
+    def test_raw_pid_projection_applies_to_gzip_and_binary_stdin_only(self):
+        decoded = self.decode(sched=True, interleaved_task=True)
+        recorded = self.path.read_bytes()
+        path = self.path.with_suffix('.dat.gz')
+        path.write_bytes(gzip.compress(recorded))
+        selection = prefilter.Filter(pids=[42])
+        expected, stats = prefilter.apply(decoded, selection)
+        projection = selection.raw_pid_selection(raw.FOCUS_MARKER)
+        self.assertEqual(inputs.read_lines([str(path)], raw_project=projection)[0], expected)
+        self.assertEqual(projection.stats, stats)
+        projection = selection.raw_pid_selection(raw.FOCUS_MARKER)
+        with io.TextIOWrapper(io.BytesIO(recorded)) as stream, mock.patch.object(sys, 'stdin', stream):
+            self.assertEqual(inputs.read_lines(['-'], raw_project=projection)[0], expected)
+        self.assertEqual(projection.stats, stats)
+        text = self.path.with_suffix('.txt')
+        text.write_text('\n'.join(decoded) + '\n')
+        projection = selection.raw_pid_selection(raw.FOCUS_MARKER)
+        self.assertEqual(inputs.read_lines([str(text)], raw_project=projection)[0], decoded)
+        self.assertIsNone(projection.stats)
 
     def test_tracecmd_forward_and_backward_lookups_match_sequential_reads(self):
         test_dir = Path(self.directory.name)
@@ -406,7 +442,7 @@ class NativeRawTest(unittest.TestCase):
         command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config', '--timeline',
                    f'--initial-raw-call=0:{offset}', str(self.path)]
         report = self.path.with_suffix('.html')
-        for flags in (['--report-mode=single-windowed'], ['--no-text-view'], ['--notrace=^child$']):
+        for flags in (['--report-mode=single-windowed'], ['--no-text-view'], ['--pid=42'], ['--notrace=^child$']):
             with self.subTest(flags=flags):
                 result = subprocess.run([*command, '--output', str(report), *flags], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -419,9 +455,62 @@ class NativeRawTest(unittest.TestCase):
                     self.assertEqual(names, ['root', 'boundary'])
                     self.assertEqual(data['initial_call'], -1)
                     self.assertIn('selected raw call is not present', result.stderr)
+                    self.assertIn('Selected call not included', html)
                 else:
                     self.assertEqual(names, ['root', 'child', 'boundary', 'child'])
                     self.assertEqual(data['initial_call'], 3)
+                    self.assertNotIn('id="fgSelectionNotice"', html)
+
+    def test_initial_raw_wait_matches_exact_phase_after_cpu_migration(self):
+        recording = container(sched=True, sched_only=True, migrate_wait=True, wake_at_switch_out=True, wait_search=True)
+        self.path.write_bytes(recording)
+        out, wake = len(recording) - 8192 + 16, len(recording) - 4096 + 16
+        resume = wake + 40
+        later_resume = out + 2 * 68
+        report = self.path.with_suffix('.html')
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config', '--timeline', '--pid=42',
+                   '--output', str(report), str(self.path)]
+        for expected, selection, flags in (
+                (0, f'0:{out},1:{resume},1:{wake},runnable', ['--report-mode=single-windowed']),
+                (0, f'0:{out},1:{resume},1:{wake},off-cpu', ['--no-text-view']),
+                (1, f'0:{out + 68},0:{later_resume},-,off-cpu', []),
+                (-1, f'0:{out},1:{resume},1:{wake},runnable', ['--cpu=0']),
+                (-1, f'0:{out},1:{resume},1:{wake},off-cpu', ['--time-range=1000000400ns:']),
+                (-1, f'0:{out},0:{later_resume},1:{wake},runnable', []),
+                (-1, f'0:{out},1:{resume},1:{wake + 4},runnable', [])):
+            with self.subTest(selection=selection, flags=flags):
+                result = subprocess.run([*command, f'--initial-raw-wait={selection}', *flags], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                html = report.read_text()
+                self.assertTrue('data-default-view="timeline"' in html)
+                self.assertFalse(any(marker in html for marker in raw.WAIT_MARKERS))
+                data = helpers.json_script(html, 'tlData')
+                self.assertEqual(data['initial_wait'], [expected, selection.rsplit(',', 1)[1]])
+                self.assertEqual('selected raw wait is not present' in result.stderr, expected < 0)
+                self.assertEqual('id="fgSelectionNotice"' in html, expected < 0)
+                if expected == 0:
+                    self.assertEqual(data['offcpu'][expected][6:8], [0, 1])
+                    self.assertEqual(data['wakeups'][0][1], data['offcpu'][expected][1])
+                if expected == 1:
+                    self.assertFalse(any(wake[-1] == expected for wake in data['wakeups']))
+
+    def test_missing_selection_notice_survives_when_no_timeline_remains(self):
+        self.path.write_bytes(container(sched=True, sched_only=True))
+        report = self.path.with_suffix('.html')
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config', '--timeline',
+                   '--pid=99999', '--output', str(report), str(self.path)]
+        for option, label in (('--initial-raw-call=0:4112', 'call'),
+                              ('--initial-raw-wait=0:4112,0:4220,0:4180,runnable', 'wait phase')):
+            with self.subTest(option=option):
+                result = subprocess.run([*command, option, '--report-mode=single-windowed'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                html = report.read_text()
+                self.assertIn(f'Selected {label} not included', html)
+                self.assertNotIn('id="tlData"', html)
+                result = subprocess.run([*command, option, '--no-text-view'], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Widen the export filters or include Text', result.stderr)
+                self.assertEqual(report.read_text(), html)
 
     def test_timeline_only_keeps_the_model_without_parsing_text_rows(self):
         self.path.write_bytes(container(sched=True, retaddr=True, lost=2, blocked_reason=True))

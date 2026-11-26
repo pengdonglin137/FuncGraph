@@ -13,7 +13,9 @@ timeline) sees a smaller, still well-formed trace:
 import re
 from decimal import Decimal
 
-from .timeline import RE_SWITCH, RE_FUNC_HEAD, TimelineBuilder
+from .timeline import RE_SWITCH, RE_FUNC_HEAD, RE_SCHED_WAKEUP, TimelineBuilder
+
+RE_RAW_TASK = re.compile(r'\d+\.\d{9} \|  \d+\) [^|]+?-(\d+) \| ')
 
 RE_TIME = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(ns|us|ms|s)?\s*$')
 _UNIT = {'ns': 1, 'us': 1000, 'ms': 1000000, 's': 1000000000, None: 1000000000}
@@ -57,6 +59,11 @@ class Filter:
     def active(self):
         return bool(self.pids or self.comms or self.cpus or self.time_range or self.graph or self.notrace)
 
+    def raw_pid_selection(self, entry_marker):
+        if self.pids and not (self.comms or self.cpus or self.time_range or self.graph or self.notrace):
+            return RawPidSelection(self.pids, entry_marker)
+        return None
+
     def describe(self):
         parts = []
         if self.pids:
@@ -74,7 +81,57 @@ class Filter:
         return ', '.join(parts)
 
 
-def apply(lines, flt):
+class RawPidSelection:
+    """Project the native decoder's explicit-task rows before materializing a list."""
+
+    def __init__(self, pids, entry_marker):
+        self.pids = pids
+        self.entry_marker = entry_marker
+        self.stats = None
+
+    def __call__(self, lines):
+        pids = self.pids
+        kept = []
+        cpu_current = {}
+        probe = None
+        available = entry_markers = 0
+        entry_index = None
+        focus = False
+        for line in lines:
+            if line == self.entry_marker:
+                focus = True
+                entry_markers += 1
+                continue
+            available += 1
+            match = RE_RAW_TASK.match(line)
+            if match:
+                include = int(match[1]) in pids
+            elif not line or line.startswith(('#', 'CPU:', '#####')):
+                include = True
+            else:
+                switch = RE_SWITCH.fullmatch(line) if '|' not in line else None
+                if switch:
+                    next_pid = int(switch[5])
+                    if switch[1] is not None:
+                        cpu_current[int(switch[1])] = next_pid
+                    include = int(switch[3]) in pids or next_pid in pids
+                else:
+                    if probe is None:
+                        probe = TimelineBuilder([])
+                    _, cpu, _, pid, *_ = probe._prologue(line)
+                    include = (cpu_current.get(cpu) if pid is None else pid) in pids
+            if include:
+                if focus:
+                    entry_index = len(kept)
+                kept.append(line)
+            focus = False
+        self.stats = {'in': available, 'out': len(kept)}
+        if entry_markers == 1 and entry_index is not None:
+            kept.insert(entry_index, self.entry_marker)
+        return kept
+
+
+def apply(lines, flt, wake_context=None):
     """Return (kept_lines, stats). `lines` are raw strings without newlines."""
     if not flt.active():
         return lines, {'in': len(lines), 'out': len(lines)}
@@ -131,6 +188,10 @@ def apply(lines, flt):
                 t_hi = (first_ts + e if re_ else e) if e is not None else None
         body = raw[pos:]
         b = body.strip()
+        if raw is wake_context:
+            match = RE_SCHED_WAKEUP.search(b)
+            keep[i] = bool(match and task_ok(int(match[3]), match[2].strip(), cpu) and _in_time(ts, t_lo, t_hi))
+            continue
         depth = (len(body) - len(body.lstrip(' '))) // 2
         key = ('idle', cpu) if pid == 0 else (pid if pid is not None else ('cpu', cpu))
         stack = stacks.setdefault(key, [])

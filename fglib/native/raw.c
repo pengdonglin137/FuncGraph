@@ -26,14 +26,18 @@ struct module_symbol {
     char *module;
 };
 
+struct raw_identity {
+    int cpu, enabled;
+    unsigned long long offset;
+};
+
 struct decoder {
     unsigned long graph;
     unsigned long sched;
     unsigned long kvm;
     unsigned long other;
     int lazy_resched;
-    int focus_cpu, focus_enabled;
-    unsigned long long focus_offset;
+    struct raw_identity entry, switch_out, switch_in, wake;
     struct module_symbol *modules;
     size_t module_count;
 };
@@ -267,8 +271,13 @@ static int graph_event(struct tep_handle *tep, struct tep_event *event,
     return 0;
 }
 
+static int matches_identity(const struct raw_identity *identity, const struct tep_record *record, int cpu)
+{
+    return identity->enabled && identity->cpu == cpu && identity->offset == record->offset;
+}
+
 static int sched_event(struct tep_handle *tep, struct tep_event *event,
-                       struct tep_record *record, int cpu)
+                       struct tep_record *record, int cpu, const struct decoder *state)
 {
     char previous[256], next[256];
     unsigned long long prev_pid, next_pid, prev_state, priority, next_priority;
@@ -287,6 +296,8 @@ static int sched_event(struct tep_handle *tep, struct tep_event *event,
     safe_text(sequence.buffer, sequence.len);
     printf(" raw_prev_state=0x%llx */\n", prev_state);
     trace_seq_destroy(&sequence);
+    if (matches_identity(&state->switch_out, record, cpu))
+        puts("# funcgraph-focus-switch-out");
     printf(" %d) ", cpu);
     safe_text(previous, strlen(previous));
     printf("-%llu => ", prev_pid);
@@ -294,6 +305,8 @@ static int sched_event(struct tep_handle *tep, struct tep_event *event,
     printf("-%llu\n", next_pid);
     tep_override_comm(tep, previous, prev_pid);
     tep_override_comm(tep, next, next_pid);
+    if (matches_identity(&state->switch_in, record, cpu))
+        puts("# funcgraph-focus-switch-in");
     prefix(record, cpu, next_pid, next);
     printf("              |  /* raw: switch-in */\n");
     return 0;
@@ -325,10 +338,15 @@ static int visit(struct tracecmd_input *handle, struct tep_record *record,
         printf("CPU:%d [LOST %lld EVENTS]\n", cpu, record->missed_events);
     else if (record->missed_events < 0)
         printf("CPU:%d [LOST ? EVENTS]\n", cpu);
-    if (state->focus_enabled && cpu == state->focus_cpu && record->offset == state->focus_offset &&
+    const int wake = !strcmp(event->system, "sched") &&
+        (!strcmp(event->name, "sched_waking") || !strcmp(event->name, "sched_wakeup") ||
+         !strcmp(event->name, "sched_wakeup_new"));
+    if (matches_identity(&state->entry, record, cpu) &&
         !strcmp(event->system, "ftrace") && (!strcmp(event->name, "funcgraph_entry") ||
                                             !strcmp(event->name, "fgraph_retaddr_entry")))
         puts("# funcgraph-focus-entry");
+    if (wake && matches_identity(&state->wake, record, cpu))
+        puts("# funcgraph-focus-wake");
     const char *comm = tep_data_comm_from_pid(tep, pid);
     prefix(record, cpu, pid, comm ? comm : "<unknown>");
     latency(common, preempt, state->lazy_resched);
@@ -339,7 +357,7 @@ static int visit(struct tracecmd_input *handle, struct tep_record *record,
         if (graph_event(tep, event, record, state))
             goto malformed;
     } else if (!strcmp(event->system, "sched") && !strcmp(event->name, "sched_switch")) {
-        if (sched_event(tep, event, record, cpu))
+        if (sched_event(tep, event, record, cpu, state))
             goto malformed;
         state->sched++;
     } else {
@@ -353,9 +371,7 @@ static int visit(struct tracecmd_input *handle, struct tep_record *record,
         state->other++;
         if (!strcmp(event->system, "kvm"))
             state->kvm++;
-        if (!strcmp(event->system, "sched") &&
-            (!strcmp(event->name, "sched_waking") || !strcmp(event->name, "sched_wakeup") ||
-             !strcmp(event->name, "sched_wakeup_new")))
+        if (wake)
             state->sched++;
     }
     return ferror(stdout) ? -1 : 0;
@@ -374,19 +390,26 @@ static int found_record(struct tracecmd_input *input, struct tep_record *record,
     return 1;
 }
 
+static int parse_identity(struct raw_identity *identity, const char *value)
+{
+    int length = 0;
+    if (sscanf(value, "%d:%llu%n", &identity->cpu, &identity->offset, &length) != 2 ||
+        value[length] || identity->cpu < 0)
+        return -1;
+    identity->enabled = 1;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2 || argc > 4)
+    if (argc < 2 || (argc > 4 && argc != 6))
         return 2;
     struct decoder state = {.lazy_resched = -1};
-    if (argc == 4) {
-        int length = 0;
-        if (sscanf(argv[3], "%d:%llu%n", &state.focus_cpu, &state.focus_offset, &length) != 2 ||
-            argv[3][length] || state.focus_cpu < 0) {
-            fputs("invalid initial raw call identity\n", stderr);
-            return 2;
-        }
-        state.focus_enabled = 1;
+    if ((argc == 4 && parse_identity(&state.entry, argv[3])) ||
+        (argc == 6 && (parse_identity(&state.switch_out, argv[3]) || parse_identity(&state.switch_in, argv[4]) ||
+                       (strcmp(argv[5], "-") && parse_identity(&state.wake, argv[5]))))) {
+        fputs("invalid initial raw record identity\n", stderr);
+        return 2;
     }
     struct tracecmd_input *root = tracecmd_open(argv[1], TRACECMD_FL_LOAD_NO_PLUGINS);
     if (!root) {

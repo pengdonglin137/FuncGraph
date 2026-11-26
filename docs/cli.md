@@ -123,7 +123,7 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | Output and views | Meaning and defaults |
 | --- | --- |
 | `--output PATH` | Output HTML or a dedicated report directory, default `ftrace_viz.html`. The parent directory must exist. |
-| `--report-mode MODE` | `single`: one HTML with Full Text; `single-windowed`: offline HTML with on-demand Text; `sidecar`: split resources in a directory; `auto`: choose split resources by threshold. Explicit modes other than `single` need Timeline. If omitted, output offline HTML, automatically gzip-windowed with Timeline and at least 75,000 Text rows. |
+| `--report-mode MODE` | `single`: one HTML with Full Text; `single-windowed`: offline HTML with on-demand Text; `sidecar`: split resources in a directory; `auto`: choose split resources by threshold. Explicit modes other than `single` require `--timeline`. `single-windowed` still opens Text if no Timeline data remains. If omitted, output offline HTML, automatically gzip-windowed with Timeline and at least 75,000 Text rows. |
 | `--windowed-compression none/gzip` | Compression for embedded Text and sources in `single-windowed`. Defaults to gzip at 75,000 Text rows after filtering, otherwise `none`. Use `none` if your browser does not support `DecompressionStream`. |
 | `--sidecar-threshold BYTES` | Required for `auto`. Split only when the full, uncompressed UTF-8 HTML is **larger** than this nonnegative byte count. This is not the input file size. |
 | `--timeline` | Add a task/CPU Timeline. |
@@ -147,6 +147,7 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | `--initial-timeline-cpu N` | Initially show calls entered on CPU N and waits that switched out on CPU N. Choose **All CPUs** in Timeline **Tools** to clear it. Unlike `--cpu`, this does not discard data. Requires `--timeline`. |
 | `--initial-timeline-depth N` | Initially show calls through recorded depth N (inclusive; the root is depth 0). Deeper calls stay in the report and waits remain visible. Choose **All levels** in Timeline **Tools** to clear it. Requires `--timeline`. |
 | `--initial-raw-call CPU:OFFSET` | Open Timeline with the call at the given trace-cmd entry record selected. KernelShark fills this in for **Open with selected call**. Requires `--timeline` and one trace-cmd container. Does not change the opening zoom or match by name if the record is absent. |
+| `--initial-raw-wait OUT,IN,WAKE,PHASE` | KernelShark fills this in for **Open with selected wait phase**. Supply the exact switch-out, switch-in and wake records as `CPU:OFFSET`; use `-` when no wake was recorded. `PHASE` is `off-cpu` (before wakeup, or the entire wait without a wake) or `runnable` (wakeup to resume). Requires `--timeline` and one trace-cmd container. Missing or filtered-out records do not match a different wait. |
 | `--graph RE[,RE]` | Keep call trees rooted at matching functions. |
 | `--notrace RE[,RE]` | Drop call trees rooted at matching functions. |
 

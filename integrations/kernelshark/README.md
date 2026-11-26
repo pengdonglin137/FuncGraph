@@ -620,6 +620,14 @@ When a function call is selected, **Open with selected call** opens its details 
 
 选中函数调用后，**Open with selected call** 会在 HTML 中直接打开同一次调用的详情，不改变初始时间范围。想从未选中的概览开始，可取消勾选。切换到其他任务或缓冲区时，该选项不可用；调用被报告过滤掉时，页面会提示缺失，不会误选同名调用。
 
+选中等待后，**Open with selected wait phase** 在 HTML 中打开同一段等待的详情，并标出选中的区间：切出至唤醒、唤醒至重新运行，或没有唤醒记录时的整段等待。迁核不影响定位。切换任务或缓冲区时禁用此选项；导出过滤条件移除必要事件时不会还原成另一段等待。按任务导出时，属于该等待的唤醒记录可以保留，即使唤醒者是另一个任务；导出的 CPU 和时间范围仍适用。
+
+**Open with selected wait phase** opens the same wait in HTML and outlines the selected interval: switch-out to wakeup, wakeup to resume, or the whole wait when no wakeup was recorded. This works across CPU migrations and does not change the opening zoom. The option is disabled for other tasks or buffers. Task-scoped exports keep the selected wakeup as context even if another task issued it; export CPU and time limits still apply.
+
+如果 **Export CPU** 可能裁掉选中等待的记录，对话框会列出涉及的 CPU。点击 **Use All CPUs** 只清除导出 CPU 限制，不改打开报告时的显示 CPU。如果选中的调用或等待没有导出，报告页顶部会说明如何重试；即使没有 Timeline、只剩窗口化 Text，提示也仍然可见。
+
+If **Export CPU** may omit a record needed for the selected wait, the dialog names the CPUs involved. **Use All CPUs** clears only the export restriction and keeps the opening display CPU. If a selected call or wait is not included, the report shows recovery guidance at the top, even if only Windowed Text remains.
+
 Under **Report contents**, choose **Timeline only (smaller)** when you want to inspect or share calls and scheduling without the per-line Text tab. It keeps the same Timeline data and opening view, but skips resolved source snippets unless configured with `keep-source`. The default **Timeline + Text** keeps both views.
 
 只需查看或分享调用与调度时，在 **Report contents** 选择 **Timeline only (smaller)**。它保留相同的时间轴数据和初始范围，不生成逐行 Text，也不会预先解析源码片段（配置了 `keep-source` 时除外）。默认 **Timeline + Text** 仍保留两个视图。

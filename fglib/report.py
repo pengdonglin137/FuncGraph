@@ -81,13 +81,15 @@ class HtmlGenerator:
                  module_src=None, module_srcs=None, script_args=None,
                  enable_filter=False, parse_time=0, total_time=0,
                  func_links=False, entry_offset=0, enable_fold=False,
-                 timeline_json=None, compare_json=None, source_provider=None, omit_text=False, user_src=None, module_index=None):
+                 timeline_json=None, compare_json=None, source_provider=None, omit_text=False, user_src=None,
+                 module_index=None, missing_selection=None):
         # Store all parameters as instance attributes
         self.parsed_lines = parsed_lines
         self.address_spaces = bool(parsed_lines and parsed_lines[0].get('record_type') == 'metadata')
         self.has_user_errors = self.address_spaces and any(line.get('ret_failure') for line in parsed_lines)
         self.timeline_json = timeline_json
         self.compare_json = compare_json
+        self.missing_selection = missing_selection
         self.source_provider = source_provider
         self.omit_text = omit_text
         self.user_src = Path(user_src).resolve() if user_src else None
@@ -268,7 +270,7 @@ class HtmlGenerator:
             {{INFO_CONTENT_PLACEHOLDER}}
         </div>
 
-{self._timeline_tabs()}        <!-- 控制按钮 - 水平工具栏 -->
+{self._timeline_tabs()}{self._selection_notice()}        <!-- 控制按钮 - 水平工具栏 -->
         <div class="controls">
             <div id="filterPlaceholder"></div>
             <div class="toolbar">
@@ -433,7 +435,7 @@ class HtmlGenerator:
     def _early_view_script(self):
         names = ' '.join(view[0] for view in self._views())
         default = 'timeline' if self.timeline_json and (
-            any(key in self.timeline_json for key in ('initial_range', 'initial_call', 'initial_color', 'initial_cpu', 'initial_depth')) or
+            any(key in self.timeline_json for key in ('initial_range', 'initial_call', 'initial_wait', 'initial_color', 'initial_cpu', 'initial_depth')) or
             self.timeline_json.get('no_text')) else 'text'
         startup = ' data-inline-text="true"' if self._inline_text_startup() else ''
         return (f'    <script data-views="{names}" data-default-view="{default}"{startup}>\n'
@@ -441,6 +443,19 @@ class HtmlGenerator:
 
     def _inline_text_startup(self):
         return not self.omit_text and len(self.parsed_lines) >= 4096
+
+    def _selection_notice(self):
+        if self.missing_selection not in ('call', 'wait'):
+            return ''
+        label = 'wait phase' if self.missing_selection == 'wait' else 'call'
+        return (
+            '        <aside id="fgSelectionNotice" class="fg-selection-notice" aria-label="Report selection">'
+            f'<strong>Selected {label} not included</strong>'
+            '<span>To open the original selection, generate the report again from the same trace buffer '
+            'with wider export filters. Timeline display settings cannot recover omitted records.</span>'
+            '<button type="button" class="control-btn btn-tool" onclick="this.parentElement.hidden = true">Dismiss</button>'
+            '</aside>\n'
+        )
 
     def _views(self):
         """[(name, label, badge, container_id, css, data_id, data, js)] for the enabled views."""
@@ -557,7 +572,7 @@ class HtmlGenerator:
 
     def _iter_view_parts(self):
         views = self._views()
-        if not views:
+        if not views and self.text_index is None:
             return
         self._attach_inline()
         self._attach_timeline_sources()

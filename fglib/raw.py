@@ -11,6 +11,7 @@ from .constants import PROJECT_DIR
 
 MAGIC = b'\x17\x08Dtracing'
 FOCUS_MARKER = '# funcgraph-focus-entry'
+WAIT_MARKERS = ('# funcgraph-focus-switch-out', '# funcgraph-focus-switch-in', '# funcgraph-focus-wake')
 _workspace = None
 _executable = None
 
@@ -56,18 +57,18 @@ def _helper():
     return executable
 
 
-def read_lines(path, instance=None, focus=None):
-    """Decode one buffer. Never return partial output when the native reader fails."""
+def read_lines(path, instance=None, focus=None, project=None):
+    """Decode one buffer, optionally consuming all rows through a projection before returning."""
     command = [_helper(), os.path.abspath(path)]
     if instance is not None or focus is not None:
         command.append(instance or '')
     if focus is not None:
-        command.append(focus)
+        command.extend([focus] if isinstance(focus, str) else focus)
     with tempfile.TemporaryFile() as errors:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:
             try:
-                lines = [line.decode('utf-8', errors='replace').rstrip('\r\n') for line in
-                         iter(process.stdout.readline, b'')]
+                decoded = (line.decode('utf-8', errors='replace').rstrip('\r\n') for line in process.stdout)
+                lines = list(decoded) if project is None else project(decoded)
             except BaseException:
                 process.kill()
                 raise
@@ -78,3 +79,20 @@ def read_lines(path, instance=None, focus=None):
             detail = errors.read().decode('utf-8', errors='replace').strip()
             raise RawInputError('cannot decode trace-cmd input: ' + (detail or 'decoder exited ' + str(status)))
     return lines
+
+
+def extract_wait_records(lines):
+    """Remove decoder markers; return the specific line objects, not their text values."""
+    markers = {marker: [] for marker in WAIT_MARKERS}
+    for index, line in enumerate(lines):
+        if line in markers:
+            markers[line].append(index)
+    records = []
+    for marker, deltas in zip(WAIT_MARKERS, ((-1, 1), (1,), (1,))):
+        positions = markers[marker]
+        records.extend(lines[positions[0] + delta]
+                       if len(positions) == 1 and 0 <= positions[0] + delta < len(lines) else None
+                       for delta in deltas)
+    for index in sorted((index for positions in markers.values() for index in positions), reverse=True):
+        del lines[index]
+    return tuple(records)

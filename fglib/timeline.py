@@ -166,7 +166,8 @@ class _Task:
 class TimelineBuilder:
     """Build the timeline model from a list of raw trace lines."""
 
-    def __init__(self, lines, rettypes=None, errno_map=None, verbose=False, overhead=None, rettype_resolver=None):
+    def __init__(self, lines, rettypes=None, errno_map=None, verbose=False, overhead=None, rettype_resolver=None,
+                 wait_focus=None):
         """Resolve return types from paired module names before error analysis.
 
         overhead: (child_ns, self_ns), or None to use a fgcapture overhead header.
@@ -209,6 +210,10 @@ class TimelineBuilder:
         self.lost = []            # [cpu, ts, count, line]
         self.wakeups = {}         # pid -> list of (ts, waker_task)
         self.wake_events = []     # [waker_tid, ts, target_tid, ctx, waker_slice, offcpu_rec|None]
+        self.wait_focus = wait_focus
+        self.focused_wait = None
+        self.focused_wake_line = None
+        self.focused_wait_closed = False
 
         self.caps = dict(abs=False, rel=False, cpu=False, proc=False, latency=False, duration=False,
                          retval=False, retaddr=False, tail=False, args=False, irq_markers=False,
@@ -418,7 +423,7 @@ class TimelineBuilder:
             if '=>' in raw and '|' not in raw:
                 m = RE_SWITCH.match(raw)
                 if m:
-                    self._on_switch(m)
+                    self._on_switch(m, lineno)
                     continue
 
             ts, cpu, comm, pid, lat, dur, has_dur_col, pos = self._prologue(raw)
@@ -452,7 +457,7 @@ class TimelineBuilder:
                     self._blocked_reason(reason, ts, cpu, pid)
                     continue
             task = self._task(pid, comm, cpu)
-            self._resolve_switch_in(task, cpu, ts)
+            self._resolve_switch_in(task, cpu, ts, lineno)
             prev_ts = task.last_ts
             if ts is not None:
                 self._track_run(task, cpu, ts)
@@ -714,6 +719,8 @@ class TimelineBuilder:
                 ctx = lctx if lctx is not None else (task.stack[-1].ctx if task.stack else CTX_TASK)
                 waker_slice = task.stack[-1].idx if task.stack else -1
                 self.wake_events.append([task.tid, ts, target.tid, ctx, waker_slice, target.off_open])
+                if self.focused_wait is not None and target.off_open is self.focused_wait:
+                    self.focused_wake_line = lineno
 
     def _blocked_reason(self, reason, timestamp, cpu, context_pid):
         if timestamp is None:
@@ -737,13 +744,18 @@ class TimelineBuilder:
         record.extend((self._s(caller), io_wait))
         self.caps['sched_blocked_reason'] = True
 
-    def _on_switch(self, m):
+    def _on_switch(self, m, lineno):
         self.caps['switch_markers'] = True
         cpu = int(m.group(1)) if m.group(1) else None
         prev_pid, next_pid = int(m.group(3)), int(m.group(5))
-        self._switch(cpu, prev_pid, next_pid, m.group(2).strip(), m.group(4).strip())
+        focus = self.wait_focus and lineno == self.wait_focus[1] == self.wait_focus[0] + 1
+        if focus:
+            pending = self.pending_state.get(prev_pid)
+            if pending is None or pending[2:4] != (cpu, next_pid):
+                focus = False
+        self._switch(cpu, prev_pid, next_pid, m.group(2).strip(), m.group(4).strip(), focus=focus)
 
-    def _switch(self, cpu, prev_pid, next_pid, prev_comm, next_comm, timestamp=None):
+    def _switch(self, cpu, prev_pid, next_pid, prev_comm, next_comm, timestamp=None, focus=False):
         prev = self._task(prev_pid, prev_comm, cpu)
         nxt = self._task(next_pid, next_comm, cpu)
         if cpu is not None:
@@ -770,6 +782,8 @@ class TimelineBuilder:
                 self._annotate_blocked_wait(rec, pending[4])
             self.offcpu.append(rec)
             prev.off_open = rec
+            if focus:
+                self.focused_wait = rec
         if prev.resched_open is not None and t_out is not None:
             info = prev.resched_info
             self.resched.append([prev.tid, prev.resched_open, t_out, info[0], info[1], 1])
@@ -782,9 +796,11 @@ class TimelineBuilder:
         if cpu is not None:
             self.pending_switch[cpu] = nxt.key
 
-    def _resolve_switch_in(self, task, cpu, ts):
+    def _resolve_switch_in(self, task, cpu, ts, lineno=None):
         if task.off_open is not None and ts is not None:
             rec = task.off_open
+            if rec is self.focused_wait:
+                self.focused_wait_closed = lineno == self.wait_focus[2]
             rec[2] = ts
             rec[7] = cpu
             # who woke us up?
@@ -1207,6 +1223,8 @@ class TimelineBuilder:
             'stats': {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.stats.items()},
             'overhead': {'child': ovh[0], 'self': ovh[1], 'source': self.overhead_source} if ovh else None,
         }
+        if self.focused_wait_closed and self.focused_wake_line == (self.wait_focus[3] if len(self.wait_focus) == 4 else None):
+            data['initial_wait_index'] = off_index.get(id(self.focused_wait), -1)
         if self.kvm.events:
             data['kvm'] = self.kvm.to_data(t0)
         if hasattr(self.rettypes, 'detail_data'):
@@ -1216,9 +1234,10 @@ class TimelineBuilder:
         return data
 
 
-def build_timeline(lines, rettypes=None, errno_map=None, verbose=False, overhead=None, rettype_resolver=None):
+def build_timeline(lines, rettypes=None, errno_map=None, verbose=False, overhead=None, rettype_resolver=None,
+                   wait_focus=None):
     b = TimelineBuilder(lines, rettypes=rettypes, errno_map=errno_map, verbose=verbose, overhead=overhead,
-                        rettype_resolver=rettype_resolver)
+                        rettype_resolver=rettype_resolver, wait_focus=wait_focus)
     b.build()
     return b
 

@@ -134,7 +134,7 @@ def _target(path):
 
 
 def _stage(spool, generator, index_stream, chunk_size=TEXT_NETWORK_ROWS):
-    index = TextIndexWriter(index_stream, include_space='uftrace' in generator.timeline_json,
+    index = TextIndexWriter(index_stream, include_space='uftrace' in (generator.timeline_json or {}),
                             include_presentation=True, include_raw_functions=True,
                             include_user_errors=getattr(generator, 'has_user_errors', False)) if index_stream is not None else None
     paint_rows = getattr(generator, 'text_chunk_rows', None)
@@ -150,10 +150,12 @@ def _stage(spool, generator, index_stream, chunk_size=TEXT_NETWORK_ROWS):
 
 
 def write_single_windowed(path, generator, compression='none'):
-    if generator.timeline_json is None or generator.timeline_json.get('no_text') or generator.omit_text:
-        raise ValueError('single-windowed reports require --timeline and a Text view')
+    if (generator.timeline_json or {}).get('no_text') or generator.omit_text:
+        raise ValueError('single-windowed reports require a Text view')
     if compression not in ('none', 'gzip'):
         raise ValueError('windowed compression must be none or gzip')
+    replacements = DEFERRED_TEXT_HTML if generator.timeline_json else (
+        DEFERRED_TEXT_HTML[0], (b'data-default-view="text"', b'data-default-view="text" data-deferred-text="true"'))
 
     def json_script(name, value, attrs=''):
         payload = _json(value).decode('utf-8').replace('<', '\\u003c')
@@ -211,7 +213,7 @@ def write_single_windowed(path, generator, compression='none'):
                     yield json_script('fgSourceChunks', dict(version=1, count=source_count, chunk_size=SOURCE_CHUNK_ROWS))
                 blocks = _blocks(spool, section)
                 if section.name == 'chrome':
-                    for before, after in DEFERRED_TEXT_HTML:
+                    for before, after in replacements:
                         blocks = _replace(blocks, before, after)
                 for text in codecs.iterdecode(blocks, 'utf-8'):
                     yield section.name, text

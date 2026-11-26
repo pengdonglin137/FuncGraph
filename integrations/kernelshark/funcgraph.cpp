@@ -507,6 +507,7 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
     buffer->setToolTip(QStringLiteral("Analyze one non-empty buffer. Data from other buffers is not included."));
     form->addRow(QStringLiteral("Trace buffer:"), buffer);
     auto *cpu = new QComboBox(&dialog);
+    cpu->setObjectName(QStringLiteral("funcgraph-report-export-cpu"));
     auto *task = new QComboBox(&dialog);
     task->setObjectName(QStringLiteral("funcgraph-report-task"));
     auto *listStyle = new ReportTaskListStyle;
@@ -602,11 +603,13 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         form->addRow(QString(), hint);
     }
     QCheckBox *selectedCall = nullptr;
-    if (scope && scope->call) {
-        selectedCall = new QCheckBox(QStringLiteral("Open with selected call"), &dialog);
-        selectedCall->setObjectName(QStringLiteral("funcgraph-report-selected-call"));
+    if (scope && (scope->call || scope->wait)) {
+        selectedCall = new QCheckBox(scope->wait ? QStringLiteral("Open with selected wait phase") :
+                                                  QStringLiteral("Open with selected call"), &dialog);
+        selectedCall->setObjectName(scope->wait ? QStringLiteral("funcgraph-report-selected-wait") :
+                                                  QStringLiteral("funcgraph-report-selected-call"));
         selectedCall->setChecked(true);
-        selectedCall->setToolTip(QStringLiteral("Open the selected call's details if it is included in the report. The opening zoom is unchanged."));
+        selectedCall->setToolTip(QStringLiteral("Open the selected item's details if it is included in the report. The opening zoom is unchanged."));
         const auto refreshSelectedCall = [selectedCall, buffer, task, scope] {
             selectedCall->setEnabled(buffer->currentData() == scope->stream && task->currentData() == scope->pid);
         };
@@ -614,6 +617,44 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         QObject::connect(task, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshSelectedCall);
         QObject::connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshSelectedCall);
         form->addRow(QString(), selectedCall);
+        if (scope->wait) {
+            const auto &wait = *scope->wait;
+            QStringList requiredCpus{QString::number(wait.out.cpu), QString::number(wait.resume.cpu)};
+            if (wait.wake)
+                requiredCpus.append(QString::number(wait.wake->cpu));
+            requiredCpus.removeDuplicates();
+            auto *cpuHint = new QWidget(&dialog);
+            cpuHint->setObjectName(QStringLiteral("funcgraph-report-wait-cpu-hint"));
+            auto *cpuHintLayout = new QHBoxLayout(cpuHint);
+            cpuHintLayout->setContentsMargins(0, 0, 0, 0);
+            auto *cpuHintText = new QLabel(requiredCpus.size() > 1
+                ? QStringLiteral("This wait uses CPUs %1. A single-CPU export may omit it.").arg(requiredCpus.join(QStringLiteral(", ")))
+                : QStringLiteral("This wait needs records from CPU %1.").arg(requiredCpus.front()), cpuHint);
+            cpuHintText->setWordWrap(true);
+            auto *allCpus = new QPushButton(QStringLiteral("Use All CPUs"), cpuHint);
+            allCpus->setAutoDefault(false);
+            allCpus->setObjectName(QStringLiteral("funcgraph-report-wait-all-cpus"));
+            cpuHintLayout->addWidget(cpuHintText, 1);
+            cpuHintLayout->addWidget(allCpus);
+            form->addRow(QString(), cpuHint);
+            const auto refreshCpuHint = [scope, selectedCall, buffer, task, cpu, cpuHint] {
+                const auto exportCpu = cpu->currentData();
+                const auto &wait = *scope->wait;
+                const int id = exportCpu.toInt();
+                cpuHint->setVisible(selectedCall->isChecked() && task->currentData() == scope->pid &&
+                    buffer->currentData() == scope->stream && exportCpu.isValid() &&
+                    (wait.out.cpu != id || wait.resume.cpu != id || (wait.wake && wait.wake->cpu != id)));
+            };
+            QObject::connect(allCpus, &QPushButton::clicked, &dialog, [cpu] {
+                cpu->setCurrentIndex(0);
+                cpu->setFocus(Qt::OtherFocusReason);
+            });
+            QObject::connect(cpu, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshCpuHint);
+            QObject::connect(buffer, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshCpuHint);
+            QObject::connect(task, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshCpuHint);
+            QObject::connect(selectedCall, &QCheckBox::toggled, &dialog, refreshCpuHint);
+            refreshCpuHint();
+        }
     }
     auto *contents = new QComboBox(&dialog);
     contents->setObjectName(QStringLiteral("funcgraph-report-contents"));
@@ -856,9 +897,18 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         addOption(request.reportOptions, QStringLiteral("--initial-timeline-cpu"), QString::number(scope->cpu));
     if (scope && scope->depth >= 0 && buffer->currentData() == scope->stream && task->currentData() == scope->pid)
         addOption(request.reportOptions, QStringLiteral("--initial-timeline-depth"), QString::number(scope->depth));
-    if (selectedCall && selectedCall->isEnabled() && selectedCall->isChecked())
-        addOption(request.reportOptions, QStringLiteral("--initial-raw-call"),
-                  QStringLiteral("%1:%2").arg(scope->call->cpu).arg(scope->call->offset));
+    if (selectedCall && selectedCall->isEnabled() && selectedCall->isChecked()) {
+        const auto identity = [](const auto &entry) { return QStringLiteral("%1:%2").arg(entry.cpu).arg(entry.offset); };
+        if (scope->wait) {
+            const auto &wait = *scope->wait;
+            addOption(request.reportOptions, QStringLiteral("--initial-raw-wait"),
+                QStringLiteral("%1,%2,%3,%4").arg(identity(wait.out), identity(wait.resume),
+                    wait.wake ? identity(*wait.wake) : QStringLiteral("-"),
+                    wait.runnable ? QStringLiteral("runnable") : QStringLiteral("off-cpu")));
+        } else {
+            addOption(request.reportOptions, QStringLiteral("--initial-raw-call"), identity(*scope->call));
+        }
+    }
     addOption(request.reportOptions, QStringLiteral("--time-range"), range->text().trimmed());
     addOption(request.reportOptions, QStringLiteral("--graph"), graph->text().trimmed());
     addOption(request.reportOptions, QStringLiteral("--vmlinux"), vmlinux->text());

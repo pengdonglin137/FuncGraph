@@ -1663,17 +1663,26 @@ function updateWaitPager(data) {
     else if (focused === previous && previous.disabled) next.focus({ preventScroll: true });
 }
 let waitAllColumns = false;
-function showWaitChain(off, denseOff = AN.kind === 'wait' && AN.off === off ? AN.denseOff : 0) {
+function waitPhaseBounds(off, phase) {
+    if (!phase) return null;
+    const wake = WAKE_OF_OFF.get(OFF_IDX.get(off))?.[1];
+    if (phase === 'runnable') return wake == null ? null : [wake, off[2], 'Wakeup → resume'];
+    return wake == null ? [off[1], off[2], 'Switch-out → resume'] : [off[1], wake, 'Switch-out → wakeup'];
+}
+function showWaitChain(off, denseOff = 0, phase = null) {
     const sameWait = waitCache?.off === off;
-    if (sameWait && AN.kind === 'wait' && AN.denseOff === denseOff && elDetail.classList.contains('show')) return;
+    if (sameWait && AN.kind === 'wait' && AN.denseOff === denseOff && AN.waitPhase === phase && elDetail.classList.contains('show')) return;
     AN.kind = 'wait';
     AN.off = off;
     AN.denseOff = denseOff;
+    AN.waitPhase = phase;
     if (!sameWait) waitCache = { off: off, steps: [], next: off, gap: null, seen: new Set(), page: 0, stop: null };
     const data = waitCache, label = trackLabel(TRACKS[off[0]]);
     const work = extendWaitChain(data, (data.page + 1) * WAIT_PAGE), busy = !work.next().done;
+    const bounds = waitPhaseBounds(off, phase);
     let html = '<div class="tl-detail-head an-wait-head"><span class="tl-detail-title" title="' + esc(label) + '">Wait chain · ' + esc(label) + '</span>' +
         '<span class="an-wait-context">' +
+        (bounds ? pill('mute an-wait-phase', bounds[2] + ' · ' + fmtDur(bounds[1] - bounds[0])) : '') +
         pill(off[8] ? 'warn' : 'mute', (off[8] ? 'preempted ' : 'blocked ') + (OPEN_OFF.has(off) ? '≥ ' : '') + fmtDur(off[2] - off[1])) +
         (off[4] >= 0 ? pill('mute an-wait-site', 'in ' + S[off[4]], S[off[4]]) : '') +
         (off[10] >= 0 ? pill('mute an-wait-site', 'recorded: ' + S[off[10]], S[off[10]]) : '') +

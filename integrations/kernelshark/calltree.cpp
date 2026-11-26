@@ -3645,13 +3645,26 @@ public:
                 return;
             const auto *histo = graph->model()->histo();
             std::optional<TimelineReportScope::Entry> focus;
+            std::optional<TimelineReportScope::Wait> waitFocus;
             const auto *data = this->window->traceDataStore();
-            if (picked && lastInspection && !lastInspection->wait && lastInspection->eventRow == selected) {
+            const auto rawIdentity = [&](ssize_t row) -> std::optional<TimelineReportScope::Entry> {
+                if (row < 0 || row >= data->size())
+                    return {};
+                const auto *entry = data->rows()[row];
+                if (entry->stream_id != stream || entry->offset < 0)
+                    return {};
+                return TimelineReportScope::Entry{entry->cpu, entry->offset};
+            };
+            if (picked && lastInspection && lastInspection->eventRow == selected) {
                 const auto row = lastInspection->intervalRow;
-                if (row >= 0 && row < data->size() && callAt(calls, row)) {
-                    const auto *entry = data->rows()[row];
-                    if (entry->stream_id == stream && entry->pid == pid && entry->offset >= 0)
-                        focus = TimelineReportScope::Entry{entry->cpu, entry->offset};
+                if (lastInspection->wait) {
+                    if (const auto *wait = waitAt(row)) {
+                        const auto out = rawIdentity(wait->out), resume = rawIdentity(wait->in), wake = rawIdentity(wait->wake);
+                        if (out && resume && (wait->wake < 0 || wake))
+                            waitFocus = TimelineReportScope::Wait{*out, *resume, wake, wake && (selected == wait->wake || selected == wait->in)};
+                    }
+                } else if (callAt(calls, row) && (focus = rawIdentity(row)) && data->rows()[row]->pid != pid) {
+                    focus.reset();
                 }
             }
             const auto mode = color->currentData().toInt();
@@ -3661,7 +3674,7 @@ public:
             const int reportDepth = visibleLevels > 0 && visibleLevels < int(lanes.size())
                 ? std::next(lanes.begin(), visibleLevels - 1)->first : -1;
             analyzeTimeline(this->window, {stream, pid, {histo->min, histo->max}, markerSearchWindow(), focus, reportColor,
-                                           cpu->currentData().toInt(), reportDepth});
+                                           cpu->currentData().toInt(), reportDepth, waitFocus});
         });
         returnView = controls->addAction(controls->style()->standardIcon(QStyle::SP_ArrowBack), QStringLiteral("Back to view"));
         returnView->setObjectName(QStringLiteral("funcgraph-timeline-return-view"));
