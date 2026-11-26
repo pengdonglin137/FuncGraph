@@ -448,8 +448,9 @@ function layout() {
     let y = 0;
     for (const t of ORDER) {
         t.y = y;
+        updateTrackDisplayDepth(t);
         if (t.hidden) { t.h = 0; continue; }
-        t.h = HDR + (t.collapsed ? MINI : (t.maxD + 1 + (t.kvmEvents.length ? 1 : 0)) * ROW) + GAP;
+        t.h = HDR + (t.collapsed ? MINI : (t.displayRowsEnd + 1 + (t.kvmEvents.length ? 1 : 0)) * ROW) + GAP;
         visibleTracks.push(t);
         y += t.h;
     }
@@ -606,7 +607,7 @@ function render() {
 }
 function drawThinSelection(position, scrollTop) {
     const track = TRACKS[sTask[sel]], depth = rowOf(sel);
-    if (track.hidden || (track.collapsed && depth !== 0)) return;
+    if (track.hidden || !displayCall(sel) || (track.collapsed && depth !== 0)) return;
     const radius = track.collapsed ? 3 : 5;
     const center = track.y - scrollTop + HDR + (track.collapsed ? MINI / 2 : depth * ROW + (ROW - 1) / 2);
     if (center < -radius || center > H + radius) return;
@@ -701,7 +702,7 @@ function drawTrackErrorOrigins(track, top, viewStart, scale) {
             const chain = CHAINS[chains[position]], index = chain[0];
             const marker = (sStart[index] - viewStart) * scale;
             if (ordered && marker > right) return;
-            if (marker < -6 || marker > right || (errFilter && chain[3] !== 1)) continue;
+            if (marker < -6 || marker > right || !displayCall(index) || (errFilter && chain[3] !== 1)) continue;
             const row = top + rowOf(index) * ROW;
             if (row < -ROW || row > H || (sEnd[index] - sStart[index]) * scale >= 6) continue;
             ctx.fillStyle = chain[3] === 0 ? P.errOh : P.errO;
@@ -753,23 +754,24 @@ function drawTrack(t, y, vs, ve, k) {
     else ctx.font = FONT;
     if (t.kind === 9) { if (!t.collapsed) drawCpuTrack(top, vs, ve, k); return; }
     if (t.collapsed) {
-        if (t.rows.length) drawRow(t.rows[0], top + 1, MINI - 2, vs, ve, k, false);
+        if (t.displayCallsEnd >= 0) drawRow(displayCallRow(t, t.rows[0]), top + 1, MINI - 2, vs, ve, k, false);
         else if (t.kvmEvents.length) drawKvmTrack(t, top + 1, MINI - 2, vs, ve, k);
         return;
     }
-    for (let depth = firstViewportRow(top); depth < t.rows.length; depth++) {
+    for (let depth = firstViewportRow(top); depth <= t.displayCallsEnd && depth < t.rows.length; depth++) {
         const ry = top + depth * ROW;
         if (ry > H) break;
-        drawRow(t.rows[depth], ry, ROW - 1, vs, ve, k, true);
+        drawRow(displayCallRow(t, t.rows[depth]), ry, ROW - 1, vs, ve, k, true);
     }
     if (ov.off && t.off.length) drawOffTrack(t, top, vs, ve, k);
-    if (t.kvmEvents.length) drawKvmTrack(t, top + (t.maxD + 1) * ROW, ROW - 1, vs, ve, k);
+    if (t.kvmEvents.length) drawKvmTrack(t, top + (t.displayRowsEnd + 1) * ROW, ROW - 1, vs, ve, k);
     if (ov.err) {
         // origins are always marked, even when merged into dense blocks
         if (t.errs.length) drawTrackErrorOrigins(t, top, vs, k);
         if (!errFilter && t.userErrors?.length) for (let marker = lbStart(t.userErrors, vs - 6 / k, 0);
             marker < t.userErrors.length && sStart[t.userErrors[marker]] <= ve + 6 / k; marker++) {
             const index = t.userErrors[marker];
+            if (!displayCall(index)) continue;
             const position = (sStart[index] - vs) * k, row = top + rowOf(index) * ROW;
             if (position < -6 || position > W + 6 || row < -ROW || row > H || (sEnd[index] - sStart[index]) * k >= 6) continue;
             ctx.fillStyle = P.errOh;
@@ -860,7 +862,7 @@ function drawCpuTrack(top, vs, ve, k) {
 function trackAnchorY(tid, slice, sy) {
     const t = TRACKS[tid];
     if (!t || t.hidden || t.h === 0) return null;
-    if (slice >= 0 && !t.collapsed) return t.y - sy + HDR + rowOf(slice) * ROW + ROW / 2;
+    if (slice >= 0 && !t.collapsed && displayCall(slice)) return t.y - sy + HDR + rowOf(slice) * ROW + ROW / 2;
     return t.y - sy + HDR / 2;
 }
 const WAKE_MAX = 15;
@@ -928,7 +930,7 @@ function prepareWakePaint(vs, ve, k, sy, focus, priorityWake) {
             const y0 = trackAnchorY(wake[0], wake[4], sy);
             const target = TRACKS[wake[2]];
             if (y0 === null || !target || target.hidden || target.h === 0) continue;
-            const y1 = off && !target.collapsed ? target.y - sy + HDR + offRow(off) * ROW + ROW / 2 : target.y - sy + HDR / 2;
+            const y1 = off && !target.collapsed && displayWait(off) ? target.y - sy + HDR + offRow(off) * ROW + ROW / 2 : target.y - sy + HDR / 2;
             if ((y0 < 0 && y1 < 0) || (y0 > H && y1 > H)) continue;
             const startX = (wake[1] - vs) * k, endX = (resume - vs) * k;
             count++;

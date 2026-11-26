@@ -155,6 +155,11 @@ int main(int argc, char **argv)
     const auto requestedPid = qEnvironmentVariableIntValue("FG_TEST_REPORT_PID", &hasPid);
     const bool pidInputMode = qEnvironmentVariableIntValue("FG_TEST_REPORT_PID_INPUT") != 0;
     const auto scopeMode = qEnvironmentVariable("FG_TEST_REPORT_SCOPE");
+    const auto scopeColor = qEnvironmentVariable("FG_TEST_REPORT_COLOR", "context");
+    bool hasScopeCpu = false;
+    const auto scopeCpu = qEnvironmentVariableIntValue("FG_TEST_REPORT_VIEW_CPU", &hasScopeCpu);
+    bool hasScopeDepth = false;
+    const auto scopeDepth = qEnvironmentVariableIntValue("FG_TEST_REPORT_VIEW_DEPTH", &hasScopeDepth);
     const auto focusMode = qEnvironmentVariable("FG_TEST_REPORT_CALL");
     require(focusMode.isEmpty() || !scopeMode.isEmpty(), "call handoff needs a Timeline scope");
     const bool timelineOnly = qEnvironmentVariableIntValue("FG_TEST_REPORT_TIMELINE_ONLY") != 0;
@@ -244,6 +249,22 @@ int main(int argc, char **argv)
                 qWarning() << "Task" << task->currentData() << "expected" << choice << "status" << status->text();
             }
             require(analyze->isEnabled() && task->currentData().toList() == choice, "Timeline task did not become ready");
+            auto *color = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-color"));
+            require(color, "Timeline color selector is missing");
+            const auto label = scopeColor == QStringLiteral("cpu") ? QStringLiteral("CPU") :
+                               scopeColor == QStringLiteral("function") ? QStringLiteral("Function") : QStringLiteral("Context");
+            color->setCurrentText(label);
+            require(color->currentText() == label, "could not set the native Timeline color");
+            if (hasScopeCpu) {
+                auto *cpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
+                require(cpu && cpu->findData(scopeCpu) > 0, "selected display CPU is not available");
+                cpu->setCurrentIndex(cpu->findData(scopeCpu));
+            }
+            if (hasScopeDepth) {
+                auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+                require(depth && depth->findData(1) > 0, "one-level display is not available");
+                depth->setCurrentIndex(depth->findData(1));
+            }
 #if defined(KS_HAS_EVENT_MENU_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
             if (!focusMode.isEmpty()) {
                 for (ssize_t row = data->size() - 1; row >= 0; --row) {
@@ -552,6 +573,18 @@ int main(int argc, char **argv)
                 arguments.contains(timelineOnly ? QStringLiteral("--no-text-view") : QStringLiteral("--text-view")),
                 "selected report contents were not passed through");
         const auto range = arguments.filter(QRegularExpression(QStringLiteral("^--initial-timeline-range=")));
+        const auto color = arguments.filter(QRegularExpression(QStringLiteral("^--initial-timeline-color=")));
+        require(color == (scopeMode.isEmpty() ? QStringList{} : QStringList{QStringLiteral("--initial-timeline-color=") + scopeColor}),
+                "report did not inherit the native Timeline color");
+        const auto displayCpu = arguments.filter(QRegularExpression(QStringLiteral("^--initial-timeline-cpu=")));
+        require(displayCpu == (hasScopeCpu ? QStringList{QStringLiteral("--initial-timeline-cpu=%1").arg(scopeCpu)} : QStringList{}),
+                "report did not inherit the native Timeline display CPU");
+        const auto displayDepth = arguments.filter(QRegularExpression(QStringLiteral("^--initial-timeline-depth=")));
+        require(displayDepth == (hasScopeDepth ? QStringList{QStringLiteral("--initial-timeline-depth=%1").arg(scopeDepth)} : QStringList{}),
+                "report did not inherit the last visible recorded depth");
+        if (hasScopeCpu)
+            require(arguments.filter(QRegularExpression(QStringLiteral("^--cpu(?:=|$)"))).isEmpty(),
+                    "Timeline display CPU was incorrectly used as an export filter");
         const bool expectFocus = !focusIdentity.isEmpty() && focusMode != QStringLiteral("off");
         const auto focus = arguments.filter(QRegularExpression(QStringLiteral("^--initial-raw-call=")));
         require(focus == (expectFocus ? QStringList{QStringLiteral("--initial-raw-call=") + focusIdentity} : QStringList{}),
@@ -669,6 +702,15 @@ int main(int argc, char **argv)
             const auto document = html.readAll();
             if (!scopeMode.isEmpty() || timelineOnly)
                 require(document.contains("data-default-view=\"timeline\""), "report did not open on Timeline");
+            if (!scopeMode.isEmpty())
+                require(document.contains(QByteArray("\"initial_color\":\"") + scopeColor.toUtf8() + '"'),
+                        "report did not embed the native Timeline color");
+            if (hasScopeCpu)
+                require(document.contains(QByteArray("\"initial_cpu\":") + QByteArray::number(scopeCpu)),
+                        "report did not embed the native Timeline display CPU");
+            if (hasScopeDepth)
+                require(document.contains(QByteArray("\"initial_depth\":") + QByteArray::number(scopeDepth)),
+                        "report did not embed the last visible recorded depth");
             require(document.contains("id=\"fgTextChunks\"") == !timelineOnly, "report did not honor the Text choice");
             if (expectFocus) {
                 const auto start = document.indexOf("\"initial_call\":");

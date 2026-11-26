@@ -4,6 +4,8 @@
 #include <optional>
 #include <utility>
 
+#include <QString>
+
 class KsMainWindow;
 
 struct TimelineReportScope {
@@ -13,6 +15,9 @@ struct TimelineReportScope {
     Range view;
     std::optional<Range> markers;
     std::optional<Entry> call;
+    QString color;
+    int cpu;
+    int depth;
 };
 
 void analyzeTimeline(KsMainWindow *window, const TimelineReportScope &scope);

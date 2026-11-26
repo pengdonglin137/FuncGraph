@@ -3624,7 +3624,7 @@ function applyTextFilter() {
     filterAppliedText = st.text || '';
     if (!edited) elFtext.value = filterAppliedText;
     elMoreFilter.hidden = !st.lines;
-    elMore.setAttribute('aria-label', st.lines ? 'Tools · Filter on' : 'Tools');
+    syncToolsLabel();
     elFbar.classList.toggle('on', !!st.lines);
     const callsChanged = updateTextHits(st.lines);
     if (!callsChanged && filterLayoutReady) {
@@ -3722,6 +3722,43 @@ if (!document.getElementById('filterInput')) {
 }
 
 // ---- toolbar ----
+function syncToolsLabel() {
+    elMore.setAttribute('aria-label', 'Tools' + (elMoreFilter.hidden ? '' : ' · Filter on') +
+        (displayCpu < 0 ? '' : ' · CPU ' + displayCpu) + (displayDepth < 0 ? '' : ' · Depth ≤ ' + displayDepth));
+}
+function displayScopeChanged() {
+    displayRows = new WeakMap();
+    denseRowView = null;
+    wakePaintPlan = null;
+    lastDenseOff = null;
+    syncToolsLabel();
+    clearTimelineHover();
+    rebuildSearchMatches(false);
+    if (sel >= 0 && !displayCall(sel)) toast('The selected call is hidden by the Timeline display settings.');
+    draw();
+}
+tlRoot.querySelector('#tlDisplayCpu')?.addEventListener('change', event => {
+    const selectedCpu = Number(event.currentTarget.value);
+    if (selectedCpu === displayCpu) return;
+    displayCpu = selectedCpu;
+    const indicator = tlRoot.querySelector('.tl-more-cpu');
+    indicator.hidden = displayCpu < 0;
+    indicator.textContent = displayCpu < 0 ? '' : ' · CPU ' + displayCpu;
+    displayScopeChanged();
+});
+tlRoot.querySelector('#tlDisplayDepth')?.addEventListener('change', event => {
+    const selectedDepth = Number(event.currentTarget.value);
+    if (selectedDepth === displayDepth) return;
+    const scrollTop = elScroll.scrollTop, anchor = visibleTracks[firstTrackEndingAfter(scrollTop)];
+    const offset = anchor ? scrollTop - anchor.y : 0;
+    displayDepth = selectedDepth;
+    const indicator = tlRoot.querySelector('.tl-more-depth');
+    indicator.hidden = displayDepth < 0;
+    indicator.textContent = displayDepth < 0 ? '' : ' · Depth ≤ ' + displayDepth;
+    layout();
+    if (anchor) elScroll.scrollTop = anchor.y + Math.min(offset, anchor.h - 1);
+    displayScopeChanged();
+});
 tlRoot.querySelector('[data-role=color]').addEventListener('change', ev => {
     const picker = ev.currentTarget;
     if (!picker.selectedOptions.length || picker.selectedOptions[0].disabled) {
@@ -4074,6 +4111,7 @@ return { resize: () => {
         if (call >= 0 && call < N) {
             revealRow(call);
             select(call);
+            if (!displayCall(call)) toast('The selected call is hidden by the Timeline display settings.');
         } else toast('The selected call is not present in this report.');
     }
     queueDetailWork();

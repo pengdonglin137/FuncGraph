@@ -143,6 +143,9 @@
 | `--cpu N[,N]` | 按 CPU 选择调用树的入口；为保留完整调用树，后续迁移到其他 CPU 的子调用或退出行也可能保留。 |
 | `--time-range START:END` | 按调用起点选区间。可用绝对秒数或相对首个时间戳的偏移，如 `+2ms:+5ms`；任一端可留空。 |
 | `--initial-timeline-range START:END` / `--initial-timeline-range fit` | 打开报告时直接进入 Timeline。可指定绝对时间戳（如 `1200ns:2600ns`），或用 `fit` 查看概览。不裁剪事件，需要 `--timeline`。 |
+| `--initial-timeline-color context/function/cpu` | 设置 Timeline 打开时的切片配色，可在浏览器中切换，不裁剪事件。未指定，或选择 CPU 但缺少 CPU 数据时，使用 Context。需要 `--timeline`。 |
+| `--initial-timeline-cpu N` | 打开 Timeline 时只显示在 CPU N 进入的调用和在 CPU N 切出的等待。可在 Timeline 的 **Tools** 中切回 **All CPUs**。与 `--cpu` 不同，此选项不裁剪数据。需要 `--timeline`。 |
+| `--initial-timeline-depth N` | 打开 Timeline 时显示深度不超过 N 的调用（根调用深度为 0）。更深的调用仍保留，等待段继续显示。可在 Timeline 的 **Tools** 中切回 **All levels**。需要 `--timeline`。 |
 | `--initial-raw-call CPU:OFFSET` | 打开 Timeline 时选中 trace-cmd 中指定入口记录对应的调用。KernelShark 的 **Open with selected call** 会自动填写此参数。需要 `--timeline` 和一份 trace-cmd 容器；不改变初始缩放，记录不存在时也不会匹配同名调用。 |
 | `--graph RE[,RE]` | 保留匹配函数为根的调用树。 |
 | `--notrace RE[,RE]` | 排除匹配函数为根的调用树。 |

@@ -54,6 +54,111 @@ class BrowserSmokeTest(unittest.TestCase):
     def ev(self, js, arg=None):
         return self.page.evaluate(js, arg)
 
+    def test_report_opens_with_handoff_color_and_allows_changing_it(self):
+        self.k.run(helpers.fixture('pi4_sched'), '--timeline', '--initial-timeline-color=cpu', out='initial-color.html')
+        self.page.goto('file://' + self.k.dir + '/initial-color.html', wait_until='load')
+        picker = self.page.locator('#tlColorMode')
+        self.assertEqual(picker.input_value(), 'cpu')
+        self.assertEqual(self.ev('fgCurrentView()'), 'timeline')
+        state = '''() => {
+            const probe = fgView('timeline').probe();
+            return {viewport: probe.view(), selected: probe.sel(), count: probe.N,
+                color: probe.styleOf(0)[0]};
+        }'''
+        initial = self.ev(state)
+        self.page.locator('[data-act=options]').click()
+        picker.select_option('ctx')
+        changed = self.ev(state)
+        self.assertNotEqual(changed.pop('color'), initial['color'])
+        self.assertEqual(changed, {key: value for key, value in initial.items() if key != 'color'})
+        picker.select_option('cpu')
+        self.assertEqual(self.ev(state), initial)
+
+    def test_timeline_cpu_is_reversible_and_uses_entry_and_switch_out(self):
+        self.open_range_data(['first_cpu', 'second_cpu'], starts=[0, 2000], durations=[750, 800], columns={'cpu': [0, 1]},
+                             extra={'initial_cpu': 1, 'initial_call': 0, 'initial_range': [0, 3500],
+                                    'offcpu': [[0, 1000, 1500, 1, -1, -1, 0, 1, 0, -1],
+                                               [0, 3000, 3500, 1, -1, -1, 1, 0, 0, -1]]})
+        picker = self.page.locator('#tlDisplayCpu')
+        self.assertEqual(picker.input_value(), '1')
+        self.assertEqual(self.page.locator('.tl-more-cpu').inner_text().strip(), '· CPU 1')
+        state = "() => { const probe = fgView('timeline').probe(); return [probe.view(), probe.sel(), probe.N]; }"
+        before = self.ev(state)
+        self.assertEqual(before[1:], [0, 2])
+        tip = self.page.locator('.tl-tip')
+
+        def hover(kind, index, visible):
+            point = self.ev('''([kind, index]) => {
+                const probe = fgView('timeline').probe();
+                return kind === 'call' ? probe.xyOf(index) : probe.offXY(probe.TRACKS[0].off[index]);
+            }''', [kind, index])
+            self.page.mouse.move(*point)
+            tip.wait_for(state='visible' if visible else 'hidden', timeout=4000)
+            if visible and kind == 'call':
+                self.assertIn(('first_cpu', 'second_cpu')[index], tip.inner_text())
+
+        hover('call', 1, True)
+        hover('call', 0, False)
+        hover('wait', 1, True)
+        hover('wait', 0, False)
+        self.page.fill('.tl-search', '_cpu')
+        self.page.locator('.tl-count').filter(has_text='1 calls').wait_for()
+        tools = self.page.locator('[data-act=options]')
+        tools.click()
+        picker.select_option('-1')
+        tools.click()
+        self.assertTrue(self.page.locator('.tl-more-cpu').is_hidden())
+        self.assertEqual(self.ev(state), before)
+        self.page.locator('.tl-count').filter(has_text='1 / 2 calls').wait_for()
+        hover('call', 0, True)
+        hover('wait', 0, True)
+
+    def test_timeline_depth_compacts_gaps_and_preserves_waits_and_selection(self):
+        self.open_range_data(['parent_call', 'deep_call'], starts=[0, 1000], durations=[4000, 1000], parents=[-1, 0],
+                             columns={'depth': [0, 3]}, extra={'initial_depth': 0, 'initial_call': 1,
+                                 'offcpu': [[0, 1250, 1750, 4, -1, -1, 0, 0, 0, -1]]})
+        picker = self.page.locator('#tlDisplayDepth')
+        self.assertEqual(picker.input_value(), '0')
+        state = '''() => { const probe = fgView('timeline').probe();
+            const track = probe.TRACKS[0];
+            return {viewport: probe.view(), selected: probe.sel(), height: track.h,
+                waitY: probe.offXY(track.off[0])[1], calls: probe.N};
+        }'''
+        before = self.ev(state)
+        self.assertEqual(before['selected'], 1)
+        self.assertEqual(before['calls'], 2)
+        self.page.mouse.move(*self.ev("() => { const probe = fgView('timeline').probe(); return probe.offXY(probe.TRACKS[0].off[0]); }"))
+        self.page.locator('.tl-tip').wait_for(state='visible')
+        self.page.fill('.tl-search', '_call')
+        self.page.locator('.tl-count').filter(has_text='1 calls').wait_for()
+        tools = self.page.locator('[data-act=options]')
+        tools.click()
+        picker.select_option('-1')
+        tools.click()
+        expanded = self.ev(state)
+        self.assertGreater(expanded['height'], before['height'])
+        self.assertGreater(expanded['waitY'], before['waitY'])
+        self.assertEqual({key: expanded[key] for key in ('viewport', 'selected', 'calls')},
+                         {key: before[key] for key in ('viewport', 'selected', 'calls')})
+        self.assertTrue(self.page.locator('.tl-more-depth').is_hidden())
+        self.page.locator('.tl-count').filter(has_text='2 / 2 calls').wait_for()
+
+    def test_timeline_depth_still_shows_inline_frames_for_included_calls(self):
+        self.open_range_data(['outer', 'leaf', 'deeper'], starts=[0, 1000, 1500], durations=[4000, 2000, 500],
+                             parents=[-1, 0, 1], callers=[None, 'outer+0x1/0x20', None],
+                             columns={'depth': [0, 1, 3]}, extra={'initial_depth': 1,
+                                 'inline': {'3': [['outer', 'outer.c', 10], ['helper_inline', 'helper.h', 20]]}})
+        self.ev("fgView('timeline').probe().inline(true)")
+        points = self.ev('''() => {
+            const probe = fgView('timeline').probe();
+            return [probe.xyOf(probe.N), probe.xyOf(1)];
+        }''')
+        tip = self.page.locator('.tl-tip')
+        for point, name in zip(points, ('helper_inline', 'leaf')):
+            self.page.mouse.move(*point)
+            tip.filter(has_text=name).wait_for(state='visible', timeout=4000)
+        self.assertEqual(self.page.locator('#tlDisplayDepth').input_value(), '1')
+
     def assert_detail_table_headers(self):
         self.assertTrue(self.ev('''() => {
             const pane = document.querySelector('.tl-detail');

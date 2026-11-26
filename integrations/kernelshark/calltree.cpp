@@ -3653,7 +3653,14 @@ public:
                         focus = TimelineReportScope::Entry{entry->cpu, entry->offset};
                 }
             }
-            analyzeTimeline(this->window, {stream, pid, {histo->min, histo->max}, markerSearchWindow(), focus});
+            const auto mode = color->currentData().toInt();
+            const auto reportColor = mode == ByCpu ? QStringLiteral("cpu") :
+                                     mode == ByName ? QStringLiteral("function") : QStringLiteral("context");
+            const int visibleLevels = levels();
+            const int reportDepth = visibleLevels > 0 && visibleLevels < int(lanes.size())
+                ? std::next(lanes.begin(), visibleLevels - 1)->first : -1;
+            analyzeTimeline(this->window, {stream, pid, {histo->min, histo->max}, markerSearchWindow(), focus, reportColor,
+                                           cpu->currentData().toInt(), reportDepth});
         });
         returnSearchView = controls->addAction(controls->style()->standardIcon(QStyle::SP_ArrowBack), QStringLiteral("Back to view"));
         returnSearchView->setObjectName(QStringLiteral("funcgraph-timeline-find-return-view"));

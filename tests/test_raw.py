@@ -345,6 +345,60 @@ class NativeRawTest(unittest.TestCase):
                 self.assertEqual(actual['initial_range'], expected)
                 self.assertEqual(actual['cols'], data['cols'])
 
+    def test_initial_timeline_color_does_not_filter_binary_data(self):
+        data = timeline.build_timeline(self.decode()).to_data()
+        report = self.path.with_suffix('.html')
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config',
+                   '--output', str(report), str(self.path)]
+        for color in ('context', 'function', 'cpu'):
+            with self.subTest(color=color):
+                result = subprocess.run([*command, '--timeline', f'--initial-timeline-color={color}'],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                html = report.read_text()
+                actual = helpers.json_script(html, 'tlData')
+                self.assertIn('data-default-view="timeline"', html)
+                self.assertEqual(actual['initial_color'], color)
+                self.assertEqual(actual['cols'], data['cols'])
+                self.assertEqual(actual['offcpu'], data['offcpu'])
+        result = subprocess.run([*command, '--initial-timeline-color=cpu'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('--initial-timeline-color requires --timeline', result.stderr)
+
+    def test_initial_timeline_cpu_keeps_calls_from_all_entry_cpus(self):
+        self.path.write_bytes(container(repeated_child=True))
+        report = self.path.with_suffix('.html')
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config', '--timeline',
+                   '--output', str(report), str(self.path)]
+        subprocess.run(command, check=True, capture_output=True)
+        baseline = helpers.json_script(report.read_text(), 'tlData')
+        self.assertEqual(set(baseline['cols']['cpu']), {0, 1})
+        subprocess.run([*command, '--initial-timeline-cpu=1'], check=True, capture_output=True)
+        html = report.read_text()
+        actual = helpers.json_script(html, 'tlData')
+        self.assertIn('data-default-view="timeline"', html)
+        self.assertEqual(actual.pop('initial_cpu'), 1)
+        self.assertEqual(actual, baseline)
+        invalid = subprocess.run([*command, '--initial-timeline-cpu=-1'], capture_output=True, text=True)
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn('nonnegative CPU number', invalid.stderr)
+
+    def test_initial_timeline_depth_keeps_deeper_calls_and_waits(self):
+        self.path.write_bytes(container(sched=True, blocked_reason=True))
+        report = self.path.with_suffix('.html')
+        command = [sys.executable, str(Path(helpers.ROOT) / 'funcgraph.py'), '--no-config', '--timeline',
+                   '--output', str(report), str(self.path)]
+        subprocess.run(command, check=True, capture_output=True)
+        baseline = helpers.json_script(report.read_text(), 'tlData')
+        self.assertGreater(max(baseline['cols']['depth']), 0)
+        self.assertTrue(baseline['offcpu'])
+        subprocess.run([*command, '--initial-timeline-depth=0'], check=True, capture_output=True)
+        html = report.read_text()
+        actual = helpers.json_script(html, 'tlData')
+        self.assertIn('data-default-view="timeline"', html)
+        self.assertEqual(actual.pop('initial_depth'), 0)
+        self.assertEqual(actual, baseline)
+
     def test_initial_raw_call_distinguishes_identical_entries_and_respects_filters(self):
         recording = container(tied_child_calls=3)
         self.path.write_bytes(recording)

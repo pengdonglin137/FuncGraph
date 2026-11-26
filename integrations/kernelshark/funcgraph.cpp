@@ -540,7 +540,8 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
     pidError->setWordWrap(true);
     pidError->hide();
     taskLayout->addWidget(pidError);
-    form->addRow(QStringLiteral("CPU:"), cpu);
+    cpu->setToolTip(QStringLiteral("Limit which call trees are exported. This is not the opening Timeline display filter."));
+    form->addRow(QStringLiteral("Export CPU:"), cpu);
     auto *taskLabel = new QLabel(QStringLiteral("&Task:"), &dialog);
     taskLabel->setBuddy(task);
     form->addRow(taskLabel, taskPane);
@@ -574,7 +575,7 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         openingView->addItem(QStringLiteral("Fit report"), QStringLiteral("fit"));
         auto *hint = new QLabel(&dialog);
         hint->setWordWrap(true);
-        refreshOpeningView = [openingView, hint, buffer, scope] {
+        refreshOpeningView = [openingView, hint, buffer, task, scope] {
             const bool original = buffer->currentIndex() >= 0 && buffer->currentData().toInt() == scope->stream;
             auto *model = qobject_cast<QStandardItemModel *>(openingView->model());
             for (int row = 0; row < 2; ++row)
@@ -589,8 +590,13 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
                 hint->setText(QStringLiteral("Set both A and B to use a marker range. The opening view does not discard events."));
             else
                 hint->setText(QStringLiteral("The opening view does not discard events."));
+            if (original && scope->cpu >= 0 && task->currentData() == scope->pid)
+                hint->setText(hint->text() + QStringLiteral(" The report starts on CPU %1; choose All CPUs in Timeline Tools to clear it.").arg(scope->cpu));
+            if (original && scope->depth >= 0 && task->currentData() == scope->pid)
+                hint->setText(hint->text() + QStringLiteral(" The report opens through recorded depth %1; choose All levels in Timeline Tools to expand it.").arg(scope->depth));
         };
         QObject::connect(buffer, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshOpeningView);
+        QObject::connect(task, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshOpeningView);
         QObject::connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshOpeningView);
         form->addRow(QStringLiteral("Open Timeline at:"), openingView);
         form->addRow(QString(), hint);
@@ -844,6 +850,12 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
     addOption(request.reportOptions, QStringLiteral("--pid"), task->currentData().toString());
     if (openingView)
         addOption(request.reportOptions, QStringLiteral("--initial-timeline-range"), openingView->currentData().toString());
+    if (scope)
+        addOption(request.reportOptions, QStringLiteral("--initial-timeline-color"), scope->color);
+    if (scope && scope->cpu >= 0 && buffer->currentData() == scope->stream && task->currentData() == scope->pid)
+        addOption(request.reportOptions, QStringLiteral("--initial-timeline-cpu"), QString::number(scope->cpu));
+    if (scope && scope->depth >= 0 && buffer->currentData() == scope->stream && task->currentData() == scope->pid)
+        addOption(request.reportOptions, QStringLiteral("--initial-timeline-depth"), QString::number(scope->depth));
     if (selectedCall && selectedCall->isEnabled() && selectedCall->isChecked())
         addOption(request.reportOptions, QStringLiteral("--initial-raw-call"),
                   QStringLiteral("%1:%2").arg(scope->call->cpu).arg(scope->call->offset));

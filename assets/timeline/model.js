@@ -304,6 +304,9 @@ const TRACKS = D.tasks.map((t, i) => ({
     lo: -1, hi: -1, orderedParents: true, maxD: -1, rows: [], rowsT: [], rowsI: [], maxDT: -1, maxDI: -1, busy: 0, off: [], rs: [], io: [], errs: [], userErrors: [], cpus: new Set(),
     collapsed: false, hidden: false, hits: 0, y: 0, h: 0, kvm: [], kvmEvents: [], vcpus: new Set()
 }));
+const displayCpus = new Set();
+const recordedDepths = new Set();
+const inlineRowsByTrack = TRACKS.map(() => []);
 const KVM = D.kvm?.v === 1 ? D.kvm : null;
 const KVM_EVENTS = KVM?.events || [], KVM_INTERVALS = KVM?.intervals || [];
 const KVM_EVENT_POS = new Int32Array(KVM_EVENTS.length), KVM_INTERVAL_POS = new Int32Array(KVM_INTERVALS.length);
@@ -351,10 +354,18 @@ for (let i = 0; i < N; i++) {
     if (t.lo < 0) t.lo = i;
     t.hi = i + 1;
     if (sDepth[i] > t.maxD) t.maxD = sDepth[i];
+    const recordedDepth = sDepth[i], inlineRows = inlineRowsByTrack[t.id];
+    if (inlineRows[recordedDepth] === undefined) {
+        recordedDepths.add(recordedDepth);
+        inlineRows[recordedDepth] = sLd[i];
+    } else if (sLd[i] > inlineRows[recordedDepth]) inlineRows[recordedDepth] = sLd[i];
     const parent = sParent[i];
     if (parent < 0) t.busy += sEnd[i] - sStart[i];
     else if (parent >= i) t.orderedParents = false;
-    if (sCpu && sCpu[i] >= 0) t.cpus.add(sCpu[i]);
+    if (sCpu && sCpu[i] >= 0) {
+        t.cpus.add(sCpu[i]);
+        displayCpus.add(sCpu[i]);
+    }
 }
 function* sortTimelineRow(row, compare = (left, right) => sStart[left] - sStart[right] || left - right,
         label = 'Indexing task tracks…', batchSize = PREPARE_BATCH) {
@@ -445,6 +456,13 @@ for (let i = N; i < NA; i++) {
     synByTask.get(sTask[i]).push(i);
 }
 for (const t of TRACKS) {
+    const inlineRows = inlineRowsByTrack[t.id];
+    t.recordedDepths = Object.keys(inlineRows).map(Number);
+    let maxInlineRow = -1;
+    for (const depth of t.recordedDepths) {
+        maxInlineRow = Math.max(maxInlineRow, inlineRows[depth]);
+        inlineRows[depth] = maxInlineRow;
+    }
     if (t.lo < 0) continue;
     t.rangeBounds = yield* indexRangeBounds(t.lo, t.hi);
     const syn = synByTask.get(t.id) || [];
@@ -460,6 +478,7 @@ for (const t of TRACKS) {
 for (const r of D.offcpu) {   // [task, start, end, depth, reason, state, cpuOut, cpuIn, preempted, waker]
     const t = TRACKS[r[0]];
     t.off.push(r);
+    if (r[6] >= 0) displayCpus.add(r[6]);
     // inline view: below the frame that was open when the task left the CPU
     r.ldI = r[3];
     if (HAS_INL && r[3] > 0 && t.rowsT[r[3] - 1]) {
@@ -470,7 +489,7 @@ for (const r of D.offcpu) {   // [task, start, end, depth, reason, state, cpuOut
     if (r[3] > t.maxDT) t.maxDT = r[3];
     if (r.ldI > t.maxDI) t.maxDI = r.ldI;
 }
-function offRow(r) { return inlineView ? r.ldI : r[3]; }
+function offRow(r) { return TRACKS[r[0]].displayWaitLane ?? (inlineView ? r.ldI : r[3]); }
 function applyView() {
     for (const t of TRACKS) { t.rows = inlineView ? t.rowsI : t.rowsT; t.maxD = inlineView ? t.maxDI : t.maxDT; }
 }
@@ -663,7 +682,16 @@ function visitSchedulingIntervals(records, index, left, right, visit, timeColumn
     return null;
 }
 function visitOffIntervals(track, left, right, firstRow, lastRow, visit) {
+    if (displayCpu >= 0) {
+        const visibleVisit = visit;
+        visit = (record, depth) => displayWait(record) && visibleVisit(record, depth);
+    }
     const records = track.off, timeIndex = track.offIndex;
+    if (track.displayWaitLane != null) {
+        const lane = track.displayWaitLane;
+        return lane < firstRow || lane > lastRow ? null :
+            visitSchedulingIntervals(records, timeIndex, left, right, record => visit(record, lane));
+    }
     const depthIndex = inlineView ? track.offInlineDepths : track.offDepths;
     if (depthIndex) {
         if (firstRow > depthIndex.max || lastRow < depthIndex.min) return null;
@@ -1030,7 +1058,49 @@ function ovK() { return W / Math.max(1, tMax - tMin); }
 function ovX(t) { return (t - tMin) * ovK(); }
 function ovT(x) { return tMin + x / ovK(); }
 const ov = { err: true, irq: true, rs: true, off: true, wk: true, preempt: false, mk: true };
-let colorMode = 'ctx';
+let colorMode = D.initial_color === 'function' ? 'name' : D.initial_color === 'cpu' && sCpu ? 'cpu' : 'ctx';
+if (displayCpus.size && Number.isInteger(D.initial_cpu) && D.initial_cpu >= 0) displayCpus.add(D.initial_cpu);
+let displayCpu = displayCpus.has(D.initial_cpu) ? D.initial_cpu : -1;
+let displayDepth = N && Number.isInteger(D.initial_depth) && D.initial_depth >= 0 ? D.initial_depth : -1;
+const depthChoices = Array.from(recordedDepths).sort((left, right) => left - right);
+const displayDepths = [...new Set([1, 2, 4, 8, 12, 16, 32, 64, 128, 256]
+    .filter(levels => levels < depthChoices.length).map(levels => depthChoices[levels - 1])
+    .concat(displayDepth >= 0 ? [displayDepth] : []))].sort((left, right) => left - right);
+let displayRows = new WeakMap();
+const emptyDisplayRow = new Int32Array(0);
+function displayCall(index) {
+    if (displayCpu >= 0 && (index >= N || cpuOf(index) !== displayCpu)) return false;
+    return displayDepth < 0 || (index < N ? sDepth[index] <= displayDepth :
+        SYN[index - N].kids.some(child => sDepth[child] <= displayDepth));
+}
+function displayWait(record) { return displayCpu < 0 || record[6] === displayCpu; }
+function displayCallRow(track, row) {
+    if ((displayCpu < 0 && displayDepth < 0) || !row.length) return row;
+    if (displayCpu >= 0 && !track.cpus.has(displayCpu)) return emptyDisplayRow;
+    let visible = displayRows.get(row);
+    if (!visible) {
+        visible = row.every(displayCall) ? row : row.filter(displayCall);
+        displayRows.set(row, visible);
+    }
+    return visible;
+}
+function updateTrackDisplayDepth(track) {
+    track.displayCallsEnd = track.rows.length - 1;
+    track.displayRowsEnd = track.maxD;
+    track.displayWaitLane = null;
+    const depths = track.recordedDepths;
+    if (displayDepth < 0 || !depths?.length || depths[depths.length - 1] <= displayDepth) return;
+    let low = 0, high = depths.length;
+    while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (depths[middle] <= displayDepth) low = middle + 1;
+        else high = middle;
+    }
+    const deepest = depths[low - 1];
+    track.displayCallsEnd = low ? (inlineView ? inlineRowsByTrack[track.id][deepest] : deepest) : -1;
+    if (track.off.length) track.displayWaitLane = track.displayCallsEnd + 1;
+    track.displayRowsEnd = track.displayWaitLane ?? track.displayCallsEnd;
+}
 let sel = -1, hov = -1, hovOff = null, hovCpu = null, selKvm = null, hovKvm = null;
 let savedViewsDialog = null;
 let range = null;            // {s, e, track|null}
@@ -1062,7 +1132,7 @@ tlRoot.innerHTML = `
     </span>
     <button class="tl-btn" data-act="inl" title="Show inlined functions as frames between the traced calls (I)" aria-label="Inline frames" aria-pressed="false"><span class="tl-toolbar-long">Inline: hidden</span><span class="tl-toolbar-short" aria-hidden="true">Inline<svg class="tl-inline-mark" viewBox="0 0 12 12" focusable="false"><path d="M2 6l3 3 5-6"/></svg></span></button>
     <button class="tl-btn" data-act="notes" title="Show / hide the notes about this trace" aria-label="Notes" aria-pressed="false"><span class="tl-toolbar-long">Notes</span><span class="tl-toolbar-short" aria-hidden="true">Notes</span></button>
-    <button class="tl-btn tl-more" data-act="options" title="Filters, colors, overlays and analysis tools" aria-label="Tools" aria-haspopup="dialog" aria-expanded="false" aria-controls="tlOptions">Tools<span class="tl-more-filter" hidden> · Filter on</span></button>
+    <button class="tl-btn tl-more" data-act="options" title="Filters, colors, overlays and analysis tools" aria-label="Tools" aria-haspopup="dialog" aria-expanded="false" aria-controls="tlOptions">Tools<span class="tl-more-filter" hidden> · Filter on</span><span class="tl-more-cpu"${displayCpu < 0 ? ' hidden' : ''}> · CPU ${displayCpu}</span><span class="tl-more-depth"${displayDepth < 0 ? ' hidden' : ''}> · Depth ≤ ${displayDepth}</span></button>
   </span>
   <button class="tl-btn tl-fullscreen-button" data-act="max" title="Enter full screen (M); Escape to exit" aria-label="Full screen" aria-pressed="false"><span class="tl-toolbar-long">Full screen</span><span class="tl-toolbar-short" aria-hidden="true">Full</span></button>
   <button class="tl-btn" id="timelineHelpBtn" data-act="help" title="Timeline help (?)" aria-label="Timeline help" aria-haspopup="dialog" aria-controls="timelineHelp" aria-expanded="false" hidden>?</button>
@@ -1103,13 +1173,27 @@ tlRoot.innerHTML = `
       <p>Examples replace the draft only; edit the value and choose Apply.</p>
     </details>
   </div>
+  ${displayCpus.size ? `<span class="tl-group" role="group" aria-label="CPU display filter"><label class="tl-label" for="tlDisplayCpu">Show calls and waits on</label>
+    <select class="tl-color-picker" id="tlDisplayCpu" aria-describedby="tlDisplayCpuHelp">
+      <option value="-1">All CPUs</option>
+      ${[...displayCpus].sort((left, right) => left - right).map(cpu => `<option value="${cpu}"${displayCpu === cpu ? ' selected' : ''}>CPU ${cpu}</option>`).join('')}
+    </select>
+    <small id="tlDisplayCpuHelp">Uses call entry and switch-out CPUs. Does not filter Text or analysis.</small>
+  </span>` : ''}
+  ${displayDepths.length ? `<span class="tl-group" role="group" aria-label="Call depth display"><label class="tl-label" for="tlDisplayDepth">Call depth</label>
+    <select class="tl-color-picker" id="tlDisplayDepth" aria-describedby="tlDisplayDepthHelp">
+      <option value="-1">All levels</option>
+      ${displayDepths.map(depth => `<option value="${depth}"${displayDepth === depth ? ' selected' : ''}>Through depth ${depth}</option>`).join('')}
+    </select>
+    <small id="tlDisplayDepthHelp">Limits recorded call depth, not Text or analysis. Waits remain visible.</small>
+  </span>` : ''}
   <span class="tl-group" role="group" aria-label="Slice color settings"><label class="tl-label" for="tlColorMode">Color</label>
     <select class="tl-color-picker" id="tlColorMode" data-role="color">
-      <option value="ctx">Context</option>
-      <option value="name">Function</option>
+      <option value="ctx"${colorMode === 'ctx' ? ' selected' : ''}>Context</option>
+      <option value="name"${colorMode === 'name' ? ' selected' : ''}>Function</option>
       <option value="total"${N && MODE !== 'count' ? '' : ' hidden disabled'}>Total time</option>
       <option value="heat"${N && MODE !== 'count' ? '' : ' hidden disabled'}>Self time</option>
-      <option value="cpu"${sCpu ? '' : ' hidden disabled'}>CPU</option>
+      <option value="cpu"${!sCpu ? ' hidden disabled' : colorMode === 'cpu' ? ' selected' : ''}>CPU</option>
       <option value="module"${sMod ? '' : ' hidden disabled'}>Module</option>
     </select>
     <span class="tl-heat-scale" id="tlHeatScale" hidden role="status" aria-live="polite" aria-atomic="true">

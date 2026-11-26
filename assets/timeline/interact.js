@@ -23,13 +23,13 @@ function hitTest(mx, my) {
         const seg = lo < sg.s.length && sg.s[lo] <= tm ? { cpu: cpu, j: lo, t: sg.t[lo], s: sg.s[lo], e: sg.e[lo] } : null;
         return { track: t, slice: -1, off: null, header: false, cpuSeg: seg, tm: tm };
     }
-    if (t.kvmEvents.length && (t.collapsed || d === t.maxD + 1)) {
+    if (t.kvmEvents.length && (t.collapsed || d === t.displayRowsEnd + 1)) {
         const eventBand = (yy - t.y - HDR) % ROW < 3;
         return { track: t, slice: -1, off: null, header: false, kvm: hitKvm(t, tm, k, eventBand) };
     }
     let best = -1, dense = null;
-    if (d >= 0 && d < t.rows.length) {
-        const row = t.rows[d];
+    if (d >= 0 && d <= t.displayCallsEnd && d < t.rows.length) {
+        const row = displayCallRow(t, t.rows[d]);
         const j = lbEnd(row, tm);
         let bestDx = 4;   // px tolerance for very thin slices
         for (const jj of [j - 1, j, j + 1]) {
@@ -73,7 +73,7 @@ let lastDenseOff = null;
 function denseOffAt(track, pixel, depth, scale) {
     const start = view.s, records = track.off;
     if (lastDenseOff?.track === track && lastDenseOff.records === records &&
-            lastDenseOff.pixel === pixel && lastDenseOff.depth === depth && lastDenseOff.inline === inlineView &&
+            lastDenseOff.pixel === pixel && lastDenseOff.depth === depth && lastDenseOff.inline === inlineView && lastDenseOff.cpu === displayCpu &&
             lastDenseOff.start === start && lastDenseOff.scale === scale && lastDenseOff.width === W) return lastDenseOff.group;
     const left = start + (pixel - 1) / scale, right = start + (pixel + 2) / scale;
     let first = null, count = 0;
@@ -89,7 +89,7 @@ function denseOffAt(track, pixel, depth, scale) {
         return false;
     });
     const group = count >= DENSE_OFF_LIMIT ? {record: first, count} : null;
-    lastDenseOff = {track, records, pixel, depth, inline: inlineView, start, scale, width: W, group};
+    lastDenseOff = {track, records, pixel, depth, inline: inlineView, cpu: displayCpu, start, scale, width: W, group};
     return group;
 }
 function denseOffMessage(count) {
@@ -177,6 +177,7 @@ function revealSliceControls(rowOffset, keepSearch = false) {
     (fullscreen ? tlRoot : window).scrollBy({ top: delta, behavior: 'instant' });
 }
 function revealRow(i, { expand = true, page = false, nearest = false, openedDetail = false, keepSearch = false } = {}) {
+    if (!displayCall(i)) return;
     const t = TRACKS[sTask[i]];
     if (t.collapsed && expand) { t.collapsed = false; layout(); }
     const y = t.y + HDR + (t.collapsed ? 0 : rowOf(i)) * ROW;
@@ -984,7 +985,7 @@ function gotoErr(dir) {
 let searchQuery = '', searchError = '', searchErrorKind = '', searchTimer = 0;
 let searchPostingIndex = null, searchMatchQuery = null, searchNameHits = null;
 let searchMatches = new Uint32Array(0), searchVisibleMatches = searchMatches;
-let searchFilterBasis = null, searchWork = null, searchProgress = '', searchPaused = false;
+let searchFilterBasis = null, searchViewBasis = '', searchWork = null, searchProgress = '', searchPaused = false;
 let searchReadyQuery = '', searchComposing = false, searchWorkerUnavailable = false;
 let searchRefreshStatus = null;
 const searchNavButtons = [elSearchPrev, elSearchNext];
@@ -1069,8 +1070,9 @@ function updateSearchLabel() {
     else if (invalid) message = 'Invalid regex';
     else if (searchError) message = 'Search unavailable';
     else if (searchQuery) {
-        if (!count) elCount.title = textHits && searchMatches.length ?
-            'The shared filter excludes all matching calls. Adjust or clear it in Tools → Filter calls.' :
+        if (!count) elCount.title = searchMatches.length && (textHits || displayCpu >= 0 || displayDepth >= 0) ?
+            (displayCpu >= 0 || displayDepth >= 0 ? 'No matching calls in the current Timeline display. Adjust CPU, depth or shared filters in Tools.' :
+                'The shared filter excludes all matching calls. Adjust or clear it in Tools → Filter calls.') :
             'No recorded function names match this expression. Try a different case-insensitive regular expression.';
         renderSearchPosition();
         return;
@@ -1096,7 +1098,8 @@ function navigateSearch(dir) {
     const keepSearch = compactToolbar.matches && innerHeight <= 480 && innerWidth > innerHeight;
     select(searchVisibleMatches[position], { reveal: true, keepSearch });
 }
-function* prepareSearchMatches(query, matcher, accepted, signal) {
+function searchViewKey() { return displayCpu + ':' + displayDepth; }
+function* prepareSearchMatches(query, matcher, accepted, cpu, depth, viewKey, signal) {
     if (!searchPostingIndex) searchPostingIndex = yield* buildSearchIndex(sName, N, input.strings.length);
     if (searchMatchQuery !== query) {
         let hits = null;
@@ -1123,14 +1126,19 @@ function* prepareSearchMatches(query, matcher, accepted, signal) {
         searchMatches = matches;
         searchMatchQuery = query;
     }
-    const visible = yield* filterSearchCalls(searchMatches, accepted);
+    const matchDisplay = cpu >= 0 || depth >= 0
+        ? call => (cpu < 0 || cpuOf(call) === cpu) && (depth < 0 || sDepth[call] <= depth) : null;
+    const visible = yield* filterSearchCalls(searchMatches, accepted, matchDisplay);
     searchHits = searchNameHits;
     searchFilterBasis = accepted;
+    searchViewBasis = viewKey;
     return visible;
 }
 function startSearchWork(query, matcher, dir) {
     const controller = new AbortController();
-    const work = { steps: prepareSearchMatches(query, matcher, textHits, controller.signal), accepted: textHits, controller, timer: 0, direction: dir };
+    const viewKey = searchViewKey();
+    const work = { steps: prepareSearchMatches(query, matcher, textHits, displayCpu, displayDepth, viewKey, controller.signal),
+        accepted: textHits, viewKey, controller, timer: 0, direction: dir };
     searchWork = work;
     function advance(value, rejected = false) {
         if (searchWork !== work) return;
@@ -1172,9 +1180,9 @@ function startSearchWork(query, matcher, dir) {
     }
     advance();
 }
-function rebuildSearchMatches() {
+function rebuildSearchMatches(keepDirection = true) {
     if (searchComposing || searchTimer || searchPaused || !searchQuery || searchErrorKind === 'regex') { updateSearchLabel(); return; }
-    applySearch(searchQuery, searchWork?.direction || 0);
+    applySearch(searchQuery, keepDirection ? searchWork?.direction || 0 : 0);
 }
 function suspendSearch() {
     searchPaused = !!elSearch.value.trim() || !!searchTimer || !!searchWork;
@@ -1195,8 +1203,11 @@ function applySearch(query, dir = 0) {
     query = query.trim();
     searchPaused = false;
     if (query === searchQuery && !searchError) {
-        if (searchWork?.accepted === textHits) { if (dir) searchWork.direction = dir; updateSearchLabel(); return false; }
-        if (searchReadyQuery === query && searchFilterBasis === textHits) {
+        if (searchWork?.accepted === textHits && searchWork.viewKey === searchViewKey()) {
+            if (dir) searchWork.direction = dir;
+            updateSearchLabel(); return false;
+        }
+        if (searchReadyQuery === query && searchFilterBasis === textHits && searchViewBasis === searchViewKey()) {
             updateSearchLabel(); if (dir) navigateSearch(dir); return true;
         }
     }
@@ -1212,6 +1223,7 @@ function applySearch(query, dir = 0) {
         searchNameHits = null;
         searchMatchQuery = null;
         searchFilterBasis = textHits;
+        searchViewBasis = searchViewKey();
         searchReadyQuery = '';
         updateSearchLabel(); draw(); return true;
     }

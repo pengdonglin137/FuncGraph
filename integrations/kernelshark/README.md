@@ -610,9 +610,9 @@ cmake --build build/kernelshark-plugin
 
 ## Use / 使用
 
-Already inspecting a task in **FuncGraph Timeline**? Click **HTML report…** in its toolbar. The dialog preselects the trace file, buffer, task and preset. The report opens on the current time viewport by default; use **Between markers A/B** when both markers are set, or **Fit report** for an overview. This controls the starting zoom, not which calls are retained. To cut down the report, expand **Advanced options** and use **Time filter**. CPU, depth and color settings are not copied.
+Already inspecting a task in **FuncGraph Timeline**? Click **HTML report…** in its toolbar. The dialog preselects the trace file, buffer, task and preset. The report opens on the current time viewport by default; use **Between markers A/B** when both markers are set, or **Fit report** for an overview. It retains slice coloring and, for the same task and buffer, the display CPU and last visible recorded call depth. Calls use the entry CPU and waits use the switch-out CPU, even across migrations. In **Timeline → Tools**, choose **All CPUs** or **All levels** to bring back hidden slices. The depth limit compacts call lanes without hiding waits. Neither setting discards data; **Export CPU** and **Time filter** do.
 
-已在 **FuncGraph Timeline** 查看任务时，点击工具栏的 **HTML report…**，无需重新选择记录、缓冲区、任务和预设。HTML 默认打开到当前可见时间范围，也可选 **Between markers A/B** 或 **Fit report**。这是初始缩放，不会裁掉时间范围外的调用；需要缩小报告数据量时，展开 **Advanced options**，填写 **Time filter**。不会继承 CPU、调用深度或配色设置。
+已在 **FuncGraph Timeline** 查看任务时，点击工具栏的 **HTML report…**，无需重新选择记录、缓冲区、任务和预设。HTML 默认打开到当前可见时间范围，也可选 **Between markers A/B** 或 **Fit report**。切片配色会沿用；保留同一任务和缓冲区时，也会沿用显示 CPU 和原生视图里最深的可见记录层级。调用按入口 CPU、等待按切出 CPU 判断，即使结束时已迁核。在 **Timeline → Tools** 中选择 **All CPUs** 或 **All levels** 可恢复对应的隐藏切片。限制深度会压缩调用轨道，但不会隐藏等待段。这两个显示设置不裁剪数据；**Export CPU** 和 **Time filter** 才会裁剪。
 
 When a function call is selected, **Open with selected call** opens its details in the HTML report without changing the initial time range. Uncheck it for an unselected overview. It is disabled when switching to another task or trace buffer. If a report filter removes the call, the viewer reports that it is absent instead of selecting a different call with the same name.
 

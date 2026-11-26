@@ -135,12 +135,13 @@ function* collectSearchCalls(index, callNames, count, hits) {
     return matches;
 }
 
-function* filterSearchCalls(matches, accepted) {
-    if (!accepted || !matches.length) return matches;
+function* filterSearchCalls(matches, accepted, matchDisplay = null) {
+    if ((!accepted && !matchDisplay) || !matches.length) return matches;
     let count = 0;
     for (let position = 0; position < matches.length; position++) {
         if (position && position % SEARCH_BATCH === 0) yield 'Filtering search matches…';
-        if (accepted[matches[position]]) count++;
+        const call = matches[position];
+        if ((!accepted || accepted[call]) && (!matchDisplay || matchDisplay(call))) count++;
     }
     if (count === matches.length) return matches;
     const visible = new Uint32Array(count);
@@ -149,7 +150,7 @@ function* filterSearchCalls(matches, accepted) {
     for (let position = 0; position < matches.length; position++) {
         if (position && position % SEARCH_BATCH === 0) yield 'Filtering search matches…';
         const call = matches[position];
-        if (accepted[call]) visible[offset++] = call;
+        if ((!accepted || accepted[call]) && (!matchDisplay || matchDisplay(call))) visible[offset++] = call;
     }
     return visible;
 }

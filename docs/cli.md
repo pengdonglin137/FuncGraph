@@ -143,6 +143,9 @@ The underlying converter. Unlike `fgreport`, it doesn't automatically enable Tim
 | `--cpu N[,N]` | Select call trees by the CPU at entry; descendants or exits may still appear on other CPUs after migration so the call tree stays intact. |
 | `--time-range START:END` | Select on call start time: absolute seconds or offsets from the first timestamp, e.g. `+2ms:+5ms`. Either endpoint can be omitted. |
 | `--initial-timeline-range START:END` / `--initial-timeline-range fit` | Open the report on Timeline. Use absolute timestamps, such as `1200ns:2600ns`, or `fit` for the overview. Does not filter events. Requires `--timeline`. |
+| `--initial-timeline-color context/function/cpu` | Open Timeline with this slice coloring. The browser can change it without filtering any events. Defaults to Context if omitted or CPU data is unavailable. Requires `--timeline`. |
+| `--initial-timeline-cpu N` | Initially show calls entered on CPU N and waits that switched out on CPU N. Choose **All CPUs** in Timeline **Tools** to clear it. Unlike `--cpu`, this does not discard data. Requires `--timeline`. |
+| `--initial-timeline-depth N` | Initially show calls through recorded depth N (inclusive; the root is depth 0). Deeper calls stay in the report and waits remain visible. Choose **All levels** in Timeline **Tools** to clear it. Requires `--timeline`. |
 | `--initial-raw-call CPU:OFFSET` | Open Timeline with the call at the given trace-cmd entry record selected. KernelShark fills this in for **Open with selected call**. Requires `--timeline` and one trace-cmd container. Does not change the opening zoom or match by name if the record is absent. |
 | `--graph RE[,RE]` | Keep call trees rooted at matching functions. |
 | `--notrace RE[,RE]` | Drop call trees rooted at matching functions. |

@@ -178,6 +178,12 @@ def build_parser():
     parser.add_argument('--output', default='ftrace_viz.html', help='Output HTML file path (single/single-windowed) or dedicated report directory (sidecar/auto)')
     parser.add_argument('--initial-timeline-range', metavar='START:END|fit',
                         help='Open Timeline fitted to absolute timestamps (e.g. 1200ns:2600ns) or all calls; keeps all events')
+    parser.add_argument('--initial-timeline-color', choices=('context', 'function', 'cpu'),
+                        help='Open Timeline using this slice coloring; does not filter data')
+    parser.add_argument('--initial-timeline-cpu', type=int, metavar='N',
+                        help='Initially display calls entered and waits started on CPU N; keep other events in the report')
+    parser.add_argument('--initial-timeline-depth', type=int, metavar='N',
+                        help='Initially show recorded call depths through N (inclusive); keep all calls and waits')
     parser.add_argument('--initial-raw-call', metavar='CPU:OFFSET',
                         help='Select a trace-cmd call by its raw record identity on opening Timeline (KernelShark handoff)')
     parser.add_argument('--report-mode', choices=('single', 'single-windowed', 'sidecar', 'auto'),
@@ -312,6 +318,15 @@ def validate_args(args):
         sys.exit(1)
     if args.keep_source and not (args.timeline and args.no_text_view):
         print('Error: --keep-source needs --timeline and --no-text-view', file=sys.stderr)
+        sys.exit(1)
+    if args.initial_timeline_color is not None and not args.timeline:
+        print('Error: --initial-timeline-color requires --timeline', file=sys.stderr)
+        sys.exit(1)
+    if args.initial_timeline_cpu is not None and (not args.timeline or not 0 <= args.initial_timeline_cpu < 2**31):
+        print('Error: --initial-timeline-cpu requires --timeline and a nonnegative CPU number', file=sys.stderr)
+        sys.exit(1)
+    if args.initial_timeline_depth is not None and (not args.timeline or not 0 <= args.initial_timeline_depth < 2**31):
+        print('Error: --initial-timeline-depth requires --timeline and a nonnegative recorded depth', file=sys.stderr)
         sys.exit(1)
     if args.initial_timeline_range is not None:
         try:
@@ -710,6 +725,12 @@ def main():
                 print('Warning: initial Timeline range requires a shared absolute trace clock', file=sys.stderr)
                 initial_range = ()
             timeline_json['initial_range'] = [time - timeline_json['t0'] for time in initial_range]
+        if timeline_json is not None and args.initial_timeline_color is not None:
+            timeline_json['initial_color'] = args.initial_timeline_color
+        if timeline_json is not None and args.initial_timeline_cpu is not None:
+            timeline_json['initial_cpu'] = args.initial_timeline_cpu
+        if timeline_json is not None and args.initial_timeline_depth is not None:
+            timeline_json['initial_depth'] = args.initial_timeline_depth
 
     if args.export:
         from . import export, timeline as tlmod
