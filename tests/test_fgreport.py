@@ -483,11 +483,29 @@ class KernelSharkLaunchTest(unittest.TestCase):
                 self.assertEqual(process.returncode, 2, process.stderr)
                 self.assertIn(message, process.stderr)
 
+    def test_opens_named_session_with_explicit_preset(self):
+        session = self.home / '内核 workspace.json'
+        session.write_text('{}', encoding='utf-8')
+        args, env = self.launched('--session', session.name, '--preset', 'my kernel')
+        self.assertEqual(args, ['-s', str(session)])
+        self.assertEqual(env['FG_PRESET'], 'my kernel')
+        self.assertEqual(env['FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE'], '1')
+        for extra, message in [((self.trace.name,), 'does not take a trace file'),
+                               (('--restore-last-session',), 'not allowed with argument'),
+                               (('--install-desktop',), 'not allowed with argument'),
+                               (('--uninstall-desktop',), 'not allowed with argument')]:
+            with self.subTest(extra=extra):
+                process = self.run_launch('--session', session.name, *extra)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertIn(message, process.stderr)
+
     def test_invalid_input_gives_actionable_error_without_launching(self):
         text = self.home / 'trace.txt'
         text.write_text('not a binary trace', encoding='utf-8')
         for args, message in [((text.name,), 'Use fgreport --open'),
                               (('missing.dat',), 'Not a trace file'),
+                              (('--session', 'missing.json'), 'Cannot read KernelShark session'),
+                              (('--session', '.'), 'Cannot read KernelShark session'),
                               (('--config', 'missing.ini'), 'Cannot read config'),
                               (('-p', 'latest', '-P'), 'not allowed with argument')]:
             with self.subTest(args=args):
@@ -532,6 +550,11 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertEqual(list(entry.parent.iterdir()), [entry])
         content = entry.read_text(encoding='utf-8')
         self.assertIn(f'"--config={self.config}" "--preset=my %%f kernel" -- %f\n', content)
+        primary, action = content.split('\n[Desktop Action RestoreLastSession]\n')
+        self.assertIn('Actions=RestoreLastSession;\n', primary)
+        self.assertIn('Name=Restore Last Session\n', action)
+        self.assertIn(f'"--config={self.config}" "--preset=my %%f kernel" --restore-last-session\n', action)
+        self.assertNotIn(' -- %f', action)
 
         unrelated = [entry.with_name('other.desktop'), package.with_name('other.xml')]
         for path in unrelated:
@@ -591,6 +614,7 @@ class KernelSharkLaunchTest(unittest.TestCase):
         entry, = (self.home / '.local/share/applications').glob('*.desktop')
         content = entry.read_text(encoding='utf-8')
         self.assertIn('"--no-preset"', content)
+        self.assertIn('"--no-preset" --restore-last-session\n', content)
         self.assertNotIn('MimeType=', content)
         self.assertFalse((self.home / '.local/share/mime').exists())
         self.assertFalse((self.home / 'not-an-absolute-path').exists())

@@ -15,11 +15,16 @@ After the [one-time build](#build-the-bundled-ui--构建仓库自带的界面), 
 ./fgreport kernelshark -p my-kernel /path/to/trace.dat
 ./fgreport kernelshark
 ./fgreport kernelshark --restore-last-session
+./fgreport kernelshark --session /path/to/workspace.json
 ```
 
 This opens the native UI without generating HTML or requiring `sudo`. With no path, the start page lets you choose a recent recording, open a file (`Ctrl+O`), or restore a session. To open a local recording directly, pass `trace.dat` explicitly. Use `--restore-last-session` to skip the start page and reopen the workspace; if there is no saved session, the start page stays open. From another directory, call the checkout's `fgreport` by its absolute path, or use `fgreport kernelshark --checkout /path/to/FuncGraph` with an installed `fgreport`. The old `bash integrations/kernelshark/run.sh` entry still works.
 
 启动不生成 HTML，也不需要 `sudo`。不传文件时进入启动页，可选最近的记录、按 `Ctrl+O` 打开文件，或恢复上次会话。要直接打开当前目录的文件，请显式传入 `trace.dat`。想跳过启动页直接恢复工作区，传 `--restore-last-session`；没有保存过会话时仍可从启动页选文件。在其他目录可调用仓库中 `fgreport` 的绝对路径；用已安装的 `fgreport` 时也可传 `--checkout /path/to/FuncGraph`。旧入口 `bash integrations/kernelshark/run.sh` 仍可用。
+
+Use **File → Sessions → Export Session** to name a workspace, then open it directly with `--session` even after working on other recordings. A session refers to the original trace files rather than storing their data.
+
+用 **File → Sessions → Export Session** 保存命名工作区。之后即使切换到其他记录，也能用 `--session` 直接返回该工作区。会话引用原始记录，不包含记录数据。
 
 ### Capture and open / 采集后直接打开
 
@@ -37,18 +42,20 @@ Do not add `sudo` in front. The recorder requests elevation only for capture, in
 
 ### Application menu / 应用菜单
 
-After building, run this once as your desktop user (no `sudo`). Run it again if you already registered a menu entry before file-manager support was added.
+After building, run this once as your desktop user (no `sudo`). Run it again to update an existing shortcut.
 
-构建后，用当前桌面用户运行一次，不需要 `sudo`。如果之前只注册过应用菜单入口，重新运行即可补上文件管理器入口。
+构建后，用当前桌面用户运行一次，不需要 `sudo`。已有快捷方式时，重新运行即可更新。
 
 ```bash
 ./fgreport kernelshark --install-desktop
 ```
 
 - **Reopen a recording:** search for **KernelShark (FuncGraph)** in the application menu. Choose a recent recording or use **Open Trace File…** (`Ctrl+O`).
+- **Resume analysis:** on desktops that show app actions, right-click **KernelShark (FuncGraph)** and choose **Restore Last Session**. A normal click still opens the start page.
 - **Open a file you already have:** in the file manager, right-click it and choose **Open With → KernelShark (FuncGraph)**. This needs `update-mime-database` and `update-desktop-database` (`shared-mime-info` and `desktop-file-utils` on Debian/Ubuntu); without them the application menu still works.
 
 - **回看记录**：在应用菜单搜索 **KernelShark (FuncGraph)**，从启动页选最近记录，或用 **Open Trace File…**（`Ctrl+O`）选文件。
+- **继续分析**：如果桌面支持应用快捷操作，右键 **KernelShark (FuncGraph)** 选择「恢复上次会话」。普通点击仍进入启动页。
 - **打开手头的文件**：在文件管理器右键选择 **打开方式 → KernelShark (FuncGraph)**。需要 `update-mime-database` 和 `update-desktop-database`（Debian/Ubuntu 上对应 `shared-mime-info` 和 `desktop-file-utils`）；缺少时仍可从应用菜单启动。
 
 Setup only affects your account. It recognizes trace-cmd recordings by their file signature, not by suffix, and does not change generic `.dat` associations or write default application preferences. Both entry points use the current build and the usual preset defaults. Add `-p NAME` when registering to pin a preset. Register again after moving the checkout. Use `./fgreport kernelshark --uninstall-desktop` to remove both entry points.

@@ -199,6 +199,11 @@ def kernelshark_desktop_entry(parser, command=None):
             desktop += f'Exec={exec_line} -- %f\nMimeType={KERNELSHARK_TRACE_MIME};\n'
         else:
             desktop += f'Exec={exec_line}\n'
+        desktop += ('Actions=RestoreLastSession;\n\n'
+                    '[Desktop Action RestoreLastSession]\n'
+                    'Name=Restore Last Session\n'
+                    'Name[zh_CN]=恢复上次会话\n'
+                    f'Exec={exec_line} --restore-last-session\n')
         write_desktop_file(entry, desktop)
         print(f'Added KernelShark (FuncGraph) to your application menu: {entry}')
         if desktop_tool and refresh_desktop_database(desktop_tool, applications) and file_support:
@@ -218,6 +223,7 @@ def cmd_kernelshark(argv):
     parser.add_argument('--config', metavar='FILE', help='override $FG_CONFIG or the default configuration file')
     parser.add_argument('--checkout', metavar='DIR', help='use the bundled build in this FuncGraph checkout')
     action = parser.add_mutually_exclusive_group()
+    action.add_argument('--session', metavar='FILE', help='open a saved KernelShark workspace instead of a trace file')
     action.add_argument('--restore-last-session', action='store_true', help='reopen the last workspace instead of a trace file')
     action.add_argument('--install-desktop', action='store_true', help='add application menu and trace file-manager integration')
     action.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration for the current user')
@@ -226,6 +232,8 @@ def cmd_kernelshark(argv):
         parser.error('Desktop launcher registration does not take a trace file.')
     if options.restore_last_session and options.trace is not None:
         parser.error('--restore-last-session does not take a trace file.')
+    if options.session is not None and options.trace is not None:
+        parser.error('--session does not take a trace file.')
     if options.uninstall_desktop:
         if options.config is not None or options.preset is not None or options.no_preset:
             parser.error('--uninstall-desktop does not take config or preset options.')
@@ -285,6 +293,11 @@ def cmd_kernelshark(argv):
         if not is_raw:
             parser.error(f'Not a binary trace-cmd recording: {options.trace}. Use fgreport --open for text traces.')
         command += ['-i', trace]
+    elif options.session is not None:
+        session = os.path.abspath(options.session)
+        if not os.path.isfile(session) or not os.access(session, os.R_OK):
+            parser.error(f'Cannot read KernelShark session: {options.session}')
+        command += ['-s', session]
     elif options.restore_last_session:
         command.append('-l')
     else:
