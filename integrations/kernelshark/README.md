@@ -115,6 +115,10 @@ Very tall timelines keep every level scrollable while using a viewport-sized Ope
 
 Open **Task** to search by a substring of the task name or an exact PID. **Function events only** hides tasks without recorded function entry events; uncheck it for scheduling-only traces. Click a result or use the arrow keys and `Enter`. `Esc` closes the picker without switching tasks.
 
+If finding tasks or preparing the selected task takes longer than a moment, a progress banner appears above the timeline controls without covering the tracks. If the task has no complete calls or off-CPU waits, the banner explains why no FuncGraph lanes were added. You can still use the native tracks or choose another task.
+
+查找任务或准备所选任务耗时较长时，时间轴工具栏上方会显示进度，不遮挡已有轨道。如果任务没有完整的函数调用或离 CPU 等待，横幅会说明为什么没有添加 FuncGraph 轨道。期间仍可操作原生轨道或切换任务。
+
 **Color** defaults to **Context**, using the HTML Timeline’s light palette for recorded task (blue), SoftIRQ (green), HardIRQ (orange), and NMI (purple) contexts. You can instead color by **Function** or entry **CPU**. An individual call keeps its color when you zoom; gray groups represent multiple calls too close to draw separately.
 
 **Color** 默认按 **Context** 上色，沿用 HTML 时间轴的浅色配色：任务上下文用蓝色，SoftIRQ 用绿色，HardIRQ 用橙色，NMI 用紫色。也可改按函数名（**Function**）或入口 **CPU** 上色。缩放不改变单条调用的颜色；灰块表示当前尺度下无法分开绘制的一组调用。
@@ -443,8 +447,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 使用 `container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, wait_search=True)` 和 `--find-waits` 验证状态、耗时阈值、排序、跨范围等待及原始事件跳转。使用 `container(sched=True, sched_only=True, dense_wait_pages=12000, wait_search=True)` 和 `--find-waits=dense` 验证多 CPU 筛选及大结果集排序。
 验证按原始事件顺序查找重调度采样时，用 `container(repeated_child=True, entry_flags=0x04, exit_flags=0x20)` 和 `--find-reschedule`。只带 `0x02` 或缺少字段的样本可用 `--find-reschedule=missing` 验证无结果。
 在密集查找样本中追加 `entry_flags=0x04, exit_flags=0x20`，用 `--dense-search=reschedule` 检查大记录上的计数和入口／返回跳转。
-同一份样本可用 `--compact-toolbar` 验证 640 逻辑像素下的任务、CPU、显示选项和查找控件。
-同一份样本也可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
+用 `container(repeated_child=True)` 和 `--compact-toolbar` 验证 640 逻辑像素下的任务、CPU、显示选项和查找控件；同一样本可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
 
 验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。检查窄窗工具区的 **Inspect**、筛选后的原始行映射、右键菜单，以及返回后保留查找和视口、重载后清除返回入口。可设置 `QT_SCALE_FACTOR=1.25` 复测。
 同一个样本也可用 `--inspect-tree` 验证窄窗布局和精确跳转，以及从调用树打开切片、自动缩放和保留筛选。设置 `FG_CALL_TREE_SCREENSHOT` 可保存窄窗截图。 Use `--inspect-tree` with the same fixture to test compact layout, exact event jumps, selective zoom and filter preservation. Set `FG_CALL_TREE_SCREENSHOT` to save the narrow layout.
@@ -530,6 +533,16 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 ```
 
 用同一份记录加 `--task-picker` 可验证任务查找、仅函数事件筛选及鼠标和键盘选择。 Use `--task-picker` with the same fixture to check search, function-event filtering, and mouse and keyboard selection.
+
+Verify timeline feedback with the dense-call fixture and an empty-task fixture / 用密集调用和空任务样本验证时间轴反馈：
+
+```bash
+PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/ks-empty-task.dat").write_bytes(container(args=False, warmup_pages=1))'
+xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
+  "$PWD/build/ks-dense-calls.dat" --timeline-notice=progress
+xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
+  "$PWD/build/ks-empty-task.dat" --timeline-notice=empty
+```
 
 用 `container(extra_graph_tasks=50000)` 生成多任务样本，再用 `--large-catalog` 测量列表就绪时间、UI 心跳最长间隔以及任务下拉框打开、筛选和清除搜索的耗时。同时验证选中任务的滚动定位、精确 PID 查找、收起后恢复和重载。 Use `--large-catalog` with the same many-task fixture to measure catalog readiness, the longest UI heartbeat gap, and picker open and filter costs.
 

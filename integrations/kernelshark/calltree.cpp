@@ -3634,6 +3634,21 @@ public:
                 refreshVisibleTracks();
             });
         }
+        if (auto *layout = qobject_cast<QBoxLayout *>(window->graphPtr()->layout())) {
+            indexNotice = new QLabel(window->graphPtr());
+            indexNotice->setObjectName(QStringLiteral("funcgraph-timeline-index-notice"));
+            indexNotice->setTextFormat(Qt::PlainText);
+            indexNotice->setWordWrap(true);
+            indexNotice->setAlignment(Qt::AlignCenter);
+            indexNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
+            indexNotice->setStyleSheet(QStringLiteral("background: palette(base); color: palette(text);"
+                " border: 1px solid palette(mid); border-radius: 4px; padding: 4px 8px;"));
+            layout->insertWidget(0, indexNotice);
+            indexNotice->hide();
+            indexNoticeDelay.setSingleShot(true);
+            indexNoticeDelay.setInterval(120);
+            connect(&indexNoticeDelay, &QTimer::timeout, indexNotice, &QWidget::show);
+        }
         hoverLine = new QWidget(graph);
         hoverLine->setObjectName(QStringLiteral("funcgraph-timeline-hover-line"));
         hoverLine->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -3828,6 +3843,7 @@ public:
 #endif
             delete hoverReadout;
             delete hoverLine;
+            delete indexNotice;
             delete searchBar;
             delete controls;
             delete this;
@@ -3889,6 +3905,7 @@ public:
 
 private:
     enum class Phase { Idle, Discover, Read, Prepare };
+    enum class TimelineNotice { Hidden, Progress, Empty };
     enum SearchMode { SearchCalls, SearchReschedule, SearchEntry, SearchReturn,
                       SearchWaits, SearchBlocked, SearchPreempted, SearchRunnable };
     enum class SearchScope { Task, View, Markers };
@@ -4086,6 +4103,33 @@ private:
         reportButton->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
         if (returnViewButton)
             returnViewButton->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+    }
+
+    void hideIndexNotice()
+    {
+        indexNoticeDelay.stop();
+        if (indexNotice)
+            indexNotice->hide();
+    }
+
+    void setTimelineStatus(const QString &message, TimelineNotice notice = TimelineNotice::Hidden)
+    {
+        if (status->text() != message)
+            status->setText(message);
+        if (!indexNotice)
+            return;
+        if (notice == TimelineNotice::Hidden) {
+            hideIndexNotice();
+            return;
+        }
+        if (indexNotice->text() != message)
+            indexNotice->setText(message);
+        if (notice == TimelineNotice::Empty) {
+            indexNoticeDelay.stop();
+            indexNotice->show();
+        } else if (indexNotice->isHidden() && !indexNoticeDelay.isActive()) {
+            indexNoticeDelay.start();
+        }
     }
 
     void createSearchBar()
@@ -4792,6 +4836,7 @@ private:
         findAction->setEnabled(false);
         reportAction->setEnabled(false);
         indexTimer.stop();
+        hideIndexNotice();
         if (!indexed)
             clearIndex();
         controls->hide();
@@ -4929,7 +4974,7 @@ private:
         rebuild();
     }
 
-    void clearIndex()
+    void clearIndex(bool preserveNotice = false)
     {
         invalidateHits();
         clearSearchView();
@@ -4938,6 +4983,8 @@ private:
         reportAction->setEnabled(false);
         restartSearch();
         indexTimer.stop();
+        if (!preserveNotice)
+            hideIndexNotice();
         phase = Phase::Idle;
         callScanner.reset();
         waitScanner.reset();
@@ -5334,7 +5381,10 @@ private:
     {
         const auto choice = task->currentData().toList();
         if (!enabled || loading || choice.size() != 2) {
-            status->setText(QStringLiteral("Open a trace to select a task"));
+            if (enabled && !loading && window->traceDataStore()->size() > 0)
+                setTimelineStatus(QStringLiteral("No selectable tasks in this recording"), TimelineNotice::Empty);
+            else
+                setTimelineStatus(QStringLiteral("Open a trace to select a task"));
             applyLayout();
             return;
         }
@@ -5352,7 +5402,7 @@ private:
         auto recent = takeRecentTask(key);
         rememberTaskView();
         rememberTask();
-        clearIndex();
+        clearIndex(!indexed);
         stream = key.first;
         pid = key.second;
         if (recent) {
@@ -5372,7 +5422,7 @@ private:
         sliceIndex = waitIndex = 0;
         partialCalls = false;
         phase = Phase::Read;
-        status->setText(QStringLiteral("Indexing selected task · 0%"));
+        setTimelineStatus(QStringLiteral("Indexing selected task · 0%"), TimelineNotice::Progress);
         applyLayout();
         indexTimer.start(1);
     }
@@ -5382,10 +5432,10 @@ private:
     void updateCatalogStatus(ssize_t size)
     {
         if (catalogRow < size) {
-            status->setText(QStringLiteral("Finding tasks · %1%").arg(progress(catalogRow, size)));
+            setTimelineStatus(QStringLiteral("Finding tasks · %1%").arg(progress(catalogRow, size)), TimelineNotice::Progress);
         } else {
             const auto total = pendingTasks.size() + taskCatalog.size();
-            status->setText(QStringLiteral("Preparing task list · %1%").arg(progress(pendingTasks.size(), total)));
+            setTimelineStatus(QStringLiteral("Preparing task list · %1%").arg(progress(pendingTasks.size(), total)), TimelineNotice::Progress);
         }
     }
 
@@ -5449,9 +5499,9 @@ private:
             callScanner.reset();
             waitScanner.reset();
             phase = Phase::Prepare;
-            status->setText(QStringLiteral("Preparing call lanes…"));
+            setTimelineStatus(QStringLiteral("Preparing timeline…"), TimelineNotice::Progress);
         } else {
-            status->setText(QStringLiteral("Indexing selected task · %1%").arg(progress(indexRead, indexTotal)));
+            setTimelineStatus(QStringLiteral("Indexing selected task · %1%").arg(progress(indexRead, indexTotal)), TimelineNotice::Progress);
         }
         indexTimer.start(1);
     }
@@ -5521,13 +5571,14 @@ private:
         depth->setCurrentIndex(std::max(0, depth->findData(view ? view->depthLimit : allLevels)));
         if (!lanes.empty())
             depth->setItemText(0, QStringLiteral("All levels (%1)").arg(lanes.size()));
-        QString text = lanes.empty() ? QStringLiteral("No complete calls for this task")
-                                          : QStringLiteral("Calls · off-CPU · wake-up");
-        if (waits.spans.empty())
-            text += QStringLiteral(" · no complete off-CPU intervals");
+        const bool empty = lanes.empty() && waits.spans.empty();
+        QString text = empty ? QStringLiteral("No complete calls or off-CPU waits for this task")
+            : lanes.empty() ? QStringLiteral("Off-CPU waits · no complete calls")
+            : waits.spans.empty() ? QStringLiteral("Calls · no complete off-CPU waits")
+                                 : QStringLiteral("Calls · off-CPU · wake-up");
         if (waits.partial || calls.lost || calls.incomplete || partialCalls)
             text += QStringLiteral(" · partial data");
-        status->setText(text);
+        setTimelineStatus(text, empty ? TimelineNotice::Empty : TimelineNotice::Hidden);
         indexed = true;
         if (auto *panel = window->findChild<CallTreePanel *>(QString::fromLatin1(dockName)))
             static_cast<CallTree *>(panel)->taskIndexReady();
@@ -5563,7 +5614,8 @@ private:
     void applyLayout()
     {
         invalidateHits();
-        const int height = enabled && indexed && !loading ? (levels() + 1) * laneHeight + 3 : 0;
+        const bool showTracks = enabled && indexed && !loading && (!lanes.empty() || !waits.spans.empty());
+        const int height = showTracks ? (levels() + 1) * laneHeight + 3 : 0;
         graph->setTaskExtension(stream, pid, height);
         window->graphPtr()->updateGeom();
 #ifdef KS_HAS_TRACE_DETAILS
@@ -7115,6 +7167,8 @@ private:
     QWidget *hoverLine;
     QWidget *hoverRuler = nullptr;
     QLabel *hoverReadout = nullptr;
+    QLabel *indexNotice = nullptr;
+    QTimer indexNoticeDelay;
     QPointer<QMenu> groupMenu, sliceMenu;
     QToolBar *controls;
     QWidget *displayCombos;

@@ -304,15 +304,20 @@ int xAt(KsGLWidget *graph, int64_t time)
     return graph->taskExtensionRect().left() + (time - histo->min) / histo->bin_size;
 }
 
-void expandTask(KsMainWindow &window, int stream, int pid, int timeoutMs = 5000)
+void requestTaskExpansion(KsMainWindow &window, int stream, int pid)
 {
     QMenu context;
     window.graphPtr()->prepareTaskContextMenu(&context, stream, pid);
     require(context.actions().size() == 1 && context.actions().first()->text() == QStringLiteral("Expand FuncGraph Timeline"),
             "expand action missing from task context menu");
+    context.actions().first()->trigger();
+}
+
+void expandTask(KsMainWindow &window, int stream, int pid, int timeoutMs = 5000)
+{
     QElapsedTimer elapsed;
     elapsed.start();
-    context.actions().first()->trigger();
+    requestTaskExpansion(window, stream, pid);
     auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-status"));
     require(status && (status->text().startsWith(QStringLiteral("Finding tasks")) ||
                        status->text().startsWith(QStringLiteral("Indexing")) ||
@@ -1037,6 +1042,75 @@ void verifyLateTask(KsMainWindow &window)
     const auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
     require(depth && depth->currentText() == QStringLiteral("All levels (2)"), "late task or its complete calls were omitted");
     qInfo("PASS full-file discovery and indexing: task and calls past row 2,000,000");
+}
+
+void verifyTimelineNotice(KsMainWindow &window, bool slow)
+{
+    auto *notice = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-index-notice"));
+    auto *tasks = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    auto *toolbar = window.findChild<QToolBar *>(QStringLiteral("funcgraph-timeline-toolbar"));
+    auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    const auto *data = window.traceDataStore();
+    auto *graph = window.graphPtr()->glPtr();
+    require(notice && tasks && toolbar && find && data->size() > 0 &&
+            notice->isHidden() && notice->testAttribute(Qt::WA_TransparentForMouseEvents),
+            "the timeline notice must start hidden and leave mouse input to the graph");
+    window.resize(640, window.height());
+    const int stream = data->rows()[0]->stream_id;
+    window.graphPtr()->addTaskPlot(stream, 42);
+    if (!slow)
+        window.graphPtr()->addTaskPlot(stream, 7);
+    QTest::qWait(35);
+    QMenu context;
+    window.graphPtr()->prepareTaskContextMenu(&context, stream, slow ? 42 : 7);
+    require(context.actions().size() == 1, "no task expansion action for the notice fixture");
+    const auto *histo = graph->model()->histo();
+    context.actions().first()->trigger();
+    QApplication::processEvents();
+    const auto view = std::make_pair(histo->min, histo->max);
+    const auto bins = histo->n_bins;
+    require(notice->isHidden(), "timeline notice flashed before the delay elapsed");
+    if (slow) {
+        waitFor([&] { return notice->isVisible(); }, "a slow task did not show progress inside the timeline", 15000);
+        require(!find->isEnabled() && !notice->text().isEmpty() && graph->taskExtensionHeight() == 0,
+                "pending progress exposed stale lanes or search");
+    } else {
+        waitFor([&] { return notice->isVisible() && notice->text().startsWith(QStringLiteral("No complete calls or off-CPU waits")); },
+                "the incomplete task did not explain why it has no lanes");
+        require(!find->isEnabled() && graph->taskExtensionHeight() == 0, "an empty task should not allocate blank FuncGraph lanes");
+    }
+    const auto *surface = notice->parentWidget();
+    const auto *ruler = window.graphPtr()->findChild<QWidget *>(QStringLiteral("trace-time-ruler"));
+    QApplication::processEvents();
+    require(surface && ruler && surface->rect().contains(notice->geometry()) &&
+            notice->geometry().bottom() < ruler->mapTo(surface, QPoint()).y(),
+            "the notice clipped or covered the timestamp ruler");
+    if (const auto screenshot = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !screenshot.isEmpty()) {
+        notice->repaint();
+        require(window.screen()->grabWindow(window.winId()).save(screenshot), "could not save the timeline notice screenshot");
+    }
+    if (slow) {
+        QAction *toggle = nullptr;
+        for (auto *action : window.findChildren<QAction *>())
+            if (action->text() == QStringLiteral("FuncGraph Timeline") && action->isVisible())
+                toggle = action;
+        require(toggle, "could not find the timeline toggle to cancel discovery");
+        toggle->trigger();
+        require(!toolbar->isVisible() && notice->isHidden(), "closing the timeline left progress on screen");
+        QTest::qWait(150);
+        require(notice->isHidden() && graph->taskExtensionHeight() == 0, "cancelled indexing published a stale notice or lanes");
+        expandTask(window, stream, 42, 15000);
+    } else {
+        const int completeTask = tasks->findData(QVariantList{stream, 42});
+        require(completeTask >= 0, "the fixture must include a task with complete calls");
+        tasks->setCurrentIndex(completeTask);
+        waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "switching from an empty task did not render calls");
+    }
+    require(notice->isHidden() && find->isEnabled(), "ready task left the notice visible or search disabled");
+    if (view != std::make_pair(histo->min, histo->max))
+        qWarning() << "Timeline notice range" << view << std::make_pair(histo->min, histo->max) << "bins" << bins << histo->n_bins;
+    require(view == std::make_pair(histo->min, histo->max), "timeline notice changed the time window");
+    qInfo("PASS timeline notice (%s): clear, non-interactive feedback in a narrow window", slow ? "progress" : "empty");
 }
 
 #ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
@@ -1934,7 +2008,7 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
     const auto summary = status->text();
     const auto height = graph->taskExtensionHeight();
     const auto depthText = depth->itemText(0);
-    require(!summary.contains(QStringLiteral("no complete off-CPU intervals")), "fixture did not index the wait span");
+    require(summary.startsWith(QStringLiteral("Calls · off-CPU")), "fixture did not index the wait span");
     find->trigger();
     query->setText(QStringLiteral("child"));
     waitFor([&] { return searchStatus->text() == QStringLiteral("1 matching call"); }, "initial call search did not find child");
@@ -1991,7 +2065,7 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
     traceGraph->scrollToTaskExtension();
     require(bar->value() == expected && graph->taskExtensionRect().isEmpty(),
             "scrolling to the current task forced a synchronous render or missed its layout position");
-    graph->update();
+    graph->QWidget::update();
     waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "cached task did not render after reveal");
     require(graph->taskExtensionRect().top() == top, "cached task rendered at a different position from its reveal");
 #endif
@@ -6055,18 +6129,24 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     int64_t target = 0;
     require(kshark_read_event_field_int(rows[out], "prev_pid", &target) == 0 && target == 42,
             "fixture did not switch out the expected task");
-    if (gapped)
-        expandTask(window, rows[out]->stream_id, 43);
-    expandTask(window, rows[out]->stream_id, int(target));
+    const auto *notice = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-index-notice"));
+    require(notice, "missing timeline notice");
+    const auto emptyReady = [&] {
+        return notice->isVisible() && notice->text().startsWith(QStringLiteral("No complete calls or off-CPU waits")) &&
+               graph->taskExtensionHeight() == 0;
+    };
+    if (gapped) {
+        requestTaskExpansion(window, rows[out]->stream_id, 43);
+        waitFor(emptyReady, "peer task did not finish indexing");
+    }
     if (lost) {
-        const auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-status"));
-        require(status && status->text().contains(QStringLiteral("partial data")) &&
-                status->text().contains(QStringLiteral("no complete off-CPU intervals")) &&
-                status->text().startsWith(QStringLiteral("No complete calls")),
-                "index paired an open call or wait across missing records");
+        requestTaskExpansion(window, rows[out]->stream_id, int(target));
+        waitFor([&] { return emptyReady() && notice->text().contains(QStringLiteral("partial data")); },
+                "index paired an open call or wait across missing records without reporting partial data");
         qInfo("PASS same-stream loss breaks calls and waits across sparse ranges");
         return;
     }
+    expandTask(window, rows[out]->stream_id, int(target));
     auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
     auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
     auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
@@ -6131,7 +6211,7 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     require(peerTask >= 0 && originalTask != peerTask, "fixture has no second task to switch to");
     toggle->click();
     tasks->setCurrentIndex(peerTask);
-    waitFor([&] { return graph->taskExtensionHeight() > 0; }, "peer task did not finish indexing");
+    waitFor(emptyReady, "peer task did not finish indexing");
     window.revealTraceRow(in);
     tasks->setCurrentIndex(originalTask);
     require(selected() == in && !waitText->isVisible() && !window.viewPtr()->isVisible(),
@@ -7421,6 +7501,11 @@ done
         }
         if (option == QStringLiteral("--compact-toolbar")) {
             verifyCompactToolbar(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--timeline-notice=progress") || option == QStringLiteral("--timeline-notice=empty")) {
+            verifyTimelineNotice(window, option.endsWith(QStringLiteral("=progress")));
             window.close();
             return;
         }
