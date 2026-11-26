@@ -44,3 +44,4 @@
 0044-build-events-catalog-with-trace-data.patch
 0045-stage-trace-open-before-replacing-workspace.patch
 0046-preserve-workspace-when-appending-traces.patch
+0047-restore-session-events-by-identity.patch

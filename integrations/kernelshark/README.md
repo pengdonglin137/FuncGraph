@@ -46,7 +46,15 @@ Setup only affects your account. It recognizes trace-cmd recordings by their fil
 
 Opening, appending, and restoring a session read in the background. Fast reads skip the progress dialog; slower ones show an indeterminate indicator while the current workspace is protected from edits.
 
+If a new recording cannot be read or has no events, the current workspace stays open. Appending keeps the current timeline range, Events filters, and original selections even when timestamps coincide across files. **File → Sessions** also saves and restores the exact A/B events and Events reading position, along with the CPU and event-type filters.
+
 打开、追加和恢复会话都在后台读取。小记录不闪进度框；读取较慢时显示等待指示，并暂时锁定工作区，避免在数据切换时误操作。
+
+打开另一份记录时，先检查文件缓冲区和事件。文件无法打开或不含事件时，保留当前时间窗、A/B 标记和 Events 筛选，不必重新找回分析位置。
+
+追加记录时也保留这些状态和选中的原事件。若多份记录有相同时间戳，A/B 和选中行仍指向原记录中的事件；追加失败不会重建当前视图。
+
+通过 **File → Sessions** 保存和恢复会话时，会保留 A/B 所指的原始事件、Events 的选中项和滚动位置，以及 CPU 和事件类型筛选。
 
 ## Build the bundled UI / 构建仓库自带的界面
 
@@ -57,6 +65,8 @@ The plugin defaults to an optimized `Release` build. For debugging, configure th
 上游改动和 uftrace 一样独立维护：构建时按 [`patches/kernelshark/series`](../../patches/kernelshark/series) 把补丁应用到源码副本。运行 `bash integrations/kernelshark/build.sh check` 可以只检查补丁，不编译 Qt。参见[补丁维护说明](../../patches/kernelshark/README.md)。
 
 Ubuntu 示例：先安装[原生解码库](../../docs/raw-input.cn.md#可选依赖)，再安装 KernelShark 的桌面构建依赖。若原生库装在私有路径，构建和运行时需保留对应的 `PKG_CONFIG_PATH`、`LD_LIBRARY_PATH`。
+
+建议使用 [`third_party/build.sh`](../../third_party/build.sh) 构建的解码库。它修复了锁定版本的 `libtracecmd` 在打开部分截断记录失败时崩溃的问题；使用仓库构建的库时，KernelShark 会显示读取错误，而不是退出。已安装的系统库不会被替换。
 
 ```bash
 sudo apt-get install cmake libjson-c-dev freeglut3-dev libxmu-dev libxi-dev qtbase5-dev fonts-freefont-ttf
@@ -308,6 +318,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 将最后一个参数换成 `--recent-traces`，可用同一份有效记录验证启动页、键盘打开、跨进程历史记录、失效路径和清空历史。
 
 小记录可用 `--trace-loading` 验证打开、追加、会话恢复、失败保护并输出耗时；百万行以上的记录可用 `--slow-trace-loading` 检查读取时 GUI 定时器仍能运行。
+
+用 `container(repeated_child=True)` 生成未压缩的 v6 样本，搭配仓库构建的 `libtracecmd` 运行 `--trace-loading-truncated`。测试会截短一份拷贝，验证失败的追加保留原记录；打开截断记录也会保留筛选、选中行、A/B 和时间窗。另存 `container(empty_top=True)` 为样本文件名加 `.empty.dat`，可同时验证空记录；另存 `container(instance='fg-test', empty_top=True)` 为样本文件名加 `.named.dat`，可验证事件只在命名缓冲区中的记录仍能正常打开。
 
 用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
 

@@ -19,6 +19,8 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QHeaderView>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -5931,7 +5933,7 @@ void verifyDisplayPreferences(KsMainWindow &window, const QString &mode)
 #endif
 }
 
-void verifyTraceLoading(KsMainWindow &window, const QString &file)
+void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncated)
 {
     const auto *data = window.traceDataStore();
     const auto expectedRows = data->size();
@@ -5952,28 +5954,91 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file)
         opens.append(timer.nsecsElapsed());
         require(data->size() == expectedRows, "reopening changed the number of rows");
     }
+    auto *view = window.viewPtr();
+    auto *cpu = view->findChild<QComboBox *>(QStringLiteral("trace-events-cpu"));
+    require(cpu && cpu->findData(data->rows()[0]->cpu) > 0, "trace fixture needs a recorded CPU");
+    window.showTraceDetailsTab(view);
+    cpu->setCurrentIndex(cpu->findData(data->rows()[0]->cpu));
+    window.markEntry(expectedRows - 1, DualMarkerState::B);
     window.markEntry(ssize_t(0), DualMarkerState::A);
+    view->revealRow(0);
     const auto *marked = data->rows()[0];
+    const auto *endMarked = data->rows()[expectedRows - 1];
+    const auto eventIdentity = [](const kshark_entry &entry) {
+        return std::make_tuple(entry.stream_id, entry.ts, entry.offset, entry.cpu, entry.event_id, entry.pid);
+    };
+    const auto markAIdentity = eventIdentity(*marked), markBIdentity = eventIdentity(*endMarked);
+    auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    const auto beforeAppendRange = std::make_pair(histo->min, histo->max);
+    const auto beforeAppendFilter = cpu->currentData();
     timer.start();
     window.appendDataFile(extra);
     const auto appendMs = timer.nsecsElapsed() / 1.e6;
-    require(data->size() == expectedRows * 2 && data->rows()[window.traceMarkers()->markerAPos()] == marked,
-            "appending lost rows or the original A marker");
+    require(data->size() == expectedRows * 2 && data->rows()[window.traceMarkers()->markerAPos()] == marked &&
+            data->rows()[window.traceMarkers()->markerBPos()] == endMarked &&
+            view->selectedRow() >= 0 && data->rows()[view->selectedRow()] == marked &&
+            window.traceMarkers()->getState() == DualMarkerState::A && cpu->currentData() == beforeAppendFilter &&
+            beforeAppendRange == std::make_pair(histo->min, histo->max),
+            "appending lost a tied-timestamp event, marker state, filter, or viewport");
+    qInfo("PASS append preserves exact Events and A/B across tied timestamps, CPU filter and viewport");
 
     kshark_context *context = nullptr;
     require(kshark_instance(&context) && context->n_streams == 2, "appending did not keep two streams");
+    auto *types = view->findChild<QComboBox *>(QStringLiteral("trace-events-type"));
+    auto *table = view->eventTable();
+    auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+    require(types && proxy, "trace loading needs the Events type selector and model");
+    auto *search = view->findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    require(search && !eventSearchCombos(search).empty(), "missing Events search controls");
+    const auto eventColumn = eventSearchCombos(search).front()->findText(QStringLiteral("Event"));
+    const auto eventType = proxy->sourceModel()->index(data->rowOf(marked), eventColumn).data();
+    require(types->findData(eventType) > 0, "the recorded type is missing from the Events selector");
+    types->setCurrentIndex(types->findData(eventType));
+    require(proxy->rowCount() > 2, "trace loading needs at least three matching events");
+    table->setFixedHeight(72);
+    QApplication::processEvents();
+    const auto selection = proxy->mapToSource(proxy->index(proxy->rowCount() - 1, 0)).row();
+    view->revealRow(selection);
+    table->doItemsLayout();
+    require(table->verticalScrollBar()->maximum() > 0, "Events table must be scrollable for the session test");
+    table->verticalScrollBar()->setValue(0);
+    const auto position = view->readingPosition();
+    require(position.selected && position.selected != marked && position.top, "failed to prepare the Events reading position");
+    const auto selectionIdentity = eventIdentity(*position.selected), topIdentity = eventIdentity(*position.top);
+    const auto savedRange = std::make_pair(histo->min, histo->max);
     KsSession session;
     session.saveDataStreams(context);
     session.saveGraphs(context, *window.graphPtr());
-    session.saveDualMarker(window.traceMarkers());
+    session.saveVisModel(histo);
+    session.saveDualMarker(window.traceMarkers(), data);
+    session.saveTable(*view);
     session.exportToFile(sessionFile);
-    const auto markerPos = window.traceMarkers()->markerAPos();
     for (int trial = 0; trial < 5; ++trial) {
         timer.start();
         window.loadSession(sessionFile);
         restores.append(timer.nsecsElapsed());
-        require(data->size() == expectedRows * 2 && window.traceMarkers()->markerAPos() == markerPos,
-                "restoring lost streams or the saved marker");
+        const auto rowA = window.traceMarkers()->markerAPos();
+        const auto rowB = window.traceMarkers()->markerBPos();
+        require(data->size() == expectedRows * 2 && rowA >= 0 && rowB >= 0 &&
+                eventIdentity(*data->rows()[rowA]) == markAIdentity && eventIdentity(*data->rows()[rowB]) == markBIdentity,
+                "restoring did not find the original events for A/B");
+        const auto restored = view->readingPosition();
+        require(cpu->currentData() == beforeAppendFilter && types->currentData() == eventType,
+                "restoring changed the Events filters");
+        require(restored.selected && eventIdentity(*restored.selected) == selectionIdentity,
+                "restoring changed the selected event");
+        if (!restored.top || eventIdentity(*restored.top) != topIdentity) {
+            int wanted = -1;
+            for (int row = 0; row < proxy->rowCount(); ++row) {
+                const int source = proxy->mapToSource(proxy->index(row, 0)).row();
+                if (eventIdentity(*data->rows()[source]) == topIdentity)
+                    wanted = row;
+            }
+            qFatal("restoring changed the table top: expected %d, got %d (scroll %d/%d)", wanted, table->rowAt(0),
+                   table->verticalScrollBar()->value(), table->verticalScrollBar()->maximum());
+        }
+        require(window.traceMarkers()->getState() == DualMarkerState::A && std::make_pair(histo->min, histo->max) == savedRange,
+                "restoring changed the active marker or timeline range");
     }
     require(started == 11 && finished == started, "loading didn't send one start and completion per operation");
     std::sort(opens.begin(), opens.end());
@@ -5983,10 +6048,14 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file)
 
     const auto invalid = files.filePath(QStringLiteral("invalid.dat"));
     QFile invalidFile(invalid);
-    require(invalidFile.open(QIODevice::WriteOnly) && invalidFile.write("not a recording\n") > 0,
-            "could not prepare invalid trace");
+    if (truncated) {
+        require(QFile::copy(file, invalid) && invalidFile.open(QIODevice::ReadWrite) &&
+                invalidFile.resize(invalidFile.size() - 1), "could not prepare truncated trace");
+    } else {
+        require(invalidFile.open(QIODevice::WriteOnly) && invalidFile.write("not a recording\n") > 0,
+                "could not prepare invalid trace");
+    }
     invalidFile.close();
-    const auto *preserved = data->rows()[markerPos];
     bool showedError = false;
     QTimer dismiss;
     QObject::connect(&dismiss, &QTimer::timeout, &watcher, [&] {
@@ -5996,12 +6065,79 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file)
                 error->reject();
             }
     });
-    dismiss.start(5);
-    window.appendDataFile(invalid);
-    dismiss.stop();
-    require(showedError && started == 12 && finished == started && context->n_streams == 2 &&
-                data->size() == expectedRows * 2 && data->rows()[window.traceMarkers()->markerAPos()] == preserved,
-            "failed append did not preserve the data, original selection or loading lifecycle");
+    window.showTraceDetailsTab(view);
+    cpu->setCurrentIndex(cpu->findData(data->rows()[0]->cpu));
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    view->revealRow(0);
+    const auto selected = view->selectedRow();
+    const auto filter = cpu->currentData();
+    const auto visible = view->eventTable()->model()->rowCount();
+    const auto markerA = window.traceMarkers()->markerAPos(), markerB = window.traceMarkers()->markerBPos();
+    const auto range = std::make_pair(histo->min, histo->max);
+    const QString title = window.windowTitle();
+    const auto *oldRows = data->rows();
+    const auto reject = [&](const QString &path, bool append) {
+        showedError = false;
+        dismiss.start(5);
+        if (append)
+            window.appendDataFile(path);
+        else
+            window.loadDataFile(path);
+        dismiss.stop();
+        require(showedError && started == 11 && finished == started && context->n_streams == 2 &&
+                data->rows() == oldRows && data->size() == expectedRows * 2 && window.windowTitle() == title &&
+                view->selectedRow() == selected && cpu->currentData() == filter &&
+                view->eventTable()->model()->rowCount() == visible &&
+                window.traceMarkers()->markerAPos() == markerA && window.traceMarkers()->markerBPos() == markerB &&
+                range == std::make_pair(histo->min, histo->max), "failed open or append changed the current workspace");
+    };
+    reject(files.filePath(QStringLiteral("missing.dat")), false);
+    reject(invalid, false);
+    reject(invalid, true);
+    if (QFileInfo::exists(file + QStringLiteral(".empty.dat"))) {
+        reject(file + QStringLiteral(".empty.dat"), false);
+        reject(file + QStringLiteral(".empty.dat"), true);
+        qInfo("PASS opening or appending an empty recording preserves the workspace");
+    }
+    window.loadDataFile(file);
+    require(started == 12 && finished == started && data->size() == expectedRows && context->n_streams == 1 &&
+            view->eventTable()->model()->rowCount() == expectedRows,
+            "a valid replacement did not reset the old analysis after a failed open");
+    qInfo("PASS %s recording: failed open/append preserves Events, filters, A/B and viewport; valid replacement works",
+          truncated ? "truncated" : "invalid");
+    const auto named = file + QStringLiteral(".named.dat");
+    if (QFileInfo::exists(named)) {
+        window.loadDataFile(named);
+        require(started == 13 && finished == started && context->n_streams == 2 && data->size() > 0 &&
+                data->rows()[0]->stream_id != 0 && view->eventTable()->model()->rowCount() == data->size(),
+                "replacement without top-level events did not load its named buffer");
+        qInfo("PASS opening a named buffer with an empty top-level buffer");
+    }
+
+    QFile saved(sessionFile);
+    require(saved.open(QIODevice::ReadOnly), "could not read the saved session");
+    auto legacySession = QJsonDocument::fromJson(saved.readAll()).object();
+    auto markers = legacySession.value(QStringLiteral("Markers")).toObject();
+    auto legacyMark = [](QJsonObject mark, int row) {
+        require(mark.contains(QStringLiteral("anchor")), "saved mark is missing its event anchor");
+        mark.remove(QStringLiteral("anchor"));
+        mark.insert(QStringLiteral("row"), row);
+        return mark;
+    };
+    markers.insert(QStringLiteral("markA"), legacyMark(markers.value(QStringLiteral("markA")).toObject(), 0));
+    markers.insert(QStringLiteral("markB"), legacyMark(markers.value(QStringLiteral("markB")).toObject(), std::numeric_limits<int>::max()));
+    legacySession.insert(QStringLiteral("Markers"), markers);
+    legacySession.remove(QStringLiteral("EventsView"));
+    legacySession.insert(QStringLiteral("ViewTop"), 0);
+    QFile legacy(files.filePath(QStringLiteral("legacy.json")));
+    require(legacy.open(QIODevice::WriteOnly) && legacy.write(QJsonDocument(legacySession).toJson()) > 0,
+            "could not write the legacy session");
+    legacy.close();
+    window.loadSession(legacy.fileName());
+    require(data->size() == expectedRows * 2 && window.traceMarkers()->markerA()._isSet &&
+            window.traceMarkers()->markerAPos() == 0 && !window.traceMarkers()->markerB()._isSet &&
+            view->localFilters().second.isEmpty(), "legacy session did not restore a valid row or reject an invalid row");
+    qInfo("PASS session restores exact Events and A/B, and bounds-checks legacy marker rows");
 }
 
 void verifySlowTraceLoading(KsMainWindow &window, const QString &file)
@@ -6198,8 +6334,8 @@ done
     window.show();
     QTimer::singleShot(0, &window, [&] {
         window.loadDataFile(QString::fromLocal8Bit(argv[2]));
-        if (optionArg == "--trace-loading") {
-            verifyTraceLoading(window, QString::fromLocal8Bit(argv[2]));
+        if (optionArg == "--trace-loading" || optionArg == "--trace-loading-truncated") {
+            verifyTraceLoading(window, QString::fromLocal8Bit(argv[2]), optionArg == "--trace-loading-truncated");
             window.close();
             return;
         }
