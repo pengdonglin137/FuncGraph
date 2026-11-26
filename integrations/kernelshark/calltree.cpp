@@ -3627,8 +3627,16 @@ public:
         indexTimer.setSingleShot(true);
         indexTimer.setTimerType(Qt::PreciseTimer);
         connect(&indexTimer, &QTimer::timeout, this, [this] { indexBatch(); });
+#ifdef KS_HAS_SESSION_EXTENSIONS
+        connect(window, &KsMainWindow::traceSessionSaving, this, &Timeline::saveSession);
+        connect(window, &KsMainWindow::traceSessionRestored, this, &Timeline::restoreSession);
+#endif
         connect(window, &KsMainWindow::traceRowsLoading, this, [this] {
             loading = true;
+#ifdef KS_HAS_SESSION_EXTENSIONS
+            sessionTask.reset();
+            sessionInspection.reset();
+#endif
             viewSearchWindow.reset();
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
             ++eventRevision;
@@ -3649,6 +3657,13 @@ public:
             loading = false;
 #if defined(KS_HAS_EVENT_TOOLBAR_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
             updateEventInspector();
+#endif
+#ifdef KS_HAS_SESSION_EXTENSIONS
+            if (sessionTask) {
+                details->loadPresets();
+                populate(sessionTask->first, sessionTask->second);
+                return;
+            }
 #endif
             if (enabled)
                 populate();
@@ -3713,6 +3728,10 @@ public:
 
     void open(int streamId = -1, int taskId = -1, [[maybe_unused]] std::optional<EventInspection> event = {})
     {
+#ifdef KS_HAS_SESSION_EXTENSIONS
+        sessionTask.reset();
+        sessionInspection.reset();
+#endif
 #ifdef KS_HAS_TRACE_DETAILS
         pendingEvent = event;
 #endif
@@ -3780,6 +3799,13 @@ private:
         std::optional<int> scrollOffset;
         std::optional<Inspection> inspection;
     };
+
+#ifdef KS_HAS_SESSION_EXTENSIONS
+    struct SessionInspection {
+        ssize_t eventRow, intervalRow;
+        bool wait, showDetails;
+    };
+#endif
 
     struct RecentTask {
         QPair<int, int> key;
@@ -4603,6 +4629,10 @@ private:
     void close()
     {
         rememberTaskView();
+#ifdef KS_HAS_SESSION_EXTENSIONS
+        sessionTask.reset();
+        sessionInspection.reset();
+#endif
         enabled = false;
 #ifdef KS_HAS_TRACE_DETAILS
         pendingEvent.reset();
@@ -4731,6 +4761,12 @@ private:
     void selectPreferredTask()
     {
         const int preferred = task->rowForTask(preferredTask);
+#ifdef KS_HAS_SESSION_EXTENSIONS
+        if (sessionTask && preferred < 0) {
+            close();
+            return;
+        }
+#endif
         const QSignalBlocker block(task);
         task->setCurrentIndex(preferred >= 0 ? preferred : task->count() ? std::max(firstWithCalls, 0) : -1);
         task->setToolTip(task->currentText());
@@ -4793,6 +4829,141 @@ private:
 #endif
         taskViews.insert(qMakePair(stream, pid), std::move(view));
     }
+
+#ifdef KS_HAS_SESSION_EXTENSIONS
+    QJsonArray sessionAnchor(ssize_t row) const
+    {
+        const auto *data = window->traceDataStore();
+        if (row < 0 || row >= data->size())
+            return {};
+        const auto *entry = data->rows()[row];
+        if (entry->stream_id != stream)
+            return {};
+        return {QString::number(entry->ts), QString::number(entry->offset), entry->event_id, entry->cpu, entry->pid};
+    }
+
+    ssize_t findSessionAnchor(const QJsonArray &anchor, int streamId) const
+    {
+        if (anchor.size() != 5)
+            return -1;
+        bool timestampValid = false, offsetValid = false;
+        const auto timestamp = anchor[0].toString().toLongLong(&timestampValid);
+        const auto offset = anchor[1].toString().toLongLong(&offsetValid);
+        const int event = anchor[2].toInt(-1), cpuId = anchor[3].toInt(-1), taskId = anchor[4].toInt(-1);
+        const auto *data = window->traceDataStore();
+        if (!timestampValid || !offsetValid || event < 0 || cpuId < 0 || taskId < 0 || data->size() <= 0)
+            return -1;
+        auto **rows = data->rows();
+        auto **end = rows + data->size();
+        auto **first = std::lower_bound(rows, end, timestamp, [](const auto *entry, int64_t time) { return entry->ts < time; });
+        ssize_t found = -1;
+        for (auto **row = first; row != end && (*row)->ts == timestamp; ++row) {
+            const auto *entry = *row;
+            if (entry->stream_id != streamId || entry->offset != offset || entry->event_id != event ||
+                entry->cpu != cpuId || entry->pid != taskId)
+                continue;
+            if (found >= 0)
+                return -1;
+            found = row - rows;
+        }
+        return found;
+    }
+
+    void saveSession(QJsonObject &extensions)
+    {
+        if (!enabled || loading)
+            return;
+        const auto key = phase == Phase::Discover ? preferredTask : qMakePair(stream, pid);
+        kshark_context *context = nullptr;
+        if (!kshark_instance(&context) || key.first < 0 || key.second < 0)
+            return;
+        const auto *recording = kshark_get_data_stream(context, key.first);
+        if (!recording || !recording->file)
+            return;
+        rememberTaskView();
+        const auto view = taskViews.value(key, TaskView{-1, allLevels, {}, {}});
+        QJsonObject state{{QStringLiteral("version"), 1}, {QStringLiteral("file"), QString::fromLocal8Bit(recording->file)},
+                          {QStringLiteral("buffer"), QString::fromLocal8Bit(recording->name)}, {QStringLiteral("pid"), key.second},
+                          {QStringLiteral("cpu"), view.cpuId}, {QStringLiteral("depth"), view.depthLimit}};
+        if (view.scrollOffset)
+            state.insert(QStringLiteral("scroll"), *view.scrollOffset);
+        if (indexed && view.inspection) {
+            const auto event = sessionAnchor(view.inspection->eventRow);
+            const auto interval = sessionAnchor(view.inspection->intervalRow);
+            if (!event.isEmpty() && !interval.isEmpty())
+                state.insert(QStringLiteral("inspection"), QJsonObject{{QStringLiteral("event"), event},
+                    {QStringLiteral("interval"), interval}, {QStringLiteral("wait"), view.inspection->wait},
+                    {QStringLiteral("visible"), details->isVisibleTo(window)}});
+        }
+        extensions.insert(QStringLiteral("FuncGraphTimeline"), state);
+    }
+
+    void restoreSession(const QJsonObject &extensions)
+    {
+        close();
+        const auto state = extensions.value(QStringLiteral("FuncGraphTimeline")).toObject();
+        if (state.value(QStringLiteral("version")).toInt() != 1 || window->traceDataStore()->size() <= 0)
+            return;
+        const auto file = state.value(QStringLiteral("file")).toString(), buffer = state.value(QStringLiteral("buffer")).toString();
+        const int taskId = state.value(QStringLiteral("pid")).toInt(-1);
+        kshark_context *context = nullptr;
+        if (file.isEmpty() || taskId < 0 || !kshark_instance(&context))
+            return;
+        const std::unique_ptr<int, decltype(&std::free)> streams(kshark_all_streams(context), &std::free);
+        if (!streams)
+            return;
+        int streamId = -1;
+        for (int index = 0; index < context->n_streams; ++index) {
+            const auto *recording = kshark_get_data_stream(context, streams.get()[index]);
+            if (!recording || file != QString::fromLocal8Bit(recording->file) || buffer != QString::fromLocal8Bit(recording->name))
+                continue;
+            if (streamId >= 0)
+                return;
+            streamId = recording->stream_id;
+        }
+        if (streamId < 0)
+            return;
+        sessionTask = qMakePair(streamId, taskId);
+        TaskView view{state.value(QStringLiteral("cpu")).toInt(-1), state.value(QStringLiteral("depth")).toInt(allLevels), {}, {}};
+        if (state.value(QStringLiteral("scroll")).isDouble())
+            view.scrollOffset = state.value(QStringLiteral("scroll")).toInt();
+        taskViews.insert(*sessionTask, view);
+        const auto inspection = state.value(QStringLiteral("inspection")).toObject();
+        const auto event = findSessionAnchor(inspection.value(QStringLiteral("event")).toArray(), streamId);
+        const auto interval = findSessionAnchor(inspection.value(QStringLiteral("interval")).toArray(), streamId);
+        if (event >= 0 && interval >= 0)
+            sessionInspection = SessionInspection{event, interval, inspection.value(QStringLiteral("wait")).toBool(),
+                                                  inspection.value(QStringLiteral("visible")).toBool()};
+        enabled = true;
+        controls->show();
+    }
+
+    void finishSessionInspection()
+    {
+        const auto key = std::exchange(sessionTask, {});
+        const auto inspection = std::exchange(sessionInspection, {});
+        if (!key || *key != qMakePair(stream, pid) || !inspection)
+            return;
+        const auto event = inspection->eventRow, interval = inspection->intervalRow;
+        auto **rows = window->traceDataStore()->rows();
+        if (inspection->wait) {
+            const auto *wait = waitAt(interval);
+            if (!wait || (event != wait->out && event != wait->in && event != wait->wake && event != wait->reason))
+                return;
+            const bool afterWake = wait->wake >= 0 && (event == wait->wake || event == wait->in);
+            const auto first = afterWake ? wait->wake : wait->out;
+            const auto last = afterWake || wait->wake < 0 ? wait->in : wait->wake;
+            restoreInspection({event, interval, true, {rows[first]->ts, rows[last]->ts}});
+        } else {
+            const auto *call = callAt(calls, interval);
+            if (!call || call->exit < 0)
+                return;
+            restoreInspection({event, interval, false, {rows[interval]->ts, rows[call->exit]->ts}});
+        }
+        if (inspection->showDetails)
+            window->showTraceDetailsTab(details);
+    }
+#endif
 
     void revealTaskLanes(const TaskView *view)
     {
@@ -5142,6 +5313,9 @@ private:
             traceGraph->addTaskPlot(stream, pid);
         applyLayout();
         revealTaskLanes(view);
+#ifdef KS_HAS_SESSION_EXTENSIONS
+        finishSessionInspection();
+#endif
 #ifdef KS_HAS_TRACE_DETAILS
         if (!pendingEvent && view && view->inspection)
 #else
@@ -6792,6 +6966,10 @@ private:
     size_t indexStringBytes = 0, recentTaskBytes = 0;
     std::deque<RecentTask> recentTasks;
     QHash<QPair<int, int>, TaskView> taskViews;
+#ifdef KS_HAS_SESSION_EXTENSIONS
+    std::optional<QPair<int, int>> sessionTask;
+    std::optional<SessionInspection> sessionInspection;
+#endif
     int stream = -1, pid = -1;
     ssize_t selected = -1;
     QPoint press;

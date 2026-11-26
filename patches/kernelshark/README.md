@@ -57,6 +57,8 @@
 | `0055-render-only-nearby-cpu-tracks.patch` | 多 CPU 时间轴只生成视口附近的 CPU 轨道，完整保留轨道位置、滚动范围和 A/B 锚点。 |
 | `0056-resize-timeline-after-layout.patch` | 由 Qt 布局确定时间轴视口尺寸，合并中间的视口调整，避免 OpenGL 缓冲区重复分配。 |
 | `0057-add-keyboard-return-between-trace-details-pages.patch` | 在 Events 和详情区用 `Alt+Left` 触发现有返回操作；打开原始事件后将焦点交给 Events 表格。 |
+| `0058-restore-last-session-from-start-page.patch` | 启动页可恢复上次会话；关闭未打开记录的窗口不会覆盖已有会话。 |
+| `0059-expose-session-extension-state.patch` | 随会话保存和恢复插件状态；先恢复轨道布局，再恢复时间窗口，避免中间布局扩大已保存的范围。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

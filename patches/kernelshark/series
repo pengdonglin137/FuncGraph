@@ -55,3 +55,5 @@
 0055-render-only-nearby-cpu-tracks.patch
 0056-resize-timeline-after-layout.patch
 0057-add-keyboard-return-between-trace-details-pages.patch
+0058-restore-last-session-from-start-page.patch
+0059-expose-session-extension-state.patch

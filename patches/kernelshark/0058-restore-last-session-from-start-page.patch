@@ -1,0 +1,84 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index 18ba8ba24ad6..5e2287e99cb7 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -259,7 +259,20 @@ void KsMainWindow::_initStartPage()
+ 	open->setObjectName(QStringLiteral("trace-start-open"));
+ 	open->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
+ 	connect(open, &QPushButton::clicked, &_openAction, &QAction::trigger);
+-	layout->addWidget(open, 0, Qt::AlignLeft);
++	auto *actions = new QHBoxLayout;
++	actions->addWidget(open);
++	const auto cacheDir = _getCacheDir(false);
++	const QFileInfo lastSession(QDir(cacheDir).filePath(QStringLiteral("lastsession.json")));
++	if (lastSession.isFile() && lastSession.isReadable()) {
++		auto *restore = new QPushButton(tr("Restore Last Session"), &_startPage);
++		restore->setObjectName(QStringLiteral("trace-start-restore"));
++		restore->setIcon(_restoreSessionAction.icon());
++		restore->setToolTip(tr("Reopen the recordings with the last timeline, markers and Events view"));
++		connect(restore, &QPushButton::clicked, &_restoreSessionAction, &QAction::trigger);
++		actions->addWidget(restore);
++	}
++	actions->addStretch();
++	layout->addLayout(actions);
+ 	auto *recentTitle = new QLabel(tr("Recent traces"), &_startPage);
+ 	font = recentTitle->font();
+ 	font.setBold(true);
+@@ -542,7 +555,7 @@ void KsMainWindow::_initWorkspaceSplit()
+ KsMainWindow::~KsMainWindow()
+ {
+ 	kshark_context *kshark_ctx(nullptr);
+-	QString file = lastSessionFile();
++	const auto file = _data.size() > 0 ? lastSessionFile() : QString();
+ 	emit traceWindowClosing();
+ 
+ 	if (!file.isEmpty()) {
+@@ -1027,7 +1040,7 @@ void KsMainWindow::_append()
+ 		appendDataFile(fileName);
+ }
+ 
+-QString KsMainWindow::_getCacheDir()
++QString KsMainWindow::_getCacheDir(bool create)
+ {
+ 	QString dir;
+ 
+@@ -1060,7 +1073,7 @@ QString KsMainWindow::_getCacheDir()
+ 
+ 	dir = getenv("KS_USER_CACHE_DIR");
+ 	if (!dir.isEmpty()) {
+-		if (!QDir(dir).exists())
++		if (create && !QDir(dir).exists())
+ 			lamMakePath(true);
+ 	} else {
+ 		auto appCachePath = QStandardPaths::GenericCacheLocation;
+@@ -1070,7 +1083,7 @@ QString KsMainWindow::_getCacheDir()
+ 		if (geteuid() == 0)
+ 			dir.replace(QDir::homePath(), lamRootHome());
+ 
+-		if (!QDir(dir).exists())
++		if (create && !QDir(dir).exists())
+ 			lamMakePath(false);
+ 	}
+ 
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+index c6119610faf2..eebdd038caa0 100644
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -140,6 +140,8 @@ public:
+ #define KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN 1
+ 	void offerReturnToEvent(size_t row, QWidget *destination);
+ 
++#define KS_HAS_START_PAGE_SESSION_RESTORE 1
++
+ signals:
+ 	void traceRowsLoading();
+ 	void traceRowsLoaded();
+@@ -372,7 +374,7 @@ private:
+ 
+ 	void _filterSyncCBoxUpdate(kshark_context *kshark_ctx);
+ 
+-	QString _getCacheDir();
++	QString _getCacheDir(bool create = true);
+ 
+ private slots:
+ 	void _captureFinished(int, QProcess::ExitStatus);

@@ -6586,6 +6586,15 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
             result.append(list->item(row)->toolTip());
         return result;
     };
+#ifdef KS_HAS_START_PAGE_SESSION_RESTORE
+    auto *restore = window.findChild<QPushButton *>(QStringLiteral("trace-start-restore"));
+    const auto *data = window.traceDataStore();
+    require(!data->size(), "start page opened the session automatically");
+    if (mode == QStringLiteral("write"))
+        require(!restore, "a fresh start offers to restore a nonexistent session");
+    else
+        require(restore && restore->isVisible() && restore->isEnabled(), "saved session has no start page restore action");
+#endif
     if (mode == QStringLiteral("write")) {
         require(paths().isEmpty(), "new user sees existing history");
         require(QFile::copy(original, copy), "cannot create second trace with identical basename");
@@ -6602,6 +6611,28 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
                 "recent traces should be newest-first and disambiguate matching basenames");
         window.loadDataFile(QFileInfo(original).absolutePath() + "/./" + QFileInfo(original).fileName());
         require(paths() == QStringList{original, copy}, "opening a known trace duplicated it instead of moving it to the top");
+#ifdef KS_HAS_START_PAGE_SESSION_RESTORE
+        require(data->size() >= 2, "saved session needs at least two events");
+        auto *view = window.viewPtr();
+        view->restoreLocalFilters(data->rows()[0]->cpu, {});
+        window.markEntry(data->size() - 1, DualMarkerState::B);
+        window.markEntry(ssize_t(0), DualMarkerState::A);
+        view->revealRow(0);
+        require(view->selectedRow() == 0, "could not prepare a selected row for the session");
+    } else if (mode == QStringLiteral("blank-exit")) {
+        require(paths() == QStringList{original, copy}, "blank window did not keep recent traces");
+    } else if (mode == QStringLiteral("restore")) {
+        QTest::mouseClick(restore, Qt::LeftButton);
+        require(!start->isVisible() && details->isVisible() && data->size() >= 2,
+                "restoring from the start page did not reopen the saved trace");
+        const auto *view = window.viewPtr();
+        auto *markers = window.traceMarkers();
+        require(view->selectedRow() == 0 && view->localFilters().first == data->rows()[0]->cpu &&
+                markers->markerAPos() == 0 && markers->markerBPos() == data->size() - 1,
+                "closing a blank window or restoring from the start page lost the saved markers, filter, or selection");
+        require(paths() == QStringList{original, copy}, "restoring the session changed the recent traces list");
+        qInfo("PASS start page session: no automatic restore, blank exit preserves session, one-click restore keeps Events and A/B");
+#endif
     } else if (mode == QStringLiteral("read-clear")) {
         require(paths() == QStringList{original, copy}, "recent paths did not survive restart");
         list->setCurrentRow(0);
@@ -6631,6 +6662,77 @@ void verifyRecentTraces(const QString &mode, const QString &trace)
     }
     window.close();
 }
+
+#ifdef KS_HAS_SESSION_EXTENSIONS
+void verifyFuncGraphSession(const QString &mode, const QString &trace, const QString &plugin)
+{
+    KsMainWindow window;
+    window.registerPlugins(plugin);
+    window.show();
+    QApplication::processEvents();
+    auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    auto *badge = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-badge"));
+    auto *task = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+    auto *cpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
+    require(title && badge && task && depth && cpu, "missing FuncGraph session controls");
+    auto *view = window.viewPtr();
+    auto *markers = window.traceMarkers();
+    auto *graph = window.graphPtr()->glPtr();
+    const auto *histo = graph->model()->histo();
+    const auto *data = window.traceDataStore();
+    const bool wait = mode.endsWith(QStringLiteral("-wait-session"));
+    const ssize_t inspectionRow = wait ? 2 : 71, taskRow = wait ? 0 : 71, eventRow = 0, finalRow = wait ? 3 : 74;
+    const int depthLimit = wait ? 0 : 1;
+    if (mode.startsWith(QStringLiteral("write-"))) {
+        window.loadDataFile(trace);
+        require(data->size() == finalRow + 1, "expected the tied Direct Calls or scheduling-only fixture");
+        window.markEntry(eventRow, DualMarkerState::A);
+        window.markEntry(finalRow, DualMarkerState::B);
+        inspectFromEvents(window, inspectionRow, wait ? QStringLiteral("funcgraph-inspect-wait") : QStringLiteral("funcgraph-inspect-event"));
+        waitFor([&] { return title->isVisible() && (wait ? badge->text() == QStringLiteral("Woken · runnable") : depth->isEnabled()); },
+                "could not prepare the inspected call or wait");
+        depth->setCurrentIndex(depth->findData(depthLimit));
+        cpu->setCurrentIndex(cpu->findData(data->rows()[taskRow]->cpu));
+        view->revealRow(eventRow);
+        require(view->selectedRow() == eventRow && title->isVisible(), "failed to separate the Events row from the inspection");
+        QFile expected(window.lastSessionFile() + QStringLiteral(".expected"));
+        const auto state = QJsonObject{{QStringLiteral("title"), title->text()}, {QStringLiteral("badge"), badge->text()},
+            {QStringLiteral("min"), QString::number(histo->min)}, {QStringLiteral("max"), QString::number(histo->max)}};
+        require(expected.open(QIODevice::WriteOnly) && expected.write(QJsonDocument(state).toJson()) > 0,
+                "could not record the expected session state");
+    } else {
+        require(mode.startsWith(QStringLiteral("restore-")), "unexpected FuncGraph session test mode");
+        auto *restore = window.findChild<QPushButton *>(QStringLiteral("trace-start-restore"));
+        require(restore && restore->isVisible() && data->size() == 0, "saved session did not appear on the start page");
+        QFile expected(window.lastSessionFile() + QStringLiteral(".expected"));
+        require(expected.open(QIODevice::ReadOnly), "missing expected session state");
+        const auto state = QJsonDocument::fromJson(expected.readAll()).object();
+        QTest::mouseClick(restore, Qt::LeftButton);
+        require(data->size() == finalRow + 1, "session did not reload the recording");
+        const auto nativeRange = QString::number(histo->min) + QStringLiteral("–") + QString::number(histo->max);
+        waitFor([&] { return title->isVisible() && title->text() == state.value(QStringLiteral("title")).toString() &&
+                             badge->text() == state.value(QStringLiteral("badge")).toString(); },
+                "session did not restore the inspected call or wait and details page");
+        const int inspectedPid = wait ? 42 : data->rows()[taskRow]->pid;
+        require(task->currentData().toList().value(1).toInt() == inspectedPid &&
+                cpu->currentData().toInt() == data->rows()[taskRow]->cpu && depth->currentData().toInt() == depthLimit,
+                "session did not restore the expanded task, CPU and depth");
+        require(view->selectedRow() == eventRow, "restoring the FuncGraph inspection changed the selected Events row");
+        require(markers->markerAPos() == eventRow && markers->markerBPos() == finalRow,
+                "restoring the FuncGraph inspection changed the A/B markers");
+        const auto actualRange = QString::number(histo->min) + QStringLiteral("–") + QString::number(histo->max);
+        const auto expectedRange = state.value(QStringLiteral("min")).toString() + QStringLiteral("–") + state.value(QStringLiteral("max")).toString();
+        if (actualRange != expectedRange)
+            qWarning().noquote() << "Expected saved time range" << expectedRange << "native restored" << nativeRange
+                                 << "then indexed" << actualRange << "bins" << histo->n_bins << "window width" << window.width();
+        require(actualRange == expectedRange, "restoring the FuncGraph inspection changed the saved time range");
+        qInfo("PASS FuncGraph session: expanded task, CPU/depth and exact %s details restore without moving Events, A/B or time",
+              wait ? "wait" : "call");
+    }
+    window.close();
+}
+#endif
 
 void verifyTraceDrop(KsMainWindow &window, const QString &trace)
 {
@@ -6769,19 +6871,35 @@ done
     }
     SmokeApplication app(argc, argv);
     if (recentChild) {
+#ifdef KS_HAS_SESSION_EXTENSIONS
+        if (optionArg.endsWith("-funcgraph-session") || optionArg.endsWith("-wait-session")) {
+            verifyFuncGraphSession(QString::fromLocal8Bit(optionArg.mid(sizeof("--recent-traces=") - 1)),
+                                   QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[1]));
+            return 0;
+        }
+#endif
         verifyRecentTraces(QString::fromLocal8Bit(optionArg.mid(sizeof("--recent-traces=") - 1)),
                            QString::fromLocal8Bit(argv[2]));
         return 0;
     }
-    if (optionArg == "--recent-traces") {
-        for (const auto *mode : {"write", "read-clear", "empty"}) {
+    if (optionArg == "--recent-traces" || optionArg == "--funcgraph-session" || optionArg == "--funcgraph-wait-session") {
+        const QStringList modes = optionArg == "--funcgraph-wait-session"
+            ? QStringList{QStringLiteral("write-wait-session"), QStringLiteral("restore-wait-session")}
+            : optionArg == "--funcgraph-session"
+                ? QStringList{QStringLiteral("write-funcgraph-session"), QStringLiteral("restore-funcgraph-session")}
+                : QStringList{QStringLiteral("write"),
+#ifdef KS_HAS_START_PAGE_SESSION_RESTORE
+                          QStringLiteral("blank-exit"), QStringLiteral("restore"),
+#endif
+                          QStringLiteral("read-clear"), QStringLiteral("empty")};
+        for (const auto &mode : modes) {
             QProcess child;
             auto env = QProcessEnvironment::systemEnvironment();
             env.insert(QStringLiteral("FG_TEST_RECENT_ROOT"), settings.path());
             child.setProcessEnvironment(env);
             child.setProcessChannelMode(QProcess::ForwardedChannels);
             child.start(app.applicationFilePath(), {QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]),
-                QStringLiteral("--recent-traces=") + QString::fromLatin1(mode)});
+                QStringLiteral("--recent-traces=") + mode});
             require(child.waitForStarted(5000) && child.waitForFinished(15000) &&
                     child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, "recent trace subprocess failed");
         }

@@ -40,9 +40,17 @@ Setup only affects your account. It recognizes trace-cmd recordings by their fil
 
 设置只对当前用户生效。识别依据是 trace-cmd 文件头，不是扩展名；不会接管普通 `.dat`，也不会写入默认应用设置。两个入口都使用此仓库当前的构建和常规预设默认值。注册时加 `-p NAME` 可固定预设；移动仓库后重新注册。用 `./fgreport kernelshark --uninstall-desktop` 可移除两个入口。
 
-**File → Open Recent** also works while viewing a trace. It remembers up to eight successfully opened recordings locally, not the trace contents or your analysis state. Missing files are removed when selected; **Clear Recent Traces** clears the list without deleting recordings. To restore a full session, use **File → Sessions** instead.
+**Restore Last Session** on the start page reopens the recordings with the saved timeline range, A/B markers and Events view. It appears when a saved session is available and does not load anything until you choose it. Closing an empty window leaves the last session intact. You can also use **File → Sessions → Restore Last Session**.
 
-查看 trace 时也可通过 **File → Open Recent** 切换。最多在本机保留八个成功打开的记录路径，不保存 trace 内容或分析状态。点到已不存在的文件会移除对应条目；**Clear Recent Traces** 只清列表，不删文件。恢复完整会话仍用 **File → Sessions**。
+有已保存的会话时，启动页会显示 **Restore Last Session**。点击后恢复上次的记录、时间范围、A/B 标记和 Events 视图，不会自动读取。关闭空窗口不会覆盖上次会话。也可以用 **File → Sessions → Restore Last Session**。
+
+The session also remembers the expanded **FuncGraph Timeline** task, its CPU and call depth filters, and the inspected call or wait. Restoring that inspection does not replace the saved Events selection or change the time range. Older sessions still restore the native workspace without opening a FuncGraph track.
+
+会话也会记住展开的 **FuncGraph Timeline** 任务、CPU 和调用深度筛选，以及正在检查的调用或等待。恢复详情不会改变原来的 Events 选中行或时间范围。旧会话仍可恢复原生工作区，但不会打开 FuncGraph 轨道。
+
+Use **File → Open Recent** to reopen a recording without restoring analysis state. It remembers up to eight successfully opened paths. Missing files are removed when selected; **Clear Recent Traces** clears the list without deleting recordings or the saved session.
+
+**File → Open Recent** 只重开记录，不恢复分析状态，最多记住八个成功打开的路径。点到已不存在的文件会移除条目；**Clear Recent Traces** 只清列表，不会删除记录或已保存的会话。
 
 You can also drag one local trace-cmd recording from the file manager onto the start page or the timeline. This opens the recording instead of appending it, and never moves the original file. Use **File → Append Trace File** if you want to keep both recordings in the same workspace.
 
@@ -335,7 +343,9 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 `model-smoke` checks that events at the first and last timestamps stay visible, including after panning. It also checks counts for tied timestamps, empty windows, and events outside the visible range. `model-smoke` 验证窗口起止时刻的事件在平移后仍正确归桶，并检查同时间戳事件、空窗口和范围外事件的计数。
 
-将最后一个参数换成 `--recent-traces`，可用同一份有效记录验证启动页、键盘打开、跨进程历史记录、失效路径和清空历史。
+将最后一个参数换成 `--recent-traces`，可用同一份有效记录验证启动页、键盘打开、跨进程历史记录、失效路径和清空历史。还会关闭一个空窗口，再从启动页恢复上次会话，检查 Events 筛选、选中行和 A/B 标记。
+
+对下文的 Direct Calls 样本运行 `--funcgraph-session`，或对上面的纯调度样本运行 `--funcgraph-wait-session`，验证跨进程恢复任务轨道、筛选和详情时不改变 Events 选中行、A/B 或时间范围。
 
 小记录可用 `--trace-loading` 验证打开、追加、会话恢复、失败保护并输出耗时；百万行以上的记录可用 `--slow-trace-loading` 检查读取时 GUI 定时器仍能运行。
 

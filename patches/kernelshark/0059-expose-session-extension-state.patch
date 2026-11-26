@@ -1,0 +1,123 @@
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+index 5e2287e99cb7..de8e65ed2e39 100644
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -556,7 +556,6 @@ KsMainWindow::~KsMainWindow()
+ {
+ 	kshark_context *kshark_ctx(nullptr);
+ 	const auto file = _data.size() > 0 ? lastSessionFile() : QString();
+-	emit traceWindowClosing();
+ 
+ 	if (!file.isEmpty()) {
+ 		QByteArray fileBA = file.toLocal8Bit();
+@@ -565,6 +564,7 @@ KsMainWindow::~KsMainWindow()
+ 		kshark_save_config_file(fileBA.data(),
+ 					_session.getConfDocPtr());
+ 	}
++	emit traceWindowClosing();
+ 
+ 	_settings.setValue("dataPath", _lastDataFilePath);
+ 	_settings.setValue("confPath", _lastConfFilePath);
+@@ -1135,6 +1135,9 @@ void KsMainWindow::_updateSession()
+ 	_session.saveTable(_view);
+ 	_session.saveColorScheme();
+ 	_session.saveUserPlugins(_plugins);
++	QJsonObject extensions;
++	emit traceSessionSaving(extensions);
++	_session.saveExtensions(extensions);
+ }
+ 
+ void KsMainWindow::_exportSession()
+@@ -1929,16 +1932,19 @@ void KsMainWindow::loadSession(const QString &fileName)
+ 	_updateSessionSize = true;
+ 
+ 	if (_data.size() > 0) {
+-		_session.loadVisModel(_graph.glPtr()->model());
+ 		_session.loadGraphs(kshark_ctx, _graph);
+-		_session.loadDualMarker(&_mState, &_graph, _data);
+-		_mState.updateMarkers(_data, _graph.glPtr());
+-		_session.loadTable(&_view, _data);
+ 	} else {
+ 		setWindowTitle("Kernel Shark");
+ 	}
+ 	_colorPhaseSlider.setValue(_session.getColorScheme() * 100);
+ 	_graph.updateGeom();
++	if (_data.size() > 0) {
++		_session.loadVisModel(_graph.glPtr()->model());
++		_session.loadDualMarker(&_mState, &_graph, _data);
++		_mState.updateMarkers(_data, _graph.glPtr());
++		_session.loadTable(&_view, _data);
++	}
++	emit traceSessionRestored(_session.loadExtensions());
+ 	emit traceRowsLoaded();
+ }
+ 
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+index eebdd038caa0..4a19c3d55402 100644
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -141,8 +141,11 @@ public:
+ 	void offerReturnToEvent(size_t row, QWidget *destination);
+ 
+ #define KS_HAS_START_PAGE_SESSION_RESTORE 1
++#define KS_HAS_SESSION_EXTENSIONS 1
+ 
+ signals:
++	void traceSessionSaving(QJsonObject &extensions);
++	void traceSessionRestored(const QJsonObject &extensions);
+ 	void traceRowsLoading();
+ 	void traceRowsLoaded();
+ 	void traceWindowClosing();
+diff --git a/src/KsSession.cpp b/src/KsSession.cpp
+index 5db6728c7f11..2aab869f5309 100644
+--- a/src/KsSession.cpp
++++ b/src/KsSession.cpp
+@@ -11,6 +11,8 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <QJsonDocument>
++#include <QJsonObject>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+@@ -83,6 +85,26 @@ KsSession::KsSession()
+ 	_config = kshark_session_config_new(KS_CONFIG_JSON);
+ }
+ 
++void KsSession::saveExtensions(const QJsonObject &extensions)
++{
++	auto *document = KS_JSON_CAST(_config->conf_doc);
++	if (extensions.isEmpty()) {
++		json_object_object_del(document, "Extensions");
++		return;
++	}
++	const auto serialized = QJsonDocument(extensions).toJson(QJsonDocument::Compact);
++	if (auto *value = json_tokener_parse(serialized.constData()))
++		json_object_object_add(document, "Extensions", value);
++}
++
++QJsonObject KsSession::loadExtensions() const
++{
++	auto *value = sessionField(_config, "Extensions");
++	return json_object_is_type(value, json_type_object)
++		? QJsonDocument::fromJson(json_object_to_json_string_ext(value, JSON_C_TO_STRING_PLAIN)).object()
++		: QJsonObject();
++}
++
+ /** Destroy a KsSession object. */
+ KsSession::~KsSession()
+ {
+diff --git a/src/KsSession.hpp b/src/KsSession.hpp
+index c5bb4b8bec9a..5a615ee52332 100644
+--- a/src/KsSession.hpp
++++ b/src/KsSession.hpp
+@@ -40,6 +40,8 @@ public:
+ 	bool importFromFile(QString jfileName);
+ 	void swap(KsSession &other);
+ 	QString checkTraceFiles() const;
++	void saveExtensions(const QJsonObject &extensions);
++	QJsonObject loadExtensions() const;
+ 
+ 	void exportToFile(QString jfileName);
+ 
