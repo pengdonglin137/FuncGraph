@@ -1,0 +1,467 @@
+Subject: [PATCH] Preserve inclusive timeline bounds while filling and shifting bins
+
+--- a/src/libkshark-model.c
++++ b/src/libkshark-model.c
+@@ -179,102 +179,18 @@
+ 	ksmodel_set_in_range_bining(histo, n, min, max, false);
+ }
+ 
+-static size_t ksmodel_set_lower_edge(struct kshark_trace_histo *histo)
+-{
+-	/*
+-	 * Find the index of the first entry inside the range
+-	 * (timestamp >= min). Note that the value of "min" is considered
+-	 * inside the range.
+-	 */
+-	ssize_t row = kshark_find_entry_by_time(histo->min,
+-						histo->data,
+-						0,
+-						histo->data_size - 1);
+-
+-	assert(row != BSEARCH_ALL_SMALLER);
+-
+-	if (row == BSEARCH_ALL_GREATER || row == 0) {
+-		/* Lower Overflow bin is empty. */
+-		histo->map[LOB(histo)] = KS_EMPTY_BIN;
+-		histo->bin_count[LOB(histo)] = 0;
+-		row = 0;
+-	} else {
+-		/*
+-		 * The first entry inside the range is not the first entry of
+-		 * the dataset. This means that the Lower Overflow bin contains
+-		 * data.
+-		 */
+-
+-		/* Lower Overflow bin starts at "0". */
+-		histo->map[LOB(histo)] = 0;
+-
+-		/*
+-		 * The number of entries inside the Lower Overflow bin is equal
+-		 * to the index of the first entry inside the range.
+-		 */
+-		histo->bin_count[LOB(histo)] = row;
+-	}
+-
+-	/*
+-	 * Now check if the first entry inside the range falls into the first
+-	 * bin.
+-	 */
+-	if (histo->data[row]->ts < histo->min + histo->bin_size) {
+-		/*
+-		 * It is inside the first bin. Set the beginning
+-		 * of the first bin.
+-		 */
+-		histo->map[0] = row;
+-	} else {
+-		/* The first bin is empty. */
+-		histo->map[0] = KS_EMPTY_BIN;
+-	}
+-
+-	return row;
+-}
+-
+-static size_t ksmodel_set_upper_edge(struct kshark_trace_histo *histo)
+-{
+-	/*
+-	 * Find the index of the first entry outside the range
+-	 * (timestamp > max). Note that the value of "max" is considered inside
+-	 * the range. Remember that kshark_find_entry_by_time returns the first
+-	 * entry which is equal or greater than the reference time.
+-	 */
+-	ssize_t row = kshark_find_entry_by_time(histo->max + 1,
+-						histo->data,
+-						0,
+-						histo->data_size - 1);
+-
+-	assert(row != BSEARCH_ALL_GREATER);
+-
+-	if (row == BSEARCH_ALL_SMALLER) {
+-		/* Upper Overflow bin is empty. */
+-		histo->map[UOB(histo)] = KS_EMPTY_BIN;
+-		histo->bin_count[UOB(histo)] = 0;
+-	} else {
+-		/*
+-		 * The Upper Overflow bin contains data. Set its beginning and
+-		 * the number of entries.
+-		 */
+-		histo->map[UOB(histo)] = row;
+-		histo->bin_count[UOB(histo)] = histo->data_size - row;
+-	}
+-
+-	return row;
+-}
+-
+-static ssize_t ksmodel_find_next_bin_row(int64_t time,
++static size_t ksmodel_find_next_bin_row(int64_t time,
+ 					struct kshark_entry **data,
+-					size_t lower, size_t last)
++					size_t lower, size_t size)
+ {
+ 	const size_t max_probe_step = 1024;
++	const size_t last = size - 1;
+ 	size_t upper, step = 1, mid;
+ 
+-	if (data[lower]->ts > time || data[last]->ts < time)
+-		return KS_EMPTY_BIN;
+-	if (lower == last)
++	if (lower == size || data[lower]->ts >= time)
+ 		return lower;
++	if (data[last]->ts < time)
++		return size;
+ 
+ 	while (true) {
+ 		upper = lower + (step < last - lower ? step : last - lower);
+@@ -292,121 +208,60 @@
+ 	return upper;
+ }
+ 
+-static void ksmodel_set_next_bin_edge(struct kshark_trace_histo *histo,
+-				      size_t bin, size_t last_row)
++static size_t ksmodel_set_bin_edge(struct kshark_trace_histo *histo,
++				  int bin, size_t last_row)
+ {
+-	int64_t time_min, time_max;
+-	size_t next_bin = bin + 1;
+-	ssize_t row;
+-
+-	/* Calculate the beginning and the end of the next bin. */
+-	time_min = histo->min + next_bin * histo->bin_size;
+-	time_max = time_min + histo->bin_size;
+-	/*
+-	 * The timestamp of the very last entry of the dataset can be exactly
+-	 * equal to the value of the upper edge of the range. This is very
+-	 * likely to happen when we use ksmodel_set_in_range_bining(). In this
+-	 * case we have to increase the size of the very last bin in order to
+-	 * make sure that the last entry of the dataset will fall into it.
+-	 */
+-	if (next_bin == histo->n_bins - 1)
+-		++time_max;
++	const int64_t start = histo->min + bin * histo->bin_size;
++	const size_t row = ksmodel_find_next_bin_row(start, histo->data, last_row,
++						    histo->data_size);
++
++	histo->map[bin] = KS_EMPTY_BIN;
++	if (row < histo->data_size &&
++	    (bin == histo->n_bins - 1 ? histo->data[row]->ts <= histo->max
++				     : histo->data[row]->ts < start + histo->bin_size))
++		histo->map[bin] = row;
++	return row;
++}
+ 
+-	/*
+-	 * Find the index of the first entry inside
+-	 * the next bin (timestamp > time_min).
+-	 */
+-	row = ksmodel_find_next_bin_row(time_min, histo->data, last_row,
+-				       histo->data_size - 1);
++static size_t ksmodel_set_lower_edge(struct kshark_trace_histo *histo)
++{
++	const size_t first = ksmodel_set_bin_edge(histo, 0, 0);
++	histo->map[LOB(histo)] = first ? 0 : KS_EMPTY_BIN;
++	histo->bin_count[LOB(histo)] = first;
++	return first;
++}
+ 
+-	if (row < 0 || histo->data[row]->ts >= time_max) {
+-		/* The bin is empty. */
+-		histo->map[next_bin] = KS_EMPTY_BIN;
+-		return;
++static size_t ksmodel_previous_bin_row(struct kshark_trace_histo *histo, int bin)
++{
++	while (bin > 0) {
++		const ssize_t row = histo->map[--bin];
++		if (row != KS_EMPTY_BIN)
++			return row;
+ 	}
+-
+-	/* Set the index of the first entry. */
+-	histo->map[next_bin] = row;
++	return histo->bin_count[LOB(histo)];
+ }
+ 
+-/*
+- * Fill in the bin_count array, which maps the number of entries within each
+- * bin.
+- */
+ static void ksmodel_set_bin_counts(struct kshark_trace_histo *histo)
+ {
+-	int i = 0, prev_not_empty;
+-	ssize_t count_tmp = 0;
+-
+-	histo->tot_count = 0;
+-	memset(&histo->bin_count[0], 0,
+-	       (histo->n_bins) * sizeof(histo->bin_count[0]));
+-	/*
+-	 * Find the first bin which contains data. Start by checking the Lower
+-	 * Overflow bin.
+-	 */
+-	if (histo->map[LOB(histo)] != KS_EMPTY_BIN) {
+-		prev_not_empty = LOB(histo);
+-	} else {
+-		/* Loop till the first non-empty bin. */
+-		while (histo->map[i] < 0 && i < histo->n_bins) {
+-			++i;
+-		}
+-
+-		prev_not_empty = i++;
+-	}
+-
+-	/*
+-	 * Starting from the first not empty bin, loop over all bins and fill
+-	 * in the bin_count array to hold the number of entries in each bin.
+-	 */
+-	for (; i < histo->n_bins; ++i) {
+-		if (histo->map[i] != KS_EMPTY_BIN) {
+-			/*
+-			 * The current bin is not empty, take its data row and
+-			 * subtract it from the data row of the previous not
+-			 * empty bin, which will give us the number of data
+-			 * rows in the "prev_not_empty" bin.
+-			 */
+-			count_tmp = histo->map[i] - histo->map[prev_not_empty];
+-
+-			/*
+-			 * We will do a sanity check. The number of data rows
+-			 * in the previous not empty bin must be greater than
+-			 * zero.
+-			 */
+-			assert(count_tmp > 0);
+-			histo->bin_count[prev_not_empty] = count_tmp;
+-
+-			if (prev_not_empty != LOB(histo))
+-				histo->tot_count += count_tmp;
++	size_t end = histo->max == INT64_MAX ? histo->data_size :
++		ksmodel_find_next_bin_row(histo->max + 1, histo->data,
++					 ksmodel_previous_bin_row(histo, histo->n_bins),
++					 histo->data_size);
++	int bin;
+ 
+-			prev_not_empty = i;
++	histo->map[UOB(histo)] = end == histo->data_size ? KS_EMPTY_BIN : (ssize_t) end;
++	histo->bin_count[UOB(histo)] = histo->data_size - end;
++	histo->tot_count = end - histo->bin_count[LOB(histo)];
++	for (bin = histo->n_bins - 1; bin >= 0; --bin) {
++		const ssize_t first = histo->map[bin];
++		if (first == KS_EMPTY_BIN) {
++			histo->bin_count[bin] = 0;
++		} else {
++			assert((size_t) first < end);
++			histo->bin_count[bin] = end - first;
++			end = first;
+ 		}
+ 	}
+-
+-	/* Check if the Upper Overflow bin contains data. */
+-	if (histo->map[UOB(histo)] == KS_EMPTY_BIN) {
+-		/*
+-		 * The Upper Overflow bin is empty. Use the size of the dataset
+-		 * to calculate the content of the previouse not empty bin.
+-		 */
+-		count_tmp = histo->data_size - histo->map[prev_not_empty];
+-	} else {
+-		/*
+-		 * Use the index of the first entry inside the Upper Overflow
+-		 * bin to calculate the content of the previouse not empty
+-		 * bin.
+-		 */
+-		count_tmp = histo->map[UOB(histo)] - histo->map[prev_not_empty];
+-	}
+-
+-	/*
+-	 * We will do a sanity check. The number of data rows in the last not
+-	 * empty bin must be greater than zero.
+-	 */
+-	assert(count_tmp >= 0);
+-	histo->tot_count += histo->bin_count[prev_not_empty] = count_tmp;
+ }
+ 
+ /**
+@@ -420,7 +275,7 @@
+ void ksmodel_fill(struct kshark_trace_histo *histo,
+ 		  struct kshark_entry **data, size_t n)
+ {
+-	size_t last_row = 0;
++	size_t last_row;
+ 	int bin;
+ 
+ 	histo->data_size = n;
+@@ -443,19 +298,13 @@
+ 	}
+ 
+ 	/* Set the Lower Overflow bin */
+-	ksmodel_set_lower_edge(histo);
++	last_row = ksmodel_set_lower_edge(histo);
+ 
+ 	/*
+ 	 * Loop over the dataset and set the beginning of all individual bins.
+ 	 */
+-	for (bin = 0; bin < histo->n_bins; ++bin) {
+-		ksmodel_set_next_bin_edge(histo, bin, last_row);
+-		if (histo->map[bin + 1] > 0)
+-			last_row = histo->map[bin + 1];
+-	}
+-
+-	/* Set the Upper Overflow bin. */
+-	ksmodel_set_upper_edge(histo);
++	for (bin = 1; bin < histo->n_bins; ++bin)
++		last_row = ksmodel_set_bin_edge(histo, bin, last_row);
+ 
+ 	/* Calculate the number of entries in each bin. */
+ 	ksmodel_set_bin_counts(histo);
+@@ -492,72 +341,27 @@
+  */
+ void ksmodel_shift_forward(struct kshark_trace_histo *histo, size_t n)
+ {
+-	size_t last_row = 0;
++	size_t last_row;
+ 	int bin;
+ 
+-	if (!histo->data_size)
+-		return;
+-
+-	if (histo->map[UOB(histo)] == KS_EMPTY_BIN) {
+-		/*
+-		 * The Upper Overflow bin is empty. This means that we are at
+-		 * the upper edge of the dataset already. Do nothing in this
+-		 * case.
+-		 */
++	if (!histo->data_size || !n || histo->map[UOB(histo)] == KS_EMPTY_BIN)
+ 		return;
+-	}
+ 
+ 	histo->min += n * histo->bin_size;
+ 	histo->max += n * histo->bin_size;
+-
+-	if (n >= histo->n_bins) {
+-		/*
+-		 * No overlap between the new and the old ranges. Recalculate
+-		 * all bins from scratch. First calculate the new range.
+-		 */
+-		ksmodel_set_bining(histo, histo->n_bins, histo->min,
+-							 histo->max);
+-
++	if (n >= (size_t) histo->n_bins) {
+ 		ksmodel_fill(histo, histo->data, histo->data_size);
+ 		return;
+ 	}
+ 
+-	/* Set the new Lower Overflow bin. */
+-	ksmodel_set_lower_edge(histo);
+-
+-	/*
+-	 * Copy the the mapping indexes of all overlaping bins starting from
+-	 * bin "0" of the new histo. Note that the number of overlaping bins
+-	 * is histo->n_bins - n.
+-	 * We will do a sanity check. ksmodel_set_lower_edge() sets map[0]
+-	 * index of the new histo. This index should then be equal to map[n]
+-	 * index of the old histo.
+-	 */
+-	assert (histo->map[0] == histo->map[n]);
++	const int interior_overlap = histo->n_bins - n - 1;
+ 	memmove(&histo->map[0], &histo->map[n],
+-		sizeof(histo->map[0]) * (histo->n_bins - n));
+-
+-	/*
+-	 * Calculate only the content of the new (non-overlapping) bins.
+-	 * Start from the last copied bin and set the edge of each consecutive
+-	 * bin.
+-	 */
+-	bin = histo->n_bins - n - 1;
+-	for (; bin < histo->n_bins - 1; ++bin) {
+-		/*
+-		 * Note that this function will set the bin having index
+-		 * "bin + 1".
+-		 */
+-		ksmodel_set_next_bin_edge(histo, bin, last_row);
+-		if (histo->map[bin + 1] > 0)
+-			last_row = histo->map[bin + 1];
+-	}
+-
+-	/*
+-	 * Set the new Upper Overflow bin and calculate the number of entries
+-	 * in each bin.
+-	 */
+-	ksmodel_set_upper_edge(histo);
++		sizeof(histo->map[0]) * interior_overlap);
++	ksmodel_set_lower_edge(histo);
++	bin = interior_overlap ? interior_overlap : 1;
++	last_row = ksmodel_previous_bin_row(histo, bin);
++	for (; bin < histo->n_bins; ++bin)
++		last_row = ksmodel_set_bin_edge(histo, bin, last_row);
+ 	ksmodel_set_bin_counts(histo);
+ }
+ 
+@@ -570,63 +374,27 @@
+  */
+ void ksmodel_shift_backward(struct kshark_trace_histo *histo, size_t n)
+ {
+-	size_t last_row = 0;
++	size_t last_row;
+ 	int bin;
+ 
+-	if (!histo->data_size)
++	if (!histo->data_size || !n || histo->map[LOB(histo)] == KS_EMPTY_BIN)
+ 		return;
+ 
+-	if (histo->map[LOB(histo)] == KS_EMPTY_BIN) {
+-		/*
+-		 * The Lower Overflow bin is empty. This means that we are at
+-		 * the Lower edge of the dataset already. Do nothing in this
+-		 * case.
+-		 */
+-		return;
+-	}
+-
+ 	histo->min -= n * histo->bin_size;
+ 	histo->max -= n * histo->bin_size;
+-
+-	if (n >= histo->n_bins) {
+-		/*
+-		 * No overlap between the new and the old range. Recalculate
+-		 * all bins from scratch. First calculate the new range.
+-		 */
+-		ksmodel_set_bining(histo, histo->n_bins, histo->min,
+-							 histo->max);
+-
++	if (n >= (size_t) histo->n_bins) {
+ 		ksmodel_fill(histo, histo->data, histo->data_size);
+ 		return;
+ 	}
+ 
+-	/*
+-	 * Copy the mapping indexes of all overlaping bins starting from
+-	 * bin "0" of the old histo. Note that the number of overlaping bins
+-	 * is histo->n_bins - n.
+-	 */
++	const int interior_overlap = histo->n_bins - n - 1;
+ 	memmove(&histo->map[n], &histo->map[0],
+-		sizeof(histo->map[0]) * (histo->n_bins - n));
+-
+-	/* Set the new Lower Overflow bin. */
+-	ksmodel_set_lower_edge(histo);
+-
+-	/* Calculate only the content of the new (non-overlapping) bins. */
+-	for (bin = 0; bin < n - 1; ++bin) {
+-		/*
+-		 * Note that this function will set the bin having index
+-		 * "bin + 1".
+-		 */
+-		ksmodel_set_next_bin_edge(histo, bin, last_row);
+-		if (histo->map[bin + 1] > 0)
+-			last_row = histo->map[bin + 1];
+-	}
+-
+-	/*
+-	 * Set the new Upper Overflow bin and calculate the number of entries
+-	 * in each bin.
+-	 */
+-	ksmodel_set_upper_edge(histo);
++		sizeof(histo->map[0]) * interior_overlap);
++	last_row = ksmodel_set_lower_edge(histo);
++	for (bin = 1; bin < (int) n; ++bin)
++		last_row = ksmodel_set_bin_edge(histo, bin, last_row);
++	bin = histo->n_bins - 1;
++	ksmodel_set_bin_edge(histo, bin, ksmodel_previous_bin_row(histo, bin));
+ 	ksmodel_set_bin_counts(histo);
+ }
+ 

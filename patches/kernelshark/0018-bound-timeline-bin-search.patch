@@ -1,0 +1,50 @@
+Subject: [PATCH] Bound timeline bin searches near the previous row
+
+--- a/src/libkshark-model.c
++++ b/src/libkshark-model.c
+@@ -264,6 +264,34 @@
+ 	return row;
+ }
+ 
++static ssize_t ksmodel_find_next_bin_row(int64_t time,
++					struct kshark_entry **data,
++					size_t lower, size_t last)
++{
++	const size_t max_probe_step = 1024;
++	size_t upper, step = 1, mid;
++
++	if (data[lower]->ts > time || data[last]->ts < time)
++		return KS_EMPTY_BIN;
++	if (lower == last)
++		return lower;
++
++	while (true) {
++		upper = lower + (step < last - lower ? step : last - lower);
++		if (data[upper]->ts >= time)
++			break;
++		lower = upper;
++		if (step == max_probe_step) {
++			upper = last;
++			break;
++		}
++		step *= 2;
++	}
++
++	BSEARCH(upper, lower, data[mid]->ts < time);
++	return upper;
++}
++
+ static void ksmodel_set_next_bin_edge(struct kshark_trace_histo *histo,
+ 				      size_t bin, size_t last_row)
+ {
+@@ -288,8 +316,8 @@
+ 	 * Find the index of the first entry inside
+ 	 * the next bin (timestamp > time_min).
+ 	 */
+-	row = kshark_find_entry_by_time(time_min, histo->data, last_row,
+-					histo->data_size - 1);
++	row = ksmodel_find_next_bin_row(time_min, histo->data, last_row,
++				       histo->data_size - 1);
+ 
+ 	if (row < 0 || histo->data[row]->ts >= time_max) {
+ 		/* The bin is empty. */

@@ -21,6 +21,8 @@
 | `0015-share-selection-fit-with-event-table.patch` | 让时间轴和事件表的 `F` 都先交给插件定位选中区间，无活动区间时继续使用 A/B。 |
 | `0016-indicate-maximum-timeline-zoom.patch` | 时间标尺在放大上限显示 `Max · 1 ns/px`，不占用轨道高度。 |
 | `0017-keep-event-hover-responsive.patch` | 悬停同一原始事件时复用摘要，避免在鼠标事件内触发重绘；工具栏显示不下的内容可通过提示查看全文。 |
+| `0018-bound-timeline-bin-search.patch` | 缩放和平移时先在上一分桶的事件附近查找，缩小二分搜索范围；超出探测上限时仍用全范围二分。 |
+| `0019-preserve-timeline-bin-boundaries.patch` | 保留时间窗首尾处的事件；平移时复用未变化的分桶，并重算归属变化的末桶。空窗口不会把范围外事件计入可见计数。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

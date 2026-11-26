@@ -15,3 +15,5 @@
 0015-share-selection-fit-with-event-table.patch
 0016-indicate-maximum-timeline-zoom.patch
 0017-keep-event-hover-responsive.patch
+0018-bound-timeline-bin-search.patch
+0019-preserve-timeline-bin-boundaries.patch

@@ -214,10 +214,13 @@ CPU 筛选按函数入口所在 CPU 判断，退出可能发生在另一个 CPU�
 ks="$PWD/build/kernelshark-upstream/current"
 cmake -S integrations/kernelshark -B "$ks/plugin" -DFG_KERNELSHARK_SMOKE=ON
 cmake --build "$ks/plugin"
+"$ks/plugin/model-smoke"
 PYTHONPATH=tests python3 -c 'from pathlib import Path; from raw_fixture import container; Path("build/sched.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000))'
 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/plugin-funcgraph.so" \
   "$PWD/trace-function-graph.dat" "$PWD/build/sched.dat"
 ```
+
+`model-smoke` checks that events at the first and last timestamps stay visible, including after panning. It also checks counts for tied timestamps, empty windows, and events outside the visible range. `model-smoke` 验证窗口起止时刻的事件在平移后仍正确归桶，并检查同时间戳事件、空窗口和范围外事件的计数。
 
 可用跨度足够缩放的记录，将第二份记录参数换成 `--event-table-keys`，单独验证点击事件后的键盘操作和搜索框输入。
 
