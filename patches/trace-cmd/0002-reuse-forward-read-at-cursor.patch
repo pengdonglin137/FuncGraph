@@ -1,0 +1,56 @@
+diff --git a/lib/trace-cmd/trace-input.c b/lib/trace-cmd/trace-input.c
+--- a/lib/trace-cmd/trace-input.c
++++ b/lib/trace-cmd/trace-input.c
+@@ -1955,17 +1955,12 @@
+ 
+ static struct tep_record *
+ peek_event(struct tracecmd_input *handle, unsigned long long offset,
+-	   int cpu)
++	   int cpu, bool rewind)
+ {
+ 	struct tep_record *record = NULL;
+ 
+-	/*
+-	 * Since the timestamp is calculated from the beginning
+-	 * of the page and through each event, we reset the
+-	 * page to the beginning. This is just used by
+-	 * tracecmd_read_at.
+-	 */
+-	update_page_info(handle, cpu);
++	if (rewind)
++		update_page_info(handle, cpu);
+ 
+ 	do {
+ 		free_next(handle, cpu);
+@@ -1981,9 +1976,12 @@
+ read_event(struct tracecmd_input *handle, unsigned long long offset,
+ 	   int cpu)
+ {
++	struct cpu_data *cpu_data = &handle->cpu_data[cpu];
+ 	struct tep_record *record;
++	bool rewind = handle->use_pipe || cpu_data->next ||
++		      tracecmd_get_cursor(handle, cpu) > offset;
+ 
+-	record = peek_event(handle, offset, cpu);
++	record = peek_event(handle, offset, cpu, rewind);
+ 	if (record)
+ 		record = tracecmd_read_data(handle, cpu);
+ 	return record;
+@@ -2017,7 +2015,7 @@
+ 	if (pcpu)
+ 		*pcpu = cpu;
+ 
+-	return peek_event(handle, offset, cpu);
++	return peek_event(handle, offset, cpu, true);
+ }
+ 
+ 
+@@ -2396,7 +2394,7 @@
+ 	if (get_page(handle, cpu, page_offset) < 0)
+ 		return -1;
+ 
+-	peek_event(handle, offset, cpu);
++	peek_event(handle, offset, cpu, true);
+ 
+ 	return 0;
+ }

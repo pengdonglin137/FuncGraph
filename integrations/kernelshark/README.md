@@ -74,7 +74,9 @@ The plugin defaults to an optimized `Release` build. For debugging, configure th
 
 Ubuntu 示例：先安装[原生解码库](../../docs/raw-input.cn.md#可选依赖)，再安装 KernelShark 的桌面构建依赖。若原生库装在私有路径，构建和运行时需保留对应的 `PKG_CONFIG_PATH`、`LD_LIBRARY_PATH`。
 
-建议使用 [`third_party/build.sh`](../../third_party/build.sh) 构建的解码库。它修复了锁定版本的 `libtracecmd` 在打开部分截断记录失败时崩溃的问题；使用仓库构建的库时，KernelShark 会显示读取错误，而不是退出。已安装的系统库不会被替换。
+建议使用 [`third_party/build.sh`](../../third_party/build.sh) 构建的解码库。它修复了部分截断记录打开失败时的崩溃，并避免 **Events → Info** 扫描同一 CPU 的相邻记录时反复回读同一页。已安装的系统库不会被替换。
+
+Build the private decoder with `third_party/build.sh` to make sequential **Info** searches faster without replacing system libraries.
 
 ```bash
 sudo apt-get install cmake libjson-c-dev freeglut3-dev libxmu-dev libxi-dev qtbase5-dev fonts-freefont-ttf

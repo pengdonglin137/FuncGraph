@@ -5,6 +5,7 @@ import json
 import lzma
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,9 @@ class RawLibraryBuildTest(unittest.TestCase):
         (patches / '0001-initialize-file-cpu-cleanup-state.patch').write_text(
             'diff --git a/trace-input.c b/trace-input.c\n--- a/trace-input.c\n+++ b/trace-input.c\n'
             '@@ -1 +1 @@\n-stock\n+fixed\n')
+        (patches / '0002-reuse-forward-read-at-cursor.patch').write_text(
+            'diff --git a/trace-input.c b/trace-input.c\n--- a/trace-input.c\n+++ b/trace-input.c\n'
+            '@@ -1 +1 @@\n-fixed\n+fast\n')
         subprocess.run(['git', 'init', '-q', str(project)], check=True)
         pins = {}
         for library in ['libtraceevent', 'libtracefs', 'trace-cmd']:
@@ -64,8 +68,8 @@ if pathlib.Path(sys.argv[0]).name == 'cc':
 settings = dict(argument.split('=', 1) for argument in sys.argv[1:] if '=' in argument)
 actual = settings['libdir']
 source = pathlib.Path(sys.argv[2]) / 'trace-input.c'
-if source.exists() and source.read_text() != 'fixed\\n':
-    sys.exit('trace-cmd patch was not applied')
+if source.exists() and source.read_text() != 'fast\\n':
+    sys.exit('trace-cmd patches were not applied in order')
 metadata = actual if source.exists() else settings['prefix'] + '/' + settings.get('libdir_relative', 'lib64')
 if actual != metadata:
     sys.exit('pkg-config library directory does not match installed libraries')
@@ -301,6 +305,21 @@ class NativeRawTest(unittest.TestCase):
     def decode(self, **options):
         self.path.write_bytes(container(**options))
         return inputs.read_lines([str(self.path)])[0]
+
+    def test_tracecmd_forward_and_backward_lookups_match_sequential_reads(self):
+        test_dir = Path(self.directory.name)
+        executable = test_dir / 'tracecmd-seek'
+        flags = shlex.split(subprocess.check_output(
+            ['pkg-config', '--cflags', '--libs', 'libtracecmd', 'libtraceevent'], text=True))
+        compiler = shlex.split(os.environ.get('CC', 'cc'))
+        subprocess.run([*compiler, '-Wall', '-Wextra', str(Path(__file__).with_name('tracecmd_seek.c')),
+                        '-o', str(executable), *flags], check=True, capture_output=True, text=True)
+        for endian in ('<', '>'):
+            with self.subTest(endian=endian):
+                self.path.write_bytes(container(endian=endian, sched=True, sched_only=True,
+                                                dense_wait_pages=4, dense_wait_cpus=4))
+                result = subprocess.run([str(executable), str(self.path)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_initial_timeline_range_keeps_enclosing_calls(self):
         data = timeline.build_timeline(self.decode()).to_data()

@@ -32,8 +32,10 @@ trace_source=$(mktemp -d "${TMPDIR:-/tmp}/funcgraph-trace-cmd.XXXXXX")
 trap 'rm -rf -- "$trace_source"' EXIT
 trace_git=$(git -C "$root/trace-cmd" rev-parse --absolute-git-dir)
 git -C "$root/trace-cmd" archive HEAD | tar -x -C "$trace_source"
-git --git-dir="$trace_git" --work-tree="$trace_source" -C "$trace_source" apply \
-    "$root/../patches/trace-cmd/0001-initialize-file-cpu-cleanup-state.patch"
+for patch in 0001-initialize-file-cpu-cleanup-state.patch 0002-reuse-forward-read-at-cursor.patch; do
+    git --git-dir="$trace_git" --work-tree="$trace_source" -C "$trace_source" apply \
+        "$root/../patches/trace-cmd/$patch"
+done
 for library in libtraceevent libtracefs trace-cmd; do
     source_dir="$root/$library"
     if [[ $library == trace-cmd ]]; then

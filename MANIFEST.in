@@ -53,4 +53,6 @@ include integrations/kernelshark/report.hpp
 include integrations/kernelshark/tests/calltree_smoke.cpp integrations/kernelshark/tests/report_smoke.cpp
 recursive-include patches/uftrace *.md *.patch series
 recursive-include patches/kernelshark *.md *.patch series
+recursive-include patches/trace-cmd *.patch
 recursive-include tests *.py *.sh *.txt
+include tests/tracecmd_seek.c
