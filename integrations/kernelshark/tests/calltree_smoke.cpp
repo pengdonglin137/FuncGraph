@@ -2760,7 +2760,7 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
 }
 
 #ifdef KS_HAS_TRACE_DETAILS
-void clickTraceLink(QTextBrowser *browser, const QString &href, const QString &label = {})
+int clickTraceLink(QTextBrowser *browser, const QString &href, const QString &label = {})
 {
     require(browser && browser->isVisible(), "expected a visible linked detail pane");
     auto *document = browser->document();
@@ -2775,12 +2775,14 @@ void clickTraceLink(QTextBrowser *browser, const QString &href, const QString &l
             browser->ensureCursorVisible();
             const auto point = browser->cursorRect(cursor).center();
             require(browser->anchorAt(point) == href, "the linked field did not hit the intended trace row");
+            const int scroll = browser->verticalScrollBar()->value();
             mouse(browser->viewport(), QEvent::MouseButtonPress, point);
             mouse(browser->viewport(), QEvent::MouseButtonRelease, point);
-            return;
+            return scroll;
         }
     }
     require(false, "could not find the expected trace link");
+    return -1;
 }
 
 void clickSourceLocation(QLabel *location, SourceUrlReceiver &receiver, const QString &href)
@@ -3459,7 +3461,10 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         clickSearchResult(table, totals[1] - 1);
         require(revealed == shortestOut, "the last ranked row did not resolve to the latest shortest wait");
         results->trigger();
-        require(ordering->isHidden(), "reopening the same results did not reuse their ordering");
+        require(ordering->isHidden() && table->currentIndex().row() == totals[1] - 1,
+                "reopening the dense ranked list did not restore the last opened result");
+        require(table->viewport()->rect().contains(table->visualRect(table->currentIndex()).center()),
+                "the restored ranked result was not scrolled into view");
         clickSearchResult(table, 0);
         require(revealed == longestOut, "the first ranked row did not resolve to the earliest longest wait");
         cpu->setCurrentIndex(cpu->findData(-1));
@@ -3573,11 +3578,26 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     order->setCurrentIndex(1);
     require(table->currentIndex().row() == 2 && resultSummary->text() == preview,
             "cached duration sorting did not find the preview's new row");
+    const auto previewRange = std::make_pair(histo->min, histo->max);
+    QTest::keyClick(table, Qt::Key_Escape);
+    require(!table->isVisible() && query->hasFocus(), "Escape did not return focus to the query");
+    QTest::keyClick(query, Qt::Key_Down);
+    require(table->isVisible() && table->hasFocus() && table->currentIndex().row() == 2 && resultSummary->text() == preview,
+            "reopening results did not preserve the highlighted preview");
+    require(revealed == 6 && previewRange == std::make_pair(histo->min, histo->max) &&
+            markers->markerAPos() == 0 && markers->markerBPos() == last,
+            "reopening the preview changed the selected event, viewport or A/B");
     clickSearchResult(table, 1);
     require(revealed == 4 && status->text() == QStringLiteral("2 / 3"), "ranked row did not select the original wait");
+    results->trigger();
+    require(table->currentIndex().row() == 1 && revealed == 4, "ranked results lost the last opened wait");
+    QTest::keyClick(table, Qt::Key_Down);
+    require(table->currentIndex().row() == 2 && revealed == 4, "browsing a ranked result changed the selected wait");
+    QTest::keyClick(table, Qt::Key_Escape);
     next->trigger();
     require(revealed == 6, "ranking unexpectedly changed Next navigation order");
     results->trigger();
+    require(table->currentIndex().row() == 0 && revealed == 6, "ranked results did not follow the latest Next selection");
     order->setCurrentIndex(0);
     require(lengthAt(0) == QStringLiteral("50.000 µs") && table->currentIndex().row() == 2,
             "restoring trace order did not keep the selected match");
@@ -4747,14 +4767,28 @@ void verifyStackPages(KsMainWindow &window, const QString &trace)
     for (int steps = 0; steps < frames && older->isEnabled(); ++steps)
         older->click();
     require(!older->isEnabled() && stack->toPlainText().contains(QStringLiteral("0\nroot")), "outermost frame was lost or access was limited");
-    clickTraceLink(stack, QStringLiteral("trace-call:0"));
+    const auto outerPage = stack->toPlainText();
+    auto *scroll = stack->verticalScrollBar();
+    scroll->setValue(scroll->maximum() / 2);
+    constexpr ssize_t ancestor = 24;
+    const int position = clickTraceLink(stack, QStringLiteral("trace-call:%1").arg(ancestor));
     auto *back = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
-    require(selected() == 0 && back && back->isVisible(), "paging did not retain exact ancestor navigation");
-    back->click();
-    require(selected() == last && stack->toPlainText().contains(QStringLiteral("▸ 1023\nchild")), "Back lost the selected frame");
+    require(selected() == ancestor && back && back->isVisible() && position > 0, "paging did not retain exact ancestor navigation");
+    overview->setCurrentIndex(0);
+    window.activateWindow();
+    QApplication::processEvents();
+    back->setFocus(Qt::OtherFocusReason);
+    require(back->hasFocus(), "could not focus the stack Back button");
+    QTest::keyClick(back, Qt::Key_Space);
+    require(selected() == last, "Back did not restore the inspected call");
+    require(overview->currentWidget() == page && stack->toPlainText() == outerPage, "Back did not restore the older stack page");
+    require(scroll->value() == position, "Back did not restore the stack scroll position");
+    require(stack->hasFocus(), "Back did not restore the stack's keyboard focus");
+    newer->click();
+    require(stack->toPlainText() != outerPage && older->isEnabled(), "restored stack page did not support paging");
     window.loadDataFile(trace);
     require(stack->document()->isEmpty(), "trace reload retained stale frames");
-    qInfo("PASS deep stack: lazy bounded pages, all %d frames accessible, exact navigation and reload", frames);
+    qInfo("PASS deep stack: %d accessible frames, exact navigation, page/scroll/focus return and reload", frames);
 }
 
 void verifySelectionHeader(KsMainWindow &window)
@@ -4776,7 +4810,7 @@ void verifySelectionHeader(KsMainWindow &window)
         return title->contentsRect().width() >= title->fontMetrics().horizontalAdvance(title->text());
     };
     const auto oneRow = [&] { return rectInHeader(title).intersects(QRect(0, rectInHeader(preset).top(), header->width(), preset->height())); };
-    require(fits() && oneRow(), "wide header unnecessarily wrapped a function name that fits");
+    waitFor([&] { return fits() && oneRow(); }, "wide header unnecessarily wrapped a function name that fits");
     window.activateWindow();
     preset->setFocus(Qt::OtherFocusReason);
     waitFor([&] { return preset->hasFocus(); }, "preset picker could not receive focus");
@@ -4804,7 +4838,66 @@ void verifySelectionHeader(KsMainWindow &window)
     inspectFromEvents(window, 0, QStringLiteral("funcgraph-inspect-event"));
     waitFor([&] { return title->text() == QStringLiteral("root") && oneRow() && fits(); },
             "selecting a short name at the same width did not recover the extra body space");
+    auto *splitter = qobject_cast<QSplitter *>(window.graphPtr()->parentWidget());
+    auto *elapsed = summary->findChild<QLabel *>(QStringLiteral("funcgraph-function-details-elapsed"));
+    auto *returned = summary->findChild<QLabel *>(QStringLiteral("funcgraph-function-details-return"));
+    auto *cpu = summary->findChild<QLabel *>(QStringLiteral("funcgraph-function-details-cpu"));
+    auto *depth = summary->findChild<QLabel *>(QStringLiteral("funcgraph-function-details-depth"));
+    auto *task = summary->findChild<QLabel *>(QStringLiteral("funcgraph-function-details-task"));
+    require(splitter && elapsed && returned && cpu && depth && task, "missing call summary controls");
+    splitter->setSizes({splitter->height() - 460, 460});
+    window.resize(500, wide.height());
+    const auto inSummary = [summary](const QWidget *widget) {
+        return QRect(widget->mapTo(summary, QPoint()), widget->size());
+    };
+    waitFor([&] {
+        if (window.width() > 520 || inSummary(cpu->parentWidget()).top() <= inSummary(returned->parentWidget()).bottom())
+            return false;
+        for (const auto *value : {elapsed, returned, cpu, depth, task}) {
+            for (auto *label : value->parentWidget()->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly)) {
+                const int textWidth = label->fontMetrics().horizontalAdvance(label->text());
+                if (!label->isVisible() || !summary->rect().contains(inSummary(label)) || label->contentsRect().width() < textWidth)
+                    return false;
+            }
+        }
+        return true;
+    }, "narrow summary did not wrap timing and context or clipped a metric");
+    require(window.viewPtr()->selectedRow() == 0, "wrapping the summary changed the inspected call");
+    auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    auto *source = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-source"));
+    require(overview && source, "missing function details tabs");
+    auto *bar = overview->tabBar();
+    const int sourceIndex = overview->indexOf(source->parentWidget());
+    require(sourceIndex >= 0 && bar->isVisible(), "Source did not join the narrow overview tabs");
+    waitFor([&] {
+        for (int index = 0; index < bar->count(); ++index) {
+            const auto tab = bar->tabRect(index);
+            if (!bar->rect().contains(tab) || bar->childAt(tab.center()) || bar->tabAt(tab.center()) != index)
+                return false;
+        }
+        return bar->tabText(sourceIndex) == QStringLiteral("Source");
+    }, "narrow details required scrolling the tabs to reach Source");
+    if (bar->tabText(0) != QStringLiteral("Arguments")) {
+        require(bar->tabToolTip(0) == QStringLiteral("Arguments"), "the compact Arguments label lost its full name");
+#ifndef QT_NO_ACCESSIBILITY
+        require(bar->accessibleTabName(0) == QStringLiteral("Arguments"), "the compact label lost its accessible name");
+#endif
+    }
+    if (!screenshot.isEmpty())
+        require(window.screen()->grabWindow(window.winId()).save(screenshot + QStringLiteral(".narrow.png")),
+                "could not save the narrow summary screenshot");
+    QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->tabRect(sourceIndex).center());
+    require(source->isVisible() && window.viewPtr()->selectedRow() == 0, "visible Source tab did not open the inspected call's source");
+    source->setFocus(Qt::OtherFocusReason);
+    require(source->hasFocus(), "could not focus the narrow Source pane");
+    window.resize(wide);
+    waitFor([&] { return inSummary(cpu->parentWidget()).top() == inSummary(returned->parentWidget()).top(); },
+            "widening did not return summary metrics to one row");
+    require(overview->indexOf(source->parentWidget()) < 0 && overview->tabText(0) == QStringLiteral("Arguments") &&
+            source->isVisible() && source->hasFocus(), "widening did not restore full tab labels and keep Source focused");
     qInfo("PASS Selection Details header: long name visible at 640 px, controls and focus kept, short name stays inline");
+    qInfo("PASS Selection Details summary: compact timing/context rows with all labels and values visible");
+    qInfo("PASS Selection Details tabs: reach Source without scrolling and preserve focus after widening");
 }
 
 void verifyEventFollow(KsMainWindow &window)
@@ -5385,6 +5478,20 @@ void verifyDirectCalls(KsMainWindow &window, const QString &file)
             "the nested child's list did not link to the recursive call");
     back->click();
     require(window.viewPtr()->selectedRow() == 0 && links() == expected.mid(0, 32), "back did not restore the root");
+
+    auto *scroll = calls->verticalScrollBar();
+    scroll->setValue(scroll->maximum() / 2);
+    const int position = clickTraceLink(calls, expected[16]);
+    require(window.viewPtr()->selectedRow() == 35 && position > 0, "could not open a child from the scrolled direct calls page");
+    overview->setCurrentIndex(0);
+    window.activateWindow();
+    QApplication::processEvents();
+    back->setFocus(Qt::OtherFocusReason);
+    require(back->hasFocus(), "could not focus the Direct Calls Back button");
+    QTest::keyClick(back, Qt::Key_Space);
+    require(window.viewPtr()->selectedRow() == 0 && overview->currentWidget() == page &&
+            links() == expected.mid(0, 32) && scroll->value() == position && calls->hasFocus(),
+            "Back did not restore the direct calls tab, scroll and focus");
 
     next->click();
     require(links() == expected.mid(32) && previous->isEnabled() && !next->isEnabled(),
@@ -6618,10 +6725,25 @@ void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool ch
     window.showTraceDetailsTab(details);
     if (childActive)
         depth->setCurrentIndex(depth->findData(1));
+    auto *graph = window.graphPtr()->glPtr();
+    auto *scrollArea = window.graphPtr()->findChild<QScrollArea *>();
+    auto *returnView = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
+    auto *splitter = qobject_cast<QSplitter *>(window.graphPtr()->parentWidget());
+    require(scrollArea && returnView && splitter, "missing wait navigation view controls");
+    splitter->setSizes({splitter->height() - 180, 180});
+    showRange(graph, data->rows()[wake]->ts - 3, data->rows()[in]->ts + 4);
+    const auto *histo = graph->model()->histo();
+    auto *timelineScroll = scrollArea->verticalScrollBar();
+    timelineScroll->setValue(0);
+    const auto range = std::make_pair(histo->min, histo->max);
+    require(range.first > data->rows()[call]->ts && range.second >= data->rows()[in]->ts,
+            "the wait viewport must include the selected event but exclude the call entry");
+    const bool hadViewReturn = returnView->isVisible();
     const auto target = QStringLiteral("trace-call:%1").arg(call);
-    clickTraceLink(wait, target);
+    const int readingScroll = clickTraceLink(wait, target);
     require(title->text() == name && window.viewPtr()->selectedRow() == call && back->isVisible() &&
-            back->accessibleName() == QStringLiteral("Back to wait"), "the wait link did not open the exact call with a return path");
+            back->accessibleName() == QStringLiteral("Back to wait") && readingScroll > 0 &&
+            range != std::make_pair(histo->min, histo->max), "the wait link did not move to the off-screen call from a scrolled summary");
     if (childActive) {
         require(depth->currentData().toInt() == 1 && window.statusBar()->currentMessage().contains(QStringLiteral("filter hides")),
                 "opening the filtered switch-out call unexpectedly changed filters");
@@ -6633,15 +6755,24 @@ void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool ch
         require(title->text() == name && back->isVisible() && back->accessibleName() == QStringLiteral("Back to wait"),
                 "returning from a parent call lost the original wait");
     }
-    back->click();
+    window.activateWindow();
+    QApplication::processEvents();
+    back->setFocus(Qt::OtherFocusReason);
+    require(back->hasFocus(), "could not focus Back to wait");
+    QTest::keyClick(back, Qt::Key_Space);
     require(wait->isVisible() && badge->text() == QStringLiteral("Woken · runnable") && back->isHidden() &&
             window.viewPtr()->selectedRow() == in && markers->markerAPos() == out && markers->markerBPos() == in,
             "Back to wait changed the phase, exact event or markers");
+    require(range == std::make_pair(histo->min, histo->max) && timelineScroll->value() == 0,
+            "Back to wait did not restore the timeline viewport");
+    require(returnView->isVisible() == hadViewReturn, "the wait call detour changed Back to view availability");
+    require(wait->verticalScrollBar()->value() == readingScroll && wait->hasFocus(),
+            "Back to wait did not restore the reading position and focus");
     clickTraceLink(wait, target);
     require(back->isVisible(), "the wait was not linked after returning");
     window.loadDataFile(file);
     require(back->isHidden(), "loading a trace left a stale Back to wait action");
-    qInfo("PASS wait-to-call navigation: %s at tied switch-out, phase and event round trip, filters and A/B", qPrintable(name));
+    qInfo("PASS wait-to-call navigation: %s at tied switch-out, exact phase, event, viewport and reading position", qPrintable(name));
 }
 #endif
 

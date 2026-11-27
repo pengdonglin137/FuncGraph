@@ -1663,18 +1663,25 @@ public:
         headerLayout->addLayout(headerBar);
         summary = new QWidget(header);
         summary->setObjectName(QStringLiteral("funcgraph-function-details-summary"));
+        summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         summary->setStyleSheet(QStringLiteral("QWidget#funcgraph-function-details-summary {"
             "background: palette(alternate-base); border-top: 1px solid palette(midlight);"
             "border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; }"));
-        metrics = new QHBoxLayout(summary);
+        metrics = new QBoxLayout(QBoxLayout::LeftToRight, summary);
         metrics->setContentsMargins(11, 4, 11, 5);
         metrics->setSpacing(0);
-        elapsedMetric = addMetric(metrics, "Elapsed", "elapsed");
-        returnValue = addMetric(metrics, "Return value (raw)", "return");
+        auto *timingMetrics = new QHBoxLayout;
+        auto *contextMetrics = new QHBoxLayout;
+        timingMetrics->setSpacing(0);
+        contextMetrics->setSpacing(0);
+        metrics->addLayout(timingMetrics);
+        metrics->addLayout(contextMetrics, 1);
+        elapsedMetric = addMetric(timingMetrics, "Elapsed", "elapsed");
+        returnValue = addMetric(timingMetrics, "Return value (raw)", "return");
         regularReturnWidth = returnValue->minimumWidth();
-        cpuMetric = addMetric(metrics, "CPU", "cpu");
-        depthMetric = addMetric(metrics, "Depth", "depth");
-        taskMetric = addMetric(metrics, "Task / PID", "task", true);
+        cpuMetric = addMetric(contextMetrics, "CPU", "cpu");
+        depthMetric = addMetric(contextMetrics, "Depth", "depth");
+        taskMetric = addMetric(contextMetrics, "Task / PID", "task", true);
         headerLayout->addWidget(summary);
         emptyHint = new QLabel(QStringLiteral("Select a function or an off-CPU interval to inspect its recorded details."), header);
         emptyHint->setObjectName(QStringLiteral("funcgraph-selection-empty"));
@@ -1714,8 +1721,8 @@ public:
         text = makePane(argumentsPage, "Function arguments", "funcgraph-function-details-text");
         argumentsLayout->addWidget(text, 1);
         argumentsPage->setFocusProxy(text);
-        overviewTabs->addTab(argumentsPage, QStringLiteral("Arguments"));
-        context = addPane(overviewTabs, "Context && Timing", "funcgraph-function-details-context");
+        overviewTabs->addTab(argumentsPage, QString::fromLatin1(overviewTabLabels[0].first));
+        context = addPane(overviewTabs, overviewTabLabels[1].first, "funcgraph-function-details-context");
         stackPage = new QWidget(overviewTabs);
         stackPage->setObjectName(QStringLiteral("funcgraph-call-stack-page"));
         auto *stackLayout = new QVBoxLayout(stackPage);
@@ -1736,7 +1743,7 @@ public:
         stackNav->addWidget(olderStack);
         stackNav->addWidget(newerStack);
         stackLayout->addWidget(stackNavigation);
-        overviewTabs->addTab(stackPage, QStringLiteral("Call Stack"));
+        overviewTabs->addTab(stackPage, QString::fromLatin1(overviewTabLabels[2].first));
         connect(olderStack, &QPushButton::clicked, this, [this] { changeStackPage(true); });
         connect(newerStack, &QPushButton::clicked, this, [this] { changeStackPage(false); });
         calleesPage = new QWidget(overviewTabs);
@@ -1762,7 +1769,7 @@ public:
         calleeNav->addWidget(nextCallees);
         calleesLayout->addWidget(calleeNavigation);
         calleeNavigation->hide();
-        overviewTabs->addTab(calleesPage, QStringLiteral("Direct Calls"));
+        overviewTabs->addTab(calleesPage, QString::fromLatin1(overviewTabLabels[3].first));
         connect(previousCallees, &QPushButton::clicked, this, [this] { changeCalleePage(false); });
         connect(nextCallees, &QPushButton::clicked, this, [this] { changeCalleePage(true); });
         sourceTabs = new QTabWidget(columns);
@@ -1817,21 +1824,26 @@ public:
             tabs->tabBar()->setElideMode(Qt::ElideNone);
             tabs->setStyleSheet(QStringLiteral(
                 "QTabWidget::pane { background: palette(base); border: 1px solid palette(mid); border-radius: 5px; }"
-                "QTabBar::tab { background: transparent; color: palette(window-text); padding: 4px 12px;"
-                "border: 0; border-bottom: 2px solid transparent; margin-right: 2px; }"
+                "QTabBar::tab { background: transparent; color: palette(window-text); padding: 4px %1px;"
+                "border: 0; border-bottom: 2px solid transparent; margin-right: %2px; }"
                 "QTabBar::tab:hover { background: palette(alternate-base); }"
                 "QTabBar::tab:selected { background: palette(base); color: palette(text);"
                 "border-bottom-color: palette(highlight); }"
-                "QTabBar::tab:focus { background: palette(midlight); }"));
+                "QTabBar::tab:focus { background: palette(midlight); }").arg(tabPadding).arg(tabMargin));
         }
+        overviewTabs->tabBar()->installEventFilter(this);
         layout->addWidget(waitPane, 1);
         connect(waitText, &QTextBrowser::anchorClicked, this, [this, inspectWaitCall = std::move(inspectWaitCall)](const QUrl &link) {
             if (!showingWait || link.scheme() != QStringLiteral("trace-call"))
                 return;
             bool valid = false;
             const auto row = link.path().toLongLong(&valid);
-            if (valid)
+            if (valid) {
+                const int scroll = waitText->verticalScrollBar()->value();
                 inspectWaitCall(row);
+                if (waitReturnAvailable)
+                    waitReturnScroll = scroll;
+            }
         });
         connect(waitEvents, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) {
             if (!showingWait || link.scheme() != QStringLiteral("trace-event"))
@@ -1852,8 +1864,8 @@ public:
             text->verticalScrollBar()->setValue(scroll);
         });
         for (auto *pane : {context, stack})
-            connect(pane, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) { followFrame(link); });
-        connect(callees, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) { followFrame(link, true); });
+            connect(pane, &QTextBrowser::anchorClicked, this, [this, pane](const QUrl &link) { followFrame(link, pane); });
+        connect(callees, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) { followFrame(link, callees); });
         for (auto *tabs : {overviewTabs, sourceTabs, waitSummaryTabs, waitEventTabs}) {
             const auto remember = [this, tabs](int index) { rememberDetailsPage(tabs, tabs->widget(index)); };
             connect(tabs, &QTabWidget::currentChanged, this, remember);
@@ -1870,19 +1882,18 @@ public:
         });
         connect(stackBack, &QToolButton::clicked, this, [this, returnToWait = std::move(returnToWait)] {
             if (stackTrail.empty()) {
-                if (waitReturnAvailable)
+                if (waitReturnAvailable) {
+                    const bool returnFocus = stackBack->hasFocus();
                     returnToWait();
-            } else if (this->selectFrame(stackTrail.back().row)) {
-                if (directCalls && !stackTrail.back().calleeOffsets.empty()) {
-                    directCalls->offsets = std::move(stackTrail.back().calleeOffsets);
-                    directCalls->dirty = true;
-                    renderCalleePage();
+                    if (showingWait) {
+                        waitSummaryTabs->setCurrentIndex(0);
+                        if (returnFocus)
+                            waitText->setFocus(Qt::OtherFocusReason);
+                        waitText->verticalScrollBar()->setValue(waitReturnScroll);
+                    }
                 }
-                stackTrail.pop_back();
-                auto *pane = overviewTabs->currentWidget();
-                if (stackTrail.empty() && !waitReturnAvailable && stackBack->hasFocus() && pane)
-                    pane->setFocus(Qt::OtherFocusReason);
-                updateBackButton();
+            } else {
+                returnToPreviousCall();
             }
         });
         connect(preset, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
@@ -2111,7 +2122,14 @@ protected:
 private:
     struct DeferredCall { const Scan *scan; ssize_t row; };
     struct DeferredWait { Wait wait; ssize_t row; QString taskLabel; SwitchOutCall switchOut; };
-    struct CallNavigation { ssize_t row; std::vector<size_t> calleeOffsets; };
+    struct CallNavigation {
+        ssize_t row;
+        QWidget *page;
+        QTextBrowser *pane;
+        int scroll;
+        size_t stackPage;
+        std::vector<size_t> calleeOffsets;
+    };
     struct StackPages {
         const Scan *scan;
         size_t selected;
@@ -2329,6 +2347,10 @@ private:
 
     static constexpr auto sourceTab = "Source";
     static constexpr auto waitEventsTab = "Related events";
+    static constexpr int tabPadding = 12, tabMargin = 2;
+    static constexpr std::array<std::pair<const char *, const char *>, 4> overviewTabLabels{{
+        {"Arguments", "Args"}, {"Context && Timing", "Context"}, {"Call Stack", "Stack"}, {"Direct Calls", "Callees"}
+    }};
 
     void resetStackPages()
     {
@@ -2495,19 +2517,45 @@ private:
         stackBack->setVisible(toWait || !stackTrail.empty());
     }
 
-    void followFrame(const QUrl &link, bool fromCallees = false)
+    void followFrame(const QUrl &link, QTextBrowser *pane)
     {
         if (showingWait || entryRow < 0 || link.scheme() != QStringLiteral("trace-call"))
             return;
         bool valid = false;
         const auto target = link.path().toLongLong(&valid);
-        if (!valid || target < 0 || (fromCallees ? target <= entryRow : target >= entryRow))
+        if (!valid || target < 0 || (pane == callees ? target <= entryRow : target >= entryRow))
             return;
-        CallNavigation previous{entryRow, directCalls ? directCalls->offsets : std::vector<size_t>{}};
+        CallNavigation previous{entryRow, overviewTabs->currentWidget(), pane, pane->verticalScrollBar()->value(),
+                                stackPages ? stackPages->page : 0, directCalls ? directCalls->offsets : std::vector<size_t>{}};
         if (selectFrame(target)) {
             stackTrail.push_back(std::move(previous));
             updateBackButton();
         }
+    }
+
+    void returnToPreviousCall()
+    {
+        const bool returnFocus = stackBack->hasFocus();
+        if (!selectFrame(stackTrail.back().row))
+            return;
+        auto previous = std::move(stackTrail.back());
+        stackTrail.pop_back();
+        if (stackPages && stackPages->page != previous.stackPage) {
+            stackPages->page = previous.stackPage;
+            stackPages->dirty = true;
+        }
+        if (directCalls && !previous.calleeOffsets.empty() && directCalls->offsets != previous.calleeOffsets) {
+            directCalls->offsets = std::move(previous.calleeOffsets);
+            directCalls->dirty = true;
+        }
+        if (overviewTabs->currentWidget() != previous.page)
+            overviewTabs->setCurrentWidget(previous.page);
+        else
+            rememberDetailsPage(overviewTabs, previous.page);
+        updateBackButton();
+        if (returnFocus)
+            previous.pane->setFocus(Qt::OtherFocusReason);
+        previous.pane->verticalScrollBar()->setValue(previous.scroll);
     }
 
     void setWaitMode(bool wait)
@@ -2547,6 +2595,8 @@ private:
 
     bool eventFilter(QObject *object, QEvent *event) override
     {
+        if (event->type() == QEvent::FontChange && object == overviewTabs->tabBar())
+            adaptOverviewTabLabels(compactLayout);
 #ifdef KS_HAS_TIMELINE_KEYS
         if (event->type() == QEvent::KeyPress && (qobject_cast<QTextBrowser *>(object) || object == beforeWake || object == afterWake)) {
             auto *timeline = window->graphPtr();
@@ -2584,6 +2634,7 @@ private:
         QWidget::resizeEvent(event);
         adaptSummaryLayout();
         const bool compact = event->size().width() < qMax(900, fontMetrics().horizontalAdvance(QLatin1Char('M')) * 70);
+        adaptOverviewTabLabels(compact);
         if (compact == compactLayout)
             return;
         QScopedValueRollback<bool> adapting(adaptingLayout, true);
@@ -2623,6 +2674,32 @@ private:
         showStackPage();
     }
 
+    void adaptOverviewTabLabels(bool compact)
+    {
+        auto *bar = overviewTabs->tabBar();
+        const auto font = bar->fontMetrics();
+        const auto margins = layout()->contentsMargins();
+        const int available = width() - margins.left() - margins.right();
+        const int decoration = 2 * tabPadding + tabMargin;
+        int required = font.horizontalAdvance(QString::fromLatin1(sourceTab)) + decoration + 4;
+        if (compact)
+            for (const auto &labels : overviewTabLabels)
+                required += font.size(Qt::TextShowMnemonic, QString::fromLatin1(labels.first)).width() + decoration;
+        const bool abbreviate = compact && available < required;
+        if (abbreviate == shortOverviewTabs)
+            return;
+        shortOverviewTabs = abbreviate;
+        for (int index = 0; index < int(overviewTabLabels.size()); ++index) {
+            const auto [full, shortLabel] = overviewTabLabels[index];
+            const auto name = QString::fromLatin1(full).replace(QStringLiteral("&&"), QStringLiteral("&"));
+            overviewTabs->setTabText(index, QString::fromLatin1(abbreviate ? shortLabel : full));
+            overviewTabs->setTabToolTip(index, abbreviate ? name : QString());
+#ifndef QT_NO_ACCESSIBILITY
+            bar->setAccessibleTabName(index, name);
+#endif
+        }
+    }
+
     void adaptSummaryLayout()
     {
         const bool shortPane = height() < 16 * fontMetrics().lineSpacing();
@@ -2634,33 +2711,39 @@ private:
             metrics->setContentsMargins(11, shortPane ? 3 : 4, 11, shortPane ? 3 : 5);
             returnValue->setMinimumWidth(shortPane ? 0 : regularReturnWidth);
         }
-        if (shortPane || inlineSummary) {
-            constexpr int inlineSpacing = 7;
-            const auto outer = layout()->contentsMargins();
-            const auto inner = metrics->contentsMargins();
-            const auto frame = header->contentsMargins();
-            int required = outer.left() + outer.right() + inner.left() + inner.right() + frame.left() + frame.right();
-            if (shortPane) {
-                for (int index = 0; index < metrics->count(); ++index) {
-                    auto *metric = metrics->itemAt(index)->widget();
-                    if (metric->isHidden())
-                        continue;
-                    const auto margins = metric->layout()->contentsMargins();
-                    const auto *caption = metric->layout()->itemAt(0)->widget();
-                    const auto *value = metric->layout()->itemAt(1)->widget();
-                    required += margins.left() + margins.right() + caption->sizeHint().width() + inlineSpacing +
-                                std::max(value->sizeHint().width(), value->minimumWidth());
-                }
-            }
-            const bool useInline = shortPane && required <= width();
-            if (useInline == inlineSummary)
-                return;
-            inlineSummary = useInline;
-            for (int index = 0; index < metrics->count(); ++index) {
-                auto *line = static_cast<QBoxLayout *>(metrics->itemAt(index)->widget()->layout());
-                line->setDirection(useInline ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
-                line->setSpacing(useInline ? inlineSpacing : 2);
-            }
+        constexpr int inlineSpacing = 7;
+        const auto outer = layout()->contentsMargins();
+        const auto inner = metrics->contentsMargins();
+        const auto frame = header->contentsMargins();
+        const int available = width() - outer.left() - outer.right() - inner.left() - inner.right() - frame.left() - frame.right();
+        std::array<int, 2> stacked{}, beside{};
+        const auto values = {elapsedMetric, returnValue, cpuMetric, depthMetric, taskMetric};
+        for (const auto *value : values) {
+            const auto *metric = value->parentWidget();
+            if (metric->isHidden())
+                continue;
+            const size_t group = value == elapsedMetric || value == returnValue ? 0 : 1;
+            const auto margins = metric->layout()->contentsMargins() + metric->contentsMargins();
+            const int padding = margins.left() + margins.right();
+            const int captionWidth = metric->layout()->itemAt(0)->widget()->sizeHint().width();
+            const int valueWidth = std::max(value->sizeHint().width(), value->minimumWidth());
+            stacked[group] += padding + std::max(captionWidth, valueWidth);
+            beside[group] += padding + captionWidth + inlineSpacing + valueWidth;
+        }
+        const bool wrap = stacked[0] + stacked[1] > available;
+        const auto direction = wrap ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+        if (metrics->direction() != direction) {
+            metrics->setDirection(direction);
+            metrics->setSpacing(wrap ? 4 : 0);
+        }
+        const bool useInline = shortPane && (wrap ? std::max(beside[0], beside[1]) : beside[0] + beside[1]) <= available;
+        if (useInline == inlineSummary)
+            return;
+        inlineSummary = useInline;
+        for (auto *value : values) {
+            auto *line = static_cast<QBoxLayout *>(value->parentWidget()->layout());
+            line->setDirection(useInline ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+            line->setSpacing(useInline ? inlineSpacing : 2);
         }
     }
 
@@ -2704,7 +2787,7 @@ private:
     {
         auto *metric = new QWidget;
         auto *line = new QBoxLayout(QBoxLayout::TopToBottom, metric);
-        const bool first = layout->count() == 0;
+        const bool first = QLatin1String(key) == QLatin1String("elapsed");
         line->setContentsMargins(first ? 0 : 13, 1, flexible ? 0 : 13, 1);
         line->setSpacing(2);
         if (!first) {
@@ -3286,10 +3369,11 @@ private:
     std::optional<DirectCalls> directCalls;
     std::optional<StackPages> stackPages;
     bool waitReturnAvailable = false;
+    int waitReturnScroll = 0;
     std::variant<std::monostate, DeferredCall, DeferredWait> deferred;
     QFrame *header;
-    QBoxLayout *headerBar;
-    QHBoxLayout *headerIdentity, *headerActions, *metrics;
+    QBoxLayout *headerBar, *metrics;
+    QHBoxLayout *headerIdentity, *headerActions;
     QLabel *title, *contextBadge, *elapsedMetric, *taskMetric, *cpuMetric, *depthMetric, *emptyHint, *presetLabel, *returnValue;
     QWidget *summary;
     QSplitter *columns, *waitPane;
@@ -3311,6 +3395,7 @@ private:
     int wideOverviewTab = 0;
     QWidget *lastFunctionPage = nullptr;
     bool adaptingLayout = false, preferWaitEvents = false;
+    bool shortOverviewTabs = false;
     int regularReturnWidth;
     bool compactPadding = false, inlineSummary = false;
     QComboBox *preset;
@@ -4321,6 +4406,13 @@ private:
         std::pair<int64_t, int64_t> range;
     };
 
+#ifdef KS_HAS_TRACE_DETAILS
+    struct WaitReturn {
+        Inspection inspection;
+        ViewPosition view;
+    };
+#endif
+
     struct TaskView {
         int cpuId, depthLimit;
         std::optional<int> scrollOffset;
@@ -4835,7 +4927,6 @@ private:
         const int top = qBound(bounds.top(), idealTop, bounds.bottom() - height + 1);
         resultsPopup->setGeometry(left, top, width, height);
         resultsPopup->show();
-        previewedResult.reset();
         updateResultOrder(true);
         resultsTable->setFocus(Qt::PopupFocusReason);
     }
@@ -4885,9 +4976,10 @@ private:
         if (!opening && !orderChanged && resultsTable->currentIndex().isValid())
             return;
         const auto total = size_t(resultsModel->rowCount());
-        size_t row = !appliedDurationOrder && matchPosition && *matchPosition < total ? *matchPosition : 0;
-        if (previewedResult && *previewedResult < matches.size()) {
-            const auto candidate = resultRow(*previewedResult);
+        const auto position = previewedResult ? previewedResult : matchPosition;
+        size_t row = 0;
+        if (position && *position < matches.size()) {
+            const auto candidate = resultRow(*position);
             if (candidate && *candidate < total)
                 row = *candidate;
         }
@@ -5442,18 +5534,15 @@ private:
     }
 #endif
 
-    void restoreView()
+    bool restoreViewPosition(ViewPosition position)
     {
-        if (!viewOrigin || !indexed || loading || window->graphPtr()->isBusy())
-            return;
-        const auto [range, scroll] = *viewOrigin;
+        const auto [range, scroll] = position;
         auto *model = graph->model();
         auto *histo = model->histo();
         const auto *data = window->traceDataStore();
         if (!histo->n_bins || !data->size())
-            return;
+            return false;
         viewportAnchoredLane.reset();
-        clearViewOrigin();
         if (range != SearchWindow{histo->min, histo->max}) {
             ksmodel_set_bining(histo, histo->n_bins, range.first, range.second);
             ksmodel_fill(histo, data->rows(), data->size());
@@ -5462,7 +5551,17 @@ private:
         }
         if (timelineScroll)
             timelineScroll->setValue(scroll);
-        graph->setFocus(Qt::ShortcutFocusReason);
+        return true;
+    }
+
+    void restoreView()
+    {
+        if (!viewOrigin || !indexed || loading || window->graphPtr()->isBusy())
+            return;
+        if (restoreViewPosition(*viewOrigin)) {
+            clearViewOrigin();
+            graph->setFocus(Qt::ShortcutFocusReason);
+        }
     }
 
     void jumpToMatch(size_t position)
@@ -5502,6 +5601,7 @@ private:
         if (eventOrigin >= 0)
             window->offerReturnToEvent(eventOrigin, details);
 #endif
+        previewedResult.reset();
         matchPosition = position;
         showSearchResults();
     }
@@ -7530,8 +7630,9 @@ private:
             return;
         if (selected >= 0 && sameInspectedPhase(selected))
             origin.eventRow = selected;
-        if (revealFunction(*call, row, CallReveal::Locate)) {
-            waitReturn = origin;
+        const auto view = currentViewPosition();
+        if (revealFunction(*call, row, CallReveal::WaitContext)) {
+            waitReturn = WaitReturn{origin, view};
             details->setWaitReturnAvailable(true);
         }
     }
@@ -7541,8 +7642,10 @@ private:
         if (!enabled || !indexed || loading || !waitReturn || window->graphPtr()->isBusy())
             return;
         const auto origin = *waitReturn;
-        if (const auto *wait = waitAt(origin.intervalRow))
-            revealWaitPhase(*wait, origin.eventRow, origin.range);
+        if (const auto *wait = waitAt(origin.inspection.intervalRow)) {
+            revealCall(origin.inspection.eventRow, -1, origin.inspection.range, wait);
+            restoreViewPosition(origin.view);
+        }
     }
 
     int callLane(const Call &call) const
@@ -7684,7 +7787,7 @@ private:
         return call && revealFunction(*call, row, CallReveal::Stack);
     }
 
-    enum class CallReveal { Stack, Locate, Inspect };
+    enum class CallReveal { Stack, Locate, Inspect, WaitContext };
 
     bool revealFunction(const Call &call, ssize_t row, CallReveal mode)
     {
@@ -7707,7 +7810,7 @@ private:
             window->graphPtr()->scrollToTaskExtensionLane(lane * laneHeight + laneHeight / 2);
         else
             window->statusBar()->showMessage(QString::fromLatin1("The timeline CPU or depth filter hides this call."), 5000);
-        if (focusSlice && visible)
+        if (focusSlice && visible && mode != CallReveal::WaitContext)
             rememberViewJump(origin);
         return true;
     }
@@ -8292,7 +8395,7 @@ private:
     std::optional<std::pair<int64_t, int64_t>> picked;
     std::optional<Inspection> lastInspection;
 #ifdef KS_HAS_TRACE_DETAILS
-    std::optional<Inspection> waitReturn;
+    std::optional<WaitReturn> waitReturn;
 #endif
     Scan calls;
     WaitIndex waits;

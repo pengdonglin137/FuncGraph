@@ -205,9 +205,9 @@ Press `Ctrl+C` with the Events table focused to copy the selected event, or righ
 
 If wait phases share a pixel, the gray pixel zooms in on click. At maximum zoom it opens a menu to pick the exact phase and its original event.
 
-等待详情中的 **Call at switch-out** 可跳到该任务切出时仍在执行的最深层完整调用，继续查看调用栈和源码。它表示切出时的调用上下文，不一定是阻塞原因；**Blocked at** 仍单独显示 `sched_blocked_reason`。用详情区左上角的返回箭头 **Back to wait** 回到原等待阶段及其选中的事件，不移动 A/B，也不修改筛选。没有匹配调用（例如纯调度记录）时不显示该链接。
+等待详情中的 **Call at switch-out** 可跳到该任务切出时仍在执行的最深层完整调用，继续查看调用栈和源码。它表示切出时的调用上下文，不一定是阻塞原因；**Blocked at** 仍单独显示 `sched_blocked_reason`。用详情区左上角的返回箭头 **Back to wait** 恢复原等待阶段、选中的事件、时间轴视口和摘要阅读位置，不移动 A/B，也不修改筛选。没有匹配调用（例如纯调度记录）时不显示该链接。
 
-In wait details, **Call at switch-out** opens the deepest complete call that was still active when the task switched out. This is execution context, not proof of the blocking cause; **Blocked at** reports `sched_blocked_reason` separately. Use the **Back to wait** arrow in Selection Details to return to the original wait phase and event without changing A/B or filters. The link is omitted when no matching call is recorded.
+In wait details, **Call at switch-out** opens the deepest complete call that was still active when the task switched out. This is execution context, not proof of the blocking cause; **Blocked at** reports `sched_blocked_reason` separately. The **Back to wait** arrow restores the original phase, selected event, timeline viewport, and reading position without changing A/B or filters. The link is omitted when no matching call is recorded.
 
 右击单个函数切片或等待段，可显式打开 **Selection Details**（即使详情区已收起），或选择 **Fit this interval** 放大该段。用 **Original events** 直接跳到记录中的入口、返回或调度事件；缺失的事件不会出现在菜单中。函数切片还可复制全名。打开菜单本身不改变选择或 A/B 标记。
 
@@ -295,6 +295,8 @@ After a search result, **Inspect**, **Locate**, `F`, a slice double-click, **Fit
 
 Choose **Results → Order → Longest first** to put the longest calls or waits at the top. While sorting runs in the background, you can still browse and open results in trace order. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Sorting keeps the result you previewed with the arrow keys highlighted; press `Ctrl+Home` to preview the first row in the new order. Sorting does not change the matches or A/B markers.
 
+按 `Esc` 收起 **Results** 后，再按 `↓` 会回到上次高亮的条目；如果已经用 **Next** 或 `F3` 跳到另一条匹配，列表会定位到新条目。重新打开列表本身不跳转时间轴。 After closing **Results** with `Esc`, press `↓` to resume where you left off. If you navigated to another match with **Next** or `F3`, the list highlights that match instead. Reopening the list does not move the timeline.
+
 窄窗口的 **Results** 优先显示名称、时间和耗时。用方向键移动结果行，列表底部会显示该行的 CPU、调用深度和入口／返回，或等待状态，并给出完整的记录符号。此时不会跳转；按 `Enter` 或单击结果才会打开。宽窗口会把这些字段分列显示。
 
 In narrow windows, **Results** prioritizes the name, time, and duration. Use the arrow keys to preview the highlighted row's CPU, depth, and entry/return event (or wait state), plus the full recorded symbol, below the list. This does not jump to the result; press `Enter` or click it to open it. Wider windows show the metadata in separate columns.
@@ -309,7 +311,7 @@ The timeline stays full-width. **Events**, **Call Tree**, and **Selection Detail
 
 想多看几行源码或调用栈，可点 **Hide details** 左侧的 **Expand details** 图标，或按 `Ctrl+Shift+D`。它临时给详情区更多高度，保留时间轴、当前时间范围和选中的调用。再按一次恢复原比例；也可直接拖动分隔线设定新比例。 To see more source or stack frames, click **Expand details** beside **Hide details**, or press `Ctrl+Shift+D`. This temporarily enlarges the panel without changing the time window or selection. Use it again to restore the previous split, or drag the divider to set a new one.
 
-详情区较矮时会减少留白，并在宽度足够时把摘要标签和值排在同一行，为源码或调用栈留出更多空间，不改变分隔条位置。 When the details pane is short, it reduces padding and places summary labels beside their values if they fit, leaving more room for source and stack frames without moving the divider.
+详情区较矮时会减少留白，并在宽度足够时把摘要标签和值排在一起，为源码或调用栈留出更多空间。窄窗会把耗时与返回值、CPU 与任务信息分行，不再由摘要撑宽工作区。 When the details pane is short, it reduces padding and places summary labels beside their values if they fit. In narrow windows, timing and return values wrap separately from CPU and task information instead of forcing the workspace wider.
 
 收起详情后仍可选中切片或等待段；重新打开 **Selection Details** 时才加载最后选中的详情。 You can still select slices and waits while the panel is collapsed. **Selection Details** loads only the latest selection when reopened.
 
@@ -337,17 +339,19 @@ When the **Source** column is narrow, the file and line link gets its own row ab
 
 参数值保留十六进制原值；BTF 无法对应的槽位才标为 `argN`，超出已解析形参数量的槽位单列。经过时间来自事件时间戳，与追踪器记录的耗时分别显示。 Argument values are kept in hexadecimal. Unresolved slots use `argN`; slots beyond the resolved parameter count are listed separately. Event elapsed time and tracer-reported duration are shown separately.
 
-在 **Context & Timing** 或 **Call Stack** 中，点有链接的父调用或栈帧可直接查看该次调用，并同步时间轴和原始事件选中项。调用栈会滚动到选中帧；用标题旁的返回箭头回到上一条调用。CPU 和深度筛选保持不变；若目标切片被隐藏，仍可查看详情，状态栏会提示。未完整记录的帧只显示名称，不提供跳转。
+在 **Context & Timing** 或 **Call Stack** 中，点有链接的父调用或栈帧可直接查看该次调用，并同步时间轴和原始事件选中项。打开新的调用栈时会定位到选中帧；用标题旁的返回箭头可回到上一条调用原来的标签、页码和滚动位置。CPU 和深度筛选保持不变；若目标切片被隐藏，仍可查看详情，状态栏会提示。未完整记录的帧只显示名称，不提供跳转。
 
-切换宽窄布局时，详情记住上次浏览的窗格，包括源码和等待的 **Related events**，即使焦点已回到时间轴也一样。调用栈只在查看新调用时自动定位；来回切换标签或收起详情，不会打断手动滚动后的阅读位置。
+切换宽窄布局时，详情记住上次浏览的窗格，包括源码和等待的 **Related events**，即使焦点已回到时间轴也一样。空间不足时，调用详情使用更短的标签名（如 **Args** 和 **Callees**），让 **Source** 保持可直接点击；悬停可看全名。调用栈只在查看新调用时自动定位；来回切换标签或收起详情，不会打断手动滚动后的阅读位置。
 
-Click a linked parent or frame in **Context & Timing** or **Call Stack** to inspect that invocation and select it in the timeline and event list. The stack scrolls to the selected frame. Use the back arrow next to the title to return to the call you were inspecting. CPU and depth filters stay unchanged; the status bar indicates when they hide the target slice. Incomplete frames are shown without a link.
+When space is tight, call details shorten labels such as **Args** and **Callees** so **Source** remains directly reachable. Hover for the full names. Resizing preserves the pane you were reading.
+
+Click a linked parent or frame in **Context & Timing** or **Call Stack** to inspect that invocation and select it in the timeline and event list. A new stack scrolls to the selected frame. The back arrow next to the title restores the previous call's tab, page, and scroll position. CPU and depth filters stay unchanged; the status bar indicates when they hide the target slice. Incomplete frames are shown without a link.
 
 **Call Stack** loads when opened. Deep stacks show the selected frame and its nearest ancestors first, up to 64 frames per page. Use **Older frames** and **Newer frames** to browse the entire recorded stack without selecting another call. **Call Stack** 在打开时才加载；深栈先显示选中帧及其附近的父帧，每页最多 64 帧。可用 **Older frames** 和 **Newer frames** 浏览全部已记录栈帧，不改变选中的调用。
 
-**Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page. Descendants and incomplete calls are not listed. The detail links leave A/B and the timeline filters unchanged.
+**Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page and scroll position. Descendants and incomplete calls are not listed. The detail links leave A/B and the timeline filters unchanged.
 
-**Direct Calls** 按记录顺序列出当前函数已完整记录的直接子调用和经过时间，不含更深层或不完整的调用。点函数名可查看那一次调用，点标题旁的返回箭头回到父调用原来的页码，不改变 A/B 标记或时间轴筛选。
+**Direct Calls** 按记录顺序列出当前函数已完整记录的直接子调用和经过时间，不含更深层或不完整的调用。点函数名可查看那一次调用，点标题旁的返回箭头回到父调用原来的页码和滚动位置，不改变 A/B 标记或时间轴筛选。
 
 选中等待段后，**Wait summary** 显示总离 CPU 时长、已记录的阻塞位置及 I/O wait。有唤醒记录时，比例条沿用时间轴配色，旁边的按钮显示「切出到唤醒」「唤醒到切入」各自的时长。单击按钮或聚焦后按 `Space` 切换检查阶段，不移动视口、原始事件选中项或 A/B；要定位所选阶段，再用 **Locate** 或 `F`。**Related events** 按事件、时间和 CPU 分列，点击事件名可跳到原始记录。宽屏可拖动分隔线调整两栏，窄屏切换全宽标签。缺失的事件标为未记录，不推测原因或阶段。
 
