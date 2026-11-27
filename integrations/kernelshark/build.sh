@@ -5,9 +5,12 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 upstream="$root/third_party/kernelshark"
 patches="$root/patches/kernelshark"
 action=${1:-build}
-if (( $# > 1 )) || [[ $action != build && $action != check ]]; then
-    printf 'Usage: bash integrations/kernelshark/build.sh [build|check]\n' >&2
+if (( $# > 1 )) || [[ $action != build && $action != build-desktop && $action != check ]]; then
+    printf 'Usage: bash integrations/kernelshark/build.sh [build|build-desktop|check]\n' >&2
     exit 2
+fi
+if [[ $action == build-desktop && ! -e "$upstream/.git" ]]; then
+    git -C "$root" submodule update --init -- third_party/kernelshark
 fi
 python3 "$root/third_party/check_pins.py" --only kernelshark
 git_dir=$(git -C "$upstream" rev-parse --absolute-git-dir)
@@ -66,4 +69,8 @@ install -m 755 "$build/plugin/plugin-funcgraph.so" "$source/lib/plugin-funcgraph
 ln -sfnT "${digest%% *}" "$workspace/current"
 
 printf '\nStart KernelShark: %q kernelshark [/path/to/trace.dat]\n' "$root/fgreport"
-printf 'Optional application menu entry: %q kernelshark --install-desktop\n' "$root/fgreport"
+if [[ $action == build-desktop ]]; then
+    "$root/fgreport" kernelshark --install-desktop
+else
+    printf 'Optional application menu entry: %q kernelshark --install-desktop\n' "$root/fgreport"
+fi

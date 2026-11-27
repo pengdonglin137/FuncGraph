@@ -46,9 +46,15 @@ Do not add `sudo` in front. The command checks the KernelShark build and any exp
 
 ### Application menu / 应用菜单
 
-After building, run this once as your desktop user (no `sudo`). Run it again to update an existing shortcut.
+After installing the [build dependencies](#build-the-bundled-ui--构建仓库自带的界面), run this once from the checkout as your desktop user (no `sudo`). It initializes the pinned KernelShark submodule if needed, builds the UI, then adds it to the application menu.
 
-构建后，用当前桌面用户运行一次，不需要 `sudo`。已有快捷方式时，重新运行即可更新。
+安装[构建依赖](#build-the-bundled-ui--构建仓库自带的界面)后，用当前桌面用户在仓库运行一次，不需要 `sudo`。命令会按需初始化锁定的 KernelShark 子模块，构建界面，成功后再添加应用菜单入口。
+
+```bash
+bash integrations/kernelshark/build.sh build-desktop
+```
+
+If you have already built the UI, register or update the menu entry without rebuilding. / 如果已构建界面，可直接注册或更新菜单入口，无需重新编译：
 
 ```bash
 ./fgreport kernelshark --install-desktop
@@ -110,7 +116,7 @@ The plugin defaults to an optimized `Release` build. For debugging, configure th
 
 上游改动和 uftrace 一样独立维护：构建时按 [`patches/kernelshark/series`](../../patches/kernelshark/series) 把补丁应用到源码副本。运行 `bash integrations/kernelshark/build.sh check` 可以只检查补丁，不编译 Qt。参见[补丁维护说明](../../patches/kernelshark/README.md)。
 
-Ubuntu 示例：先安装[原生解码库](../../docs/raw-input.cn.md#可选依赖)，再安装 KernelShark 的桌面构建依赖。若原生库装在私有路径，构建和运行时需保留对应的 `PKG_CONFIG_PATH`、`LD_LIBRARY_PATH`。
+Ubuntu 示例：先安装[原生解码库](../../docs/raw-input.cn.md#可选依赖)，再安装 KernelShark 的桌面构建依赖。若原生库装在私有路径，构建时按解码库的说明设置 `PKG_CONFIG_PATH`，并保留私有库目录供构建后的界面使用。
 
 建议使用 [`third_party/build.sh`](../../third_party/build.sh) 构建的解码库。它修复了部分截断记录打开失败时的崩溃，并避免 **Events → Info** 扫描同一 CPU 的相邻记录时反复回读同一页。已安装的系统库不会被替换。
 
@@ -118,6 +124,11 @@ Build the private decoder with `third_party/build.sh` to make sequential **Info*
 
 ```bash
 sudo apt-get install cmake libjson-c-dev freeglut3-dev libxmu-dev libxi-dev qtbase5-dev fonts-freefont-ttf
+```
+
+To build and register the application in one step, use [Application menu](#application-menu--应用菜单). To build without adding a desktop entry, use the commands below. / 构建并注册菜单请用[应用菜单](#application-menu--应用菜单)的一步命令；只构建、不修改菜单则运行：
+
+```bash
 git submodule update --init third_party/kernelshark
 bash integrations/kernelshark/build.sh
 ```
