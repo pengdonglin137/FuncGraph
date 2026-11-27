@@ -2997,6 +2997,13 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
         else
             model->shiftForward(step);
     });
+    require(graph->zoomToTimeRange(start + inset, end - inset), "could not reset the pan benchmark window");
+    const auto forwardStep = std::max(1, histo->n_bins / 128);
+    measure("pan-forward", [&](int) { model->shiftForward(forwardStep); });
+    if (!snapshot.isEmpty())
+        require(graph->grabFramebuffer().save(snapshot + QStringLiteral(".pan-forward-end.png")),
+                "could not save the panned timeline frame for comparison");
+    require(graph->zoomToTimeRange(start + inset, end - inset), "could not initialize the zoom benchmark window");
     measure("zoom", [&](int sample) {
         if (sample % 2)
             model->zoomOut(.25, histo->n_bins / 2);
@@ -3013,6 +3020,45 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
         bar->setValue(scrollStart + sample + 1);
         require(bar->value() == scrollStart + sample + 1, "could not advance the vertical scroll benchmark");
     }, false, 4);
+    const int trackStep = rowHeight + 1;
+    require(scrollStart + 15 * trackStep <= bar->maximum(), "dense fixture has no room to scroll across tracks");
+    bar->setValue(scrollStart);
+    measure("scroll-tracks", [&](int sample) {
+        const int offset = scrollStart + (sample + 1) * trackStep;
+        bar->setValue(offset);
+        require(bar->value() == offset, "could not advance the cross-track scroll benchmark");
+    }, false);
+    if (!snapshot.isEmpty())
+        require(graph->grabFramebuffer().save(snapshot + QStringLiteral(".scroll-tracks-end.png")),
+                "could not save the cross-track scroll frame for comparison");
+    const auto crossTrackFrame = graph->grabFramebuffer();
+    const int crossTrackEnd = bar->value();
+    bar->setValue(bar->maximum());
+    graph->grabFramebuffer();
+    bar->setValue(crossTrackEnd);
+    require(graph->grabFramebuffer() == crossTrackFrame,
+            "cross-track scroll and a direct jump painted different pixels at the same position");
+
+    bar->setValue(scrollStart);
+    graph->grabFramebuffer();
+    std::array<QImage, 6> crossPhaseFrames;
+    for (size_t step = 0; step < crossPhaseFrames.size(); ++step) {
+        bar->setValue(scrollStart + int(step + 1) * rowHeight);
+        crossPhaseFrames[step] = graph->grabFramebuffer();
+        require(!crossPhaseFrames[step].isNull(), "could not capture the cross-phase scroll frame");
+    }
+    for (size_t step = 0; step < crossPhaseFrames.size(); ++step) {
+        bar->setValue(bar->maximum());
+        graph->grabFramebuffer();
+        bar->setValue(scrollStart + int(step + 1) * rowHeight);
+        const auto jumped = graph->grabFramebuffer();
+        if (!snapshot.isEmpty() && jumped != crossPhaseFrames[step]) {
+            crossPhaseFrames[step].save(snapshot + QStringLiteral(".cross-phase-scroll.png"));
+            jumped.save(snapshot + QStringLiteral(".cross-phase-jump.png"));
+        }
+        require(jumped == crossPhaseFrames[step],
+                "cross-phase scroll and a direct jump painted different pixels at the same position");
+    }
     const auto compareScrollFrames = [&](const QString &label) {
         std::array<QImage, 4> scrolledFrames;
         for (size_t phase = 0; phase < scrolledFrames.size(); ++phase) {
