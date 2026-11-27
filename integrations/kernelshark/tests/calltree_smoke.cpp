@@ -5028,6 +5028,38 @@ void verifyEventInspection(KsMainWindow &window, const QString &trace)
 #endif
     openMenu(otherExit, true);
     require(visibleRange == std::make_pair(histo->min, histo->max), "reinspecting a visible call moved its viewport");
+#if defined(KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN) && defined(KS_HAS_EVENT_TOOLBAR_EXTENSION)
+    auto *callDetails = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+    auto *source = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-source"));
+    auto *sourceTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-source-tabs"));
+    auto *overviewTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    require(callDetails && source && sourceTabs && overviewTabs, "missing source reading controls for Events inspection");
+    const auto inspectSize = window.size();
+    for (const int width : {1440, 840}) {
+        window.showTraceDetailsTab(callDetails);
+        window.resize(width, inspectSize.height());
+        QApplication::processEvents();
+        auto *sourcePage = source->parentWidget();
+        auto *readingTabs = sourceTabs->isVisible() ? sourceTabs : overviewTabs;
+        require(readingTabs->indexOf(sourcePage) >= 0, "the source page did not follow the layout");
+        readingTabs->setCurrentWidget(sourcePage);
+        source->setFocus(Qt::OtherFocusReason);
+        require(source->isVisible() && source->hasFocus(), "could not start reading Source");
+        window.showTraceDetailsTab(view);
+        view->revealRow(otherExit);
+        table->setFocus(Qt::OtherFocusReason);
+        const auto range = std::make_pair(histo->min, histo->max);
+        QTest::keyClick(table, Qt::Key_Return);
+        require(source->isVisible() && source->hasFocus() && selected() == otherExit,
+                "Events Enter did not focus the remembered Source page");
+        QTest::keyClick(source, Qt::Key_Left, Qt::AltModifier);
+        require(view->isVisible() && table->hasFocus() && selected() == otherExit &&
+                range == std::make_pair(histo->min, histo->max), "Source round trip changed Events focus, row, or viewport");
+    }
+    window.resize(inspectSize);
+    QApplication::processEvents();
+    qInfo("PASS Events Source focus: remembered pane, exact row and return in wide and compact layouts");
+#endif
     openMenu(incomplete, true);
     require(tabs->currentIndex() == 0 && window.statusBar()->currentMessage().contains(QStringLiteral("no complete recorded call")),
             "an incomplete event was silently associated with a different call");
@@ -5217,6 +5249,36 @@ void verifyWaitInspection(KsMainWindow &window)
     waitFor([&] { return wait->isVisible() && selectedPid() == 42; }, "switch-in did not reopen the waiting task");
     require(selected() == in && badge->text() == QStringLiteral("Woken · runnable") &&
             markers->markerAPos() == out && markers->markerBPos() == in, "switch-in inspection moved markers or lost the exact event");
+#if defined(KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN) && defined(KS_HAS_EVENT_TOOLBAR_EXTENSION)
+    auto *waitDetails = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+    auto *waitSummaryTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-wait-summary-tabs"));
+    auto *waitEventTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-wait-event-tabs"));
+    require(waitDetails && waitSummaryTabs && waitEventTabs, "missing wait reading controls for Events inspection");
+    const auto inspectSize = window.size();
+    for (const int width : {1440, 840}) {
+        window.showTraceDetailsTab(waitDetails);
+        window.resize(width, inspectSize.height());
+        QApplication::processEvents();
+        auto *readingTabs = waitEventTabs->isVisible() ? waitEventTabs : waitSummaryTabs;
+        require(readingTabs->indexOf(events) >= 0, "the related events page did not follow the layout");
+        readingTabs->setCurrentWidget(events);
+        events->setFocus(Qt::OtherFocusReason);
+        require(events->isVisible() && events->hasFocus(), "could not start reading Related events");
+        window.showTraceDetailsTab(view);
+        view->revealRow(wake);
+        table->setFocus(Qt::OtherFocusReason);
+        const auto range = std::make_pair(histo->min, histo->max);
+        QTest::keyClick(table, Qt::Key_Return);
+        require(events->isVisible() && events->hasFocus() && selected() == wake,
+                "Events Enter did not focus the remembered Related events page");
+        QTest::keyClick(events, Qt::Key_Left, Qt::AltModifier);
+        require(view->isVisible() && table->hasFocus() && selected() == wake &&
+                range == std::make_pair(histo->min, histo->max), "Related events round trip changed Events focus, row, or viewport");
+    }
+    window.resize(inspectSize);
+    QApplication::processEvents();
+    qInfo("PASS Events Related events focus: remembered pane, exact row and return in wide and compact layouts");
+#endif
     QMenu taskMenu;
     const int stream = data->rows()[out]->stream_id;
     window.graphPtr()->prepareTaskContextMenu(&taskMenu, stream, 42);

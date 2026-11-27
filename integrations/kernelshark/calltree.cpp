@@ -1910,9 +1910,12 @@ public:
 
     void focusInspection()
     {
+        QWidget *page = nullptr;
         if (showingWait)
-            waitText->setFocus(Qt::OtherFocusReason);
-        else if (auto *page = overviewTabs->currentWidget())
+            page = (preferWaitEvents && waitEvents->isVisible()) || !waitText->isVisible() ? waitEvents : waitText;
+        else
+            page = lastFunctionPage && lastFunctionPage->isVisible() ? lastFunctionPage : overviewTabs->currentWidget();
+        if (page && page->isVisible())
             page->setFocus(Qt::OtherFocusReason);
     }
 
