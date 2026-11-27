@@ -233,9 +233,9 @@ In the **Events** table, select a supported event and press `Enter` or click **I
 
 在 **Events** 表格选中支持的事件后，按 `Enter` 或点 **Inspect**，即可查看调用或等待详情。对 `sched_switch`，可选择切出或切入的任务。只要 **Back to Events** 可用，就可以点击它或按 `Alt+←` 返回原来的事件行；如果该行已被筛选隐藏，则显示预览。即使刚从 **Find** 跳到结果，或焦点已移到时间轴，快捷键仍可用。返回时不改变搜索条件、时间轴视图或 A/B。
 
-首次展开任务时分批建立索引。切回某个任务会恢复该任务的 CPU、深度、纵向滚动位置和上次检查的函数或等待段，不改动水平时间范围、原始事件选择、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看位置仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
+首次展开任务时分批建立索引。切回任务会恢复该任务的 CPU、深度、时间轴纵向位置、上次检查的函数或等待段，以及当时打开的详情子页，例如 **Call Stack** 或 **Related events**。不会改动水平时间范围、原始事件选中行、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看状态仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
-The first visit indexes a task in batches. Returning restores that task's CPU and depth filters, vertical scroll position, and last inspected call or wait. It leaves the horizontal viewport, event list selection, A/B markers, and panel visibility unchanged. The cache holds up to three inactive task indexes within an estimated 64 MiB; view state survives index eviction. Reloading the trace clears both.
+The first visit indexes a task in batches. Returning restores that task's CPU and depth filters, vertical timeline position, last inspected call or wait, and detail tab, such as **Call Stack** or **Related events**. It leaves the horizontal viewport, event list selection, A/B markers, and panel visibility unchanged. The cache holds up to three inactive task indexes within an estimated 64 MiB; view state survives index eviction. Reloading the trace clears both.
 
 指针在轨道或标尺上移动时，竖向参考线跟随指针，标尺显示该像素列起点的时间（纳秒精度），不吸附到附近事件。拖选或移出绘图区后隐藏，不改变 A/B 标记。 The pointer guide spans the tracks, and the ruler shows the start time of the pointed-at column in nanosecond precision, without snapping to nearby events or changing A/B.
 
@@ -294,6 +294,8 @@ After a search result, **Inspect**, **Locate**, `F`, a slice double-click, **Fit
 在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。排序在后台进行，期间仍可按事件时间浏览或打开结果。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序结束后仍会高亮刚预览的结果；按 `Ctrl+Home` 可查看排序后的第一条。排序不改变匹配范围或 A/B 标记。
 
 Choose **Results → Order → Longest first** to put the longest calls or waits at the top. While sorting runs in the background, you can still browse and open results in trace order. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Sorting keeps the result you previewed with the arrow keys highlighted; press `Ctrl+Home` to preview the first row in the new order. Sorting does not change the matches or A/B markers.
+
+关闭列表或切回 **Trace time** 会停止未完成的排序；匹配结果不变时，可复用已排好的顺序。 Closing the list or switching back to **Trace time** stops unfinished sorting. A completed order is reused as long as the matches stay the same.
 
 按 `Esc` 收起 **Results** 后，再按 `↓` 会回到上次高亮的条目；如果已经用 **Next** 或 `F3` 跳到另一条匹配，列表会定位到新条目。重新打开列表本身不跳转时间轴。 After closing **Results** with `Esc`, press `↓` to resume where you left off. If you navigated to another match with **Next** or `F3`, the list highlights that match instead. Reopening the list does not move the timeline.
 

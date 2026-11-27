@@ -1685,7 +1685,7 @@ public:
         taskMetric = addMetric(contextMetrics, "Task / PID", "task", true);
         headerLayout->addWidget(summary);
         phaseControls = new QWidget(header);
-        auto *phaseStrip = new QVBoxLayout(phaseControls);
+        phaseStrip = new QVBoxLayout(phaseControls);
         phaseStrip->setContentsMargins(10, 0, 10, 6);
         phaseStrip->setSpacing(3);
         waitPhases = new WaitPhases(phaseControls);
@@ -2013,6 +2013,7 @@ public:
         if (!name.isEmpty())
             loadPresets();
     }
+#endif
 
     QString readingPage(bool wait) const
     {
@@ -2039,7 +2040,6 @@ public:
             return;
         }
     }
-#endif
 
     void clear()
     {
@@ -2331,8 +2331,8 @@ private:
         const bool blocked = wait.state == Blocked;
         const auto state = waitStateName(wait.state);
         const QColor beforeColor(blocked ? "#9aa3ad" : "#f2c14e"), afterColor("#a6ccad");
-        title->setText(QStringLiteral("Off-CPU interval"));
-        title->setToolTip({});
+        title->setText(QStringLiteral("Off-CPU"));
+        title->setToolTip(QStringLiteral("Off-CPU interval"));
         elapsedMetric->setText(duration(double(in->ts - out->ts)));
         taskMetric->setText(taskLabel);
         taskMetric->setToolTip(taskLabel.toHtmlEscaped());
@@ -2391,7 +2391,7 @@ private:
     {
         showingWokenPhase = wait.wake >= 0 && (row == wait.wake || row == wait.in);
         const QColor color(showingWokenPhase ? "#a6ccad" : wait.state == Blocked ? "#9aa3ad" : "#f2c14e");
-        showBadge(showingWokenPhase ? QStringLiteral("Woken · runnable") : waitStateName(wait.state), color,
+        showBadge(showingWokenPhase ? wokenBadge() : waitStateName(wait.state), color,
                   QStringLiteral("Selected phase"));
         if (wait.wake >= 0)
             (showingWokenPhase ? afterWake : beforeWake)->setChecked(true);
@@ -2417,6 +2417,7 @@ private:
         waitEvents->setAccessibleDescription({});
     }
 
+    static QString wokenBadge() { return QStringLiteral("Woken · runnable"); }
     static constexpr auto sourceTab = "Source";
     static constexpr auto waitEventsTab = "Related events";
     static constexpr int tabPadding = 12, tabMargin = 2;
@@ -2709,7 +2710,11 @@ private:
         if (object == header && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)) {
             const auto margins = headerBar->contentsMargins();
             const int available = header->contentsRect().width() - margins.left() - margins.right();
-            const int inlineWidth = headerIdentity->sizeHint().width() + headerBar->spacing() + headerActions->sizeHint().width();
+            int inlineWidth = headerIdentity->sizeHint().width() + headerBar->spacing() + headerActions->sizeHint().width();
+            if (showingWait && !phaseControls->isHidden()) {
+                const auto font = contextBadge->fontMetrics();
+                inlineWidth += std::max(0, font.horizontalAdvance(wokenBadge()) - font.horizontalAdvance(contextBadge->text()));
+            }
             const auto direction = !headerActions->isEmpty() && inlineWidth > available
                 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
             if (direction != headerBar->direction())
@@ -2798,6 +2803,8 @@ private:
             layout()->setSpacing(shortPane ? 4 : 8);
             headerBar->setContentsMargins(11, shortPane ? 3 : 5, 9, shortPane ? 3 : 5);
             metrics->setContentsMargins(11, shortPane ? 3 : 4, 11, shortPane ? 3 : 5);
+            phaseStrip->setContentsMargins(10, 0, 10, shortPane ? 3 : 6);
+            phaseStrip->setSpacing(shortPane ? 2 : 3);
             returnValue->setMinimumWidth(shortPane ? 0 : regularReturnWidth);
         }
         constexpr int inlineSpacing = 7;
@@ -2819,13 +2826,19 @@ private:
             stacked[group] += padding + std::max(captionWidth, valueWidth);
             beside[group] += padding + captionWidth + inlineSpacing + valueWidth;
         }
-        const bool wrap = stacked[0] + stacked[1] > available;
+        auto *taskCaption = taskMetric->parentWidget()->layout()->itemAt(0)->widget();
+        const int inlineWidth = beside[0] + beside[1];
+        const int withoutTaskCaption = inlineWidth - taskCaption->sizeHint().width() - inlineSpacing;
+        const bool compactWait = showingWait && inlineWidth > available && withoutTaskCaption <= available;
+        const bool wrap = !compactWait && stacked[0] + stacked[1] > available;
         const auto direction = wrap ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
         if (metrics->direction() != direction) {
             metrics->setDirection(direction);
             metrics->setSpacing(wrap ? 4 : 0);
         }
-        const bool useInline = shortPane && (wrap ? std::max(beside[0], beside[1]) : beside[0] + beside[1]) <= available;
+        taskCaption->setVisible(!compactWait);
+        const bool useInline = compactWait ||
+            ((shortPane || showingWait) && (wrap ? std::max(beside[0], beside[1]) : inlineWidth) <= available);
         if (useInline == inlineSummary)
             return;
         inlineSummary = useInline;
@@ -3502,6 +3515,7 @@ private:
     QTabWidget *overviewTabs, *sourceTabs, *waitSummaryTabs, *waitEventTabs;
     WaitPhases *waitPhases;
     QWidget *phaseControls;
+    QVBoxLayout *phaseStrip;
     QPushButton *beforeWake, *afterWake;
     QTextBrowser *text, *context, *stack, *callees, *waitText, *waitEvents;
     QWidget *calleesPage, *calleeNavigation;
@@ -4390,6 +4404,7 @@ public:
 #if defined(KS_HAS_EVENT_TOOLBAR_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
         delete inspectButton.data();
 #endif
+        cancelDurationRanking();
         if (rankWorker) {
             rankWorker->disconnect(this);
             rankWorker->wait();
@@ -4541,6 +4556,7 @@ private:
         int cpuId, depthLimit;
         std::optional<int> scrollOffset;
         std::optional<Inspection> inspection;
+        QString readingPage;
     };
 
 #ifdef KS_HAS_SESSION_EXTENSIONS
@@ -4993,6 +5009,7 @@ private:
             updateResultSummary(index);
         });
         connect(resultsOrder, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateResultOrder(); });
+        resultsPopup->installEventFilter(this);
     }
 
     void updateResultSummary(const QModelIndex &index)
@@ -5081,6 +5098,8 @@ private:
     void updateResultOrder(bool opening = false)
     {
         const bool duration = isDurationOrder();
+        if (!duration)
+            cancelDurationRanking();
         const bool ranking = duration && !rankedOrder && matches.size() > 1;
         const bool nextOrder = duration && bool(rankedOrder);
         const bool orderChanged = appliedDurationOrder != nextOrder;
@@ -5113,6 +5132,16 @@ private:
         resultsTable->scrollTo(index, QAbstractItemView::PositionAtCenter);
     }
 
+    void cancelDurationRanking()
+    {
+        rankTimer.stop();
+        rankingInput.reset();
+        if (rankWorker) {
+            ++rankingRevision;
+            rankWorker->requestInterruption();
+        }
+    }
+
     void collectDurationRanks()
     {
         QElapsedTimer budget;
@@ -5128,9 +5157,21 @@ private:
             return;
         }
         const auto ranking = std::exchange(rankingInput, {});
-        const auto revision = resultRevision;
+        const auto revision = rankingRevision;
         rankWorker = QThread::create([ranking] {
-            std::sort(ranking->begin(), ranking->end(), rankBefore);
+            auto *thread = QThread::currentThread();
+            if (thread->isInterruptionRequested())
+                return;
+            struct Interrupted {};
+            size_t comparisons = 0;
+            try {
+                std::sort(ranking->begin(), ranking->end(), [&](const RankedMatch &left, const RankedMatch &right) {
+                    if (++comparisons % 4096 == 0 && thread->isInterruptionRequested())
+                        throw Interrupted{};
+                    return rankBefore(left, right);
+                });
+            } catch (const Interrupted &) {
+            }
         });
         rankWorker->setParent(this);
         rankWorker->setObjectName(QStringLiteral("funcgraph-timeline-duration-worker"));
@@ -5138,7 +5179,7 @@ private:
             auto *worker = std::exchange(rankWorker, nullptr);
             worker->wait();
             delete worker;
-            if (revision == resultRevision)
+            if (revision == rankingRevision)
                 rankedOrder = ranking;
             if (resultsPopup->isVisible() && isDurationOrder())
                 updateResultOrder();
@@ -5282,11 +5323,9 @@ private:
         previewedResult.reset();
         resultsAction->setEnabled(false);
         resultsModel->setCount(0);
-        rankTimer.stop();
-        rankingInput.reset();
+        cancelDurationRanking();
         appliedDurationOrder = false;
         rankedOrder.reset();
-        ++resultRevision;
         matches.clear();
         matchingSymbols.clear();
         matchPosition.reset();
@@ -5947,7 +5986,11 @@ private:
     {
         if (!indexed)
             return;
-        TaskView view{cpu->currentData().toInt(), depth->currentData().toInt(), std::nullopt, lastInspection};
+        TaskView view{cpu->currentData().toInt(), depth->currentData().toInt(), std::nullopt, lastInspection, {}};
+#ifdef KS_HAS_TRACE_DETAILS
+        if (view.inspection)
+            view.readingPage = details->readingPage(view.inspection->wait);
+#endif
 #ifdef KS_HAS_TASK_EXTENSION_GEOMETRY
         const auto previous = taskViews.constFind(qMakePair(stream, pid));
         if (previous != taskViews.cend())
@@ -6016,12 +6059,12 @@ private:
         if (key.first < 0 || key.second < 0)
             return {};
         rememberTaskView();
-        auto view = taskViews.value(key, TaskView{-1, allLevels, {}, {}});
+        auto view = taskViews.value(key, TaskView{-1, allLevels, {}, {}, {}});
         auto inspection = sessionTask ? sessionInspection : std::nullopt;
         if (indexed && view.inspection)
             inspection = SessionInspection{view.inspection->eventRow, view.inspection->intervalRow,
                                            view.inspection->wait, details->isVisibleTo(window),
-                                           details->readingPage(view.inspection->wait)};
+                                           view.readingPage};
         view.inspection.reset();
         return WorkspaceView{key, view, inspection};
     }
@@ -6127,7 +6170,7 @@ private:
         }
         if (streamId < 0)
             return;
-        TaskView view{state.value(QStringLiteral("cpu")).toInt(-1), state.value(QStringLiteral("depth")).toInt(allLevels), {}, {}};
+        TaskView view{state.value(QStringLiteral("cpu")).toInt(-1), state.value(QStringLiteral("depth")).toInt(allLevels), {}, {}, {}};
         if (state.value(QStringLiteral("scroll")).isDouble())
             view.scrollOffset = state.value(QStringLiteral("scroll")).toInt();
         WorkspaceView workspace{qMakePair(streamId, taskId), view, {}};
@@ -6213,7 +6256,7 @@ private:
         return row == wait->out || row == wait->reason || (wait->wake < 0 && row == wait->in);
     }
 
-    void restoreInspection(const Inspection &inspection)
+    void restoreInspection(const Inspection &inspection, [[maybe_unused]] const QString &readingPage = {})
     {
         [[maybe_unused]] const Wait *wait = nullptr;
         if (inspection.wait) {
@@ -6232,6 +6275,7 @@ private:
             details->inspectWait(*wait, inspection.eventRow, task->currentText(), describeSwitchOut(callAtSwitchOut(wait->out)), false);
         else
             details->inspect(calls, inspection.intervalRow, false, false);
+        details->restoreReadingPage(readingPage, inspection.wait);
         updateInspectionFilterHint();
 #endif
     }
@@ -6534,7 +6578,7 @@ private:
 #else
         if (view && view->inspection)
 #endif
-            restoreInspection(*view->inspection);
+            restoreInspection(*view->inspection, view->readingPage);
 #ifdef KS_HAS_TRACE_DETAILS
         finishEventInspection();
 #endif
@@ -8253,6 +8297,11 @@ private:
             }
             return false;
         }
+        if (watched == resultsPopup) {
+            if (event->type() == QEvent::Hide)
+                cancelDurationRanking();
+            return false;
+        }
         if (watched == resultsTable || watched == resultsOrder) {
             if (event->type() == QEvent::KeyPress) {
                 auto *key = static_cast<QKeyEvent *>(event);
@@ -8431,7 +8480,7 @@ private:
     QAction *findAction, *previousMatch, *nextMatch, *resultsAction, *rescheduleMarkers, *refreshSearchView;
     QAction *returnView, *reportAction;
     QToolButton *returnViewButton, *reportButton;
-    QFrame *resultsPopup;
+    QFrame *resultsPopup = nullptr;
     QWidget *resultsOrderBar;
     QComboBox *resultsOrder = nullptr;
     QLabel *rankStatus;
@@ -8440,7 +8489,7 @@ private:
     SearchResultsModel *resultsModel;
     QTimer searchTimer, rankTimer;
     QThread *rankWorker = nullptr;
-    quint64 resultRevision = 0;
+    quint64 rankingRevision = 0;
     std::optional<size_t> previewedResult;
     bool appliedDurationOrder = false, restoringResultOrder = false;
     std::shared_ptr<DurationOrder> rankingInput;

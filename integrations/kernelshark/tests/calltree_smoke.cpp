@@ -34,11 +34,13 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QProcess>
 #include <QProgressBar>
 #include <QSignalBlocker>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QSemaphore>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -2746,8 +2748,12 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
 #ifdef KS_HAS_TRACE_DETAILS
     auto *detailTabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
     auto *detailTitle = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
-    require(detailTabs && detailTitle && detailTitle->isVisible() && detailTitle->text() == QStringLiteral("child"),
+    auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    auto *stackPage = window.findChild<QWidget *>(QStringLiteral("funcgraph-call-stack-page"));
+    require(detailTabs && detailTitle && overview && stackPage && detailTitle->isVisible() && detailTitle->text() == QStringLiteral("child"),
             "the initial child inspection did not appear in details");
+    overview->setCurrentWidget(stackPage);
+    require(stackPage->isVisible(), "could not open Call Stack before changing tasks");
     detailTabs->setCurrentIndex(0);
 #endif
 #ifdef KS_HAS_TASK_EXTENSION_GEOMETRY
@@ -2801,8 +2807,8 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
 #ifdef KS_HAS_TRACE_DETAILS
     require(detailTabs->currentIndex() == 0, "restoring an inspection switched away from Events");
     detailTabs->setCurrentIndex(2);
-    require(detailTitle->isVisible() && detailTitle->text() == QStringLiteral("child"),
-            "cached task did not restore the inspected call");
+    require(detailTitle->isVisible() && detailTitle->text() == QStringLiteral("child") && stackPage->isVisible(),
+            "cached task did not restore the inspected call and its Call Stack page");
 #endif
     waitFor([&] { return searchStatus->text() == QStringLiteral("1 matching call"); }, "revisited task could not search cached symbols");
     require(query->text() == QStringLiteral("child"), "switching tasks reset the search query");
@@ -2820,8 +2826,8 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
     require(cpus->currentData().toInt() == 0 && depth->currentData().toInt() == 4 && reveals == 0 && status->text() == summary,
             "evicting the call index also discarded saved task filters or changed the event selection");
 #ifdef KS_HAS_TRACE_DETAILS
-    require(detailTitle->isVisible() && detailTitle->text() == QStringLiteral("child"),
-            "rebuilding a task index did not restore the inspected call");
+    require(detailTitle->isVisible() && detailTitle->text() == QStringLiteral("child") && stackPage->isVisible(),
+            "rebuilding a task index did not restore the inspected call and its Call Stack page");
 #endif
     selectTask(taskIndex(54), true);
     selectTask(mainIndex, true);
@@ -2861,7 +2867,7 @@ void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, Revis
     selectTask(taskIndex(54), false);
     finish();
     QObject::disconnect(revealConnection);
-    qInfo("PASS task revisit: per-task filters, scroll and inspected call, fixed time range and markers, index eviction and reload");
+    qInfo("PASS task revisit: per-task filters, scroll, call and detail page, fixed time range and markers, index eviction and reload");
 }
 
 #ifdef KS_HAS_TRACE_DETAILS
@@ -3444,6 +3450,30 @@ void verifySearchReturnToEvents(KsMainWindow &window, QAction *find, QLineEdit *
 }
 #endif
 
+class RankWorkerProbe : public QObject {
+public:
+    int launches = 0;
+    bool pauseNext = false;
+    QPointer<QThread> worker;
+    QSemaphore gate;
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::ChildAdded) {
+            if (auto *thread = qobject_cast<QThread *>(static_cast<QChildEvent *>(event)->child())) {
+                ++launches;
+                if (pauseNext) {
+                    pauseNext = false;
+                    worker = thread;
+                    connect(thread, &QThread::started, this, [this] { gate.acquire(); }, Qt::DirectConnection);
+                }
+            }
+        }
+        return false;
+    }
+};
+
 void verifyWaitSearch(KsMainWindow &window, bool dense)
 {
     const auto *data = window.traceDataStore();
@@ -3574,6 +3604,10 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         require(revealed == longestOut, "the first ranked row did not resolve to the earliest longest wait");
         cpu->setCurrentIndex(cpu->findData(-1));
         expect(QStringLiteral("%1 matching waits").arg(total));
+        RankWorkerProbe ranking;
+        auto *timeline = window.findChild<QObject *>(QStringLiteral("funcgraph-timeline-controls"));
+        require(timeline, "missing the duration worker owner");
+        timeline->installEventFilter(&ranking);
         results->trigger();
         require(ordering->isVisible(), "changing CPU reused an old duration ranking");
         QApplication::sendEvent(table, &home);
@@ -3581,13 +3615,22 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         QApplication::sendEvent(table, &enter);
         require(!table->isVisible() && revealed == 0,
                 "activating an unsorted visible row did not select the chronological event");
+        QTest::qWait(120);
+        require(!ranking.launches, "duration ranking started after the popup closed");
+
         results->trigger();
         auto *popup = order->window();
         require(popup->isVisible(), "results popup could not reopen after invalidation");
-        waitFor([&] { return window.findChild<QThread *>(QStringLiteral("funcgraph-timeline-duration-worker")) || ordering->isHidden(); },
-                "large ranking did not start a worker or complete");
+        order->setCurrentIndex(0);
+        QTest::qWait(120);
+        require(!ranking.launches && ordering->isHidden(), "duration ranking started after switching to trace time");
+        ranking.pauseNext = true;
+        order->setCurrentIndex(1);
+        waitFor([&] { return ranking.worker && ranking.worker->isRunning(); }, "large ranking did not start a worker");
         cpu->setCurrentIndex(cpu->findData(1));
-        require(!popup->isVisible(), "changing CPU did not dismiss ranked results");
+        const bool interrupted = ranking.worker && ranking.worker->isInterruptionRequested();
+        ranking.gate.release();
+        require(!popup->isVisible() && interrupted, "changing CPU did not dismiss results and interrupt the active ranking");
         expect(QStringLiteral("%1 matching waits").arg(totals[1]));
         results->trigger();
         waitFor([&] { return ordering->isHidden(); }, "ranking did not recover after a filter change");
@@ -8126,6 +8169,7 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
             afterWake->contentsRect().width() >= afterWake->fontMetrics().horizontalAdvance(afterWake->text()) + 12;
     }, "shared phase controls did not fit beside each other in the narrow window");
     const auto eventsPhaseViewport = std::make_pair(phaseHisto->min, phaseHisto->max);
+    const int eventScroll = events->verticalScrollBar()->value();
     afterWake->setFocus(Qt::TabFocusReason);
     waitFor([&] { return afterWake->hasFocus(); }, "Related events could not reach the phase buttons by keyboard");
     QTest::keyClick(afterWake, Qt::Key_Space);
@@ -8143,24 +8187,48 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
             return false;
         for (auto *label : metrics->findChildren<QLabel *>()) {
             if (label->isVisible() && (label->contentsRect().height() < label->fontMetrics().height() ||
+                label->contentsRect().width() < label->fontMetrics().horizontalAdvance(label->text()) ||
                 !metrics->rect().contains(QRect(label->mapTo(metrics, QPoint()), label->size()))))
                 return false;
         }
         return true;
     }, "the narrow shared header clipped the title or a metric");
+    const auto wakeMarks = events->extraSelections();
+    require(wakeMarks.size() == 1 && events->viewport()->rect().contains(events->cursorRect(wakeMarks.front().cursor)) &&
+            events->verticalScrollBar()->value() == eventScroll,
+            "the highlighted wake-up was below the visible Related events rows or the pane scrolled to reveal it");
     if (const auto preview = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !preview.isEmpty()) {
         require(window.screen()->grabWindow(window.winId()).save(preview + QStringLiteral(".compact.png")),
                 "failed to save compact wait details screenshot");
     }
+    for (const auto *eventName : {"Switch out", "Blocked reason", "Wake-up", "Switch in"}) {
+        const auto eventLabel = events->document()->find(QString::fromLatin1(eventName));
+        const auto eventRect = events->cursorRect(eventLabel);
+        if (eventLabel.isNull() || !events->viewport()->rect().contains(eventRect)) {
+            qWarning() << eventName << eventRect << events->viewport()->rect();
+            require(false, "an event was below the visible rows in the compact Related events pane");
+        }
+    }
+    window.resize(450, wide.height());
+    QTest::qWait(40);
+    const auto eventViewportRect = [details, events] {
+        auto *viewport = events->viewport();
+        return QRect(viewport->mapTo(details, QPoint()), viewport->size());
+    };
+    const auto viewportBeforePhase = eventViewportRect();
+    const int scrollBeforePhase = events->verticalScrollBar()->value();
     QTest::mouseClick(beforeWake, Qt::LeftButton);
+    QTest::qWait(40);
     require(events->isVisible() && beforeWake->isChecked() && badge->text() == QStringLiteral("Blocked") &&
             highlightedEvent() == (hasReason ? QStringLiteral("Blocked reason") : QStringLiteral("Switch out")) &&
             events->document()->revision() == eventRevision && selected() == in &&
             markersBeforePhase == std::make_pair(markerState->markerAPos(), markerState->markerBPos()),
             "returning to the blocked phase lost Related events or changed the raw selection");
+    require(eventViewportRect() == viewportBeforePhase && events->verticalScrollBar()->value() == scrollBeforePhase,
+            "changing the wait badge near the header wrap boundary moved Related events");
     window.resize(840, wide.height());
     waitFor([&] { return window.width() == 840 && events->isVisible(); }, "widening the compact layout lost Related events");
-    qInfo("PASS shared wait phase controls: Related events stays open across mouse and keyboard switches");
+    qInfo("PASS shared wait phase controls: all four event rows visible and stable layout during phase switches");
 
     window.activateWindow();
     events->setFocus(Qt::TabFocusReason);
@@ -8284,6 +8352,23 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     markPhase(wake, in);
     qInfo("PASS wait slice menu: exact original event and no fabricated reason");
     qInfo("PASS wait interval markers: switch-out to wake and wake to switch-in without moving the view or selection");
+    window.resize(840, wide.height());
+    window.showTraceDetailsTab(details);
+    waitFor([&] { return waitTabs->indexOf(events) >= 0; }, "Related events did not enter the compact tab layout");
+    waitTabs->setCurrentWidget(events);
+    require(events->isVisible(), "could not open Related events before changing tasks");
+    window.showTraceDetailsTab(window.viewPtr());
+    const auto beforeTaskSwitch = std::make_pair(histo->min, histo->max);
+    tasks->setCurrentIndex(peerTask);
+    waitFor(emptyReady, "peer task did not become ready before revisiting a wait");
+    tasks->setCurrentIndex(originalTask);
+    require(window.viewPtr()->isVisible() && selected() == selectedEvent && markers->markerAPos() == wake &&
+            markers->markerBPos() == in && beforeTaskSwitch == std::make_pair(histo->min, histo->max),
+            "returning to the wait task changed Events, the viewport, or markers");
+    window.showTraceDetailsTab(details);
+    require(events->isVisible() && badge->text() == QStringLiteral("Blocked"),
+            "revisiting a wait task forgot its Related events page or the inspected phase");
+    qInfo("PASS wait task revisit: Related events and inspected phase restored without switching away from Events");
     qInfo("PASS selection details: blocked and runnable phases, %s reason, collapsed panel and event navigation",
           hasReason ? "recorded" : "unknown");
 }
