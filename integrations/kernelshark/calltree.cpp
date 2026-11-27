@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <sys/stat.h>
 #include <tuple>
 #include <utility>
@@ -82,6 +83,7 @@
 #include <QTreeWidgetItemIterator>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QVector>
 #include <QtMath>
 
 #include "KsMainWindow.hpp"
@@ -1033,18 +1035,30 @@ QString waitStateName(WaitState state)
     return {};
 }
 
-QString eventDetails(tep_event *event, tep_record *record)
-{
+class WaitEventText {
+public:
+    WaitEventText() { trace_seq_init(&sequence); }
+    ~WaitEventText() { trace_seq_destroy(&sequence); }
+    WaitEventText(const WaitEventText &) = delete;
+    WaitEventText &operator=(const WaitEventText &) = delete;
+
+    std::string_view format(tep_event *event, tep_record *record)
+    {
+        if (sequence.state != TRACE_SEQ__GOOD)
+            return {};
+        trace_seq_reset(&sequence);
+        const auto flags = event->flags;
+        event->flags |= TEP_EVENT_FL_NOHANDLE;
+        tep_print_event(event->tep, &sequence, record, "%s", TEP_PRINT_INFO);
+        event->flags = flags;
+        if (sequence.state != TRACE_SEQ__GOOD || !sequence.len)
+            return {};
+        return {sequence.buffer, sequence.len};
+    }
+
+private:
     trace_seq sequence;
-    trace_seq_init(&sequence);
-    const auto flags = event->flags;
-    event->flags |= TEP_EVENT_FL_NOHANDLE;
-    tep_print_event(event->tep, &sequence, record, "%s", TEP_PRINT_INFO);
-    event->flags = flags;
-    const QString text = QString::fromLocal8Bit(sequence.buffer);
-    trace_seq_destroy(&sequence);
-    return text;
-}
+};
 
 struct SchedulingEvents {
     int sw = -1, waking = -1, wakeup = -1, wakeNew = -1, reason = -1;
@@ -1125,6 +1139,7 @@ private:
     SchedulingEvents events;
     tep_event *switchEvent = nullptr;
     tep_format_field *previousPid = nullptr, *nextPid = nullptr;
+    WaitEventText eventText;
     WaitIndex result;
     Wait waiting;
 };
@@ -1193,15 +1208,21 @@ void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_reco
         result.partial = true;
     waiting = {};
     waiting.out = row;
-    const auto state = eventDetails(switchEvent, record).section(QStringLiteral("prev_state="), 1).section(QLatin1Char(' '), 0, 0);
-    if (state.isEmpty()) {
+    constexpr std::string_view stateField = "prev_state=";
+    const auto text = eventText.format(switchEvent, record);
+    const auto statePos = text.find(stateField);
+    auto state = statePos == text.npos ? std::string_view{} : text.substr(statePos + stateField.size());
+    const auto end = state.find(' ');
+    state = state.substr(0, end);
+    state = state.substr(0, state.find(stateField));
+    if (state.empty()) {
         waiting = {};
         result.partial = true;
-    } else if (state == QStringLiteral("R+")) {
+    } else if (state == "R+") {
         waiting.state = Preempted;
-    } else if (state == QStringLiteral("R")) {
+    } else if (state == "R") {
         waiting.state = Runnable;
-    } else if (state.contains(QLatin1Char('Z')) || state.contains(QLatin1Char('X'))) {
+    } else if (state.find_first_of("ZX") != state.npos) {
         waiting = {};
     }
 }
@@ -1251,7 +1272,8 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
         return;
     if (id == events.reason && waiting.reason < 0 && waiting.wake < 0) {
         waiting.reason = row;
-        const auto details = eventDetails(event, record.get());
+        const auto text = eventText.format(event, record.get());
+        const auto details = QString::fromLocal8Bit(text.data(), int(text.size()));
         waiting.where = details.section(QStringLiteral("caller="), 1).trimmed().section(QLatin1Char(' '), 0, 0);
         if (waiting.where == QStringLiteral("0x0") || waiting.where == QStringLiteral("(null)") ||
             waiting.where == QStringLiteral("(nil)") || waiting.where == QStringLiteral("0"))
@@ -3626,6 +3648,14 @@ public:
     explicit Timeline(KsMainWindow *window) : QObject(window), window(window), graph(window->graphPtr()->glPtr())
     {
         setObjectName(QString::fromLatin1(timelineName));
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+        toolbarToggle = new QAction(QStringLiteral("FuncGraph"), this);
+        toolbarToggle->setObjectName(QStringLiteral("funcgraph-timeline-toggle"));
+        toolbarToggle->setCheckable(true);
+        syncToolbarToggle();
+        window->graphPtr()->addTimelineToolbarAction(toolbarToggle);
+        connect(toolbarToggle, &QAction::triggered, this, &Timeline::toggle);
+#endif
 #ifdef KS_HAS_TRACE_DETAILS
         details = new FunctionDetails(window, displayPreferences, [this](ssize_t row) { return revealStackFrame(row); },
                                       [this] { focusInspection(InspectionFocus::Locate); }, [this] { showFilteredInspection(); },
@@ -3960,6 +3990,7 @@ public:
 #endif
         connect(window, &KsMainWindow::traceRowsLoading, this, [this] {
             loading = true;
+            syncToolbarToggle();
 #ifdef KS_HAS_SESSION_EXTENSIONS
             sessionTask.reset();
             sessionInspection.reset();
@@ -3982,6 +4013,7 @@ public:
         });
         connect(window, &KsMainWindow::traceRowsLoaded, this, [this] {
             loading = false;
+            syncToolbarToggle();
 #ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
             restoreAppendView();
 #endif
@@ -4057,8 +4089,10 @@ public:
                                                     : stream == streamId && pid == taskId);
     }
 
-    void toggleFromMenu()
+    void toggle()
     {
+        if (loading || window->traceDataStore()->size() <= 0)
+            return;
         if (enabled) {
             close();
             return;
@@ -4087,6 +4121,7 @@ public:
         pendingEvent = event;
 #endif
         enabled = true;
+        syncToolbarToggle();
 #ifdef KS_HAS_TRACE_DETAILS
         details->loadPresets();
 #endif
@@ -4109,6 +4144,15 @@ public:
     }
 
 private:
+    void syncToolbarToggle()
+    {
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+        toolbarToggle->setEnabled(!loading && window->traceDataStore()->size() > 0);
+        toolbarToggle->setChecked(enabled);
+        toolbarToggle->setToolTip(enabled ? QStringLiteral("Collapse FuncGraph Timeline") : QStringLiteral("Expand FuncGraph Timeline"));
+#endif
+    }
+
     enum class Phase { Idle, Discover, Read, Prepare };
     enum class TimelineNotice { Hidden, Progress, Empty };
     enum SearchMode { SearchCalls, SearchReschedule, SearchEntry, SearchReturn,
@@ -4126,8 +4170,7 @@ private:
     struct Slice {
         int64_t startTime, endTime;
         ssize_t entry, end;
-        QString name, label;
-        uint32_t hash;
+        int symbol;
         CallContext context;
         uint8_t rescheduleSamples;
     };
@@ -4138,7 +4181,34 @@ private:
     };
 
     struct Symbol { QString name, label; uint32_t hash; };
-    using Symbols = QHash<unsigned long long, Symbol>;
+    struct Symbols {
+        QVector<Symbol> entries;
+        QHash<unsigned long long, int> byAddress;
+
+        int id(unsigned long long address) const { return byAddress.value(address, -1); }
+
+        const Symbol *find(unsigned long long address) const
+        {
+            const int index = id(address);
+            return index < 0 ? nullptr : &entries.at(index);
+        }
+
+        int append(unsigned long long address, Symbol symbol)
+        {
+            const int index = entries.size();
+            entries.append(std::move(symbol));
+            byAddress.insert(address, index);
+            return index;
+        }
+
+        size_t bytes() const
+        {
+            return size_t(entries.capacity()) * sizeof(Symbol) + size_t(byAddress.capacity()) * sizeof(void *) +
+                size_t(byAddress.size()) * (sizeof(unsigned long long) + sizeof(int) + 4 * sizeof(void *));
+        }
+    };
+
+    const Symbol &symbolFor(const Slice &slice) const { return symbols.entries.at(slice.symbol); }
 
     struct Inspection {
         ssize_t eventRow, intervalRow;
@@ -5054,8 +5124,8 @@ private:
         const auto *entry = rows[candidate.row];
         switch (column) {
         case SearchResultsModel::Function: {
-            const auto symbol = symbols.constFind(candidate.call.address);
-            return symbol == symbols.cend() ? QStringLiteral("0x%1").arg(candidate.call.address, 0, 16)
+            const auto *symbol = symbols.find(candidate.call.address);
+            return !symbol ? QStringLiteral("0x%1").arg(candidate.call.address, 0, 16)
                 : rawName ? symbol->name : symbol->label;
         }
         case SearchResultsModel::Time: return traceTimestamp(entry->ts);
@@ -5082,10 +5152,11 @@ private:
             finishSearch();
             return;
         }
-        if (!searchRefinement && !waitMode && searchPosition == searchBegin && !searchText.isEmpty() && symbols.size() <= indexBatchRows) {
+        if (!searchRefinement && !waitMode && searchPosition == searchBegin && !searchText.isEmpty() &&
+            symbols.entries.size() <= indexBatchRows) {
             std::optional<uint32_t> matchingHash;
             bool multipleHashes = false;
-            for (const auto &symbol : std::as_const(symbols)) {
+            for (const auto &symbol : std::as_const(symbols.entries)) {
                 if (!matchesFunctionName(symbol.name))
                     continue;
                 if (matchingHash && *matchingHash != symbol.hash) {
@@ -5143,9 +5214,8 @@ private:
                 }
                 auto match = matchingSymbols.constFind(call.address);
                 if (match == matchingSymbols.cend()) {
-                    const auto symbol = symbols.constFind(call.address);
-                    match = matchingSymbols.insert(call.address, symbol != symbols.cend() &&
-                        matchesFunctionName(symbol->name));
+                    const auto *symbol = symbols.find(call.address);
+                    match = matchingSymbols.insert(call.address, symbol && matchesFunctionName(symbol->name));
                 }
                 if (*match)
                     matches.push_back(position);
@@ -5325,6 +5395,7 @@ private:
         sessionInspection.reset();
 #endif
         enabled = false;
+        syncToolbarToggle();
 #ifdef KS_HAS_TRACE_DETAILS
         pendingEvent.reset();
         clearWaitReturn();
@@ -5500,7 +5571,7 @@ private:
         callScanner.reset();
         waitScanner.reset();
         indexRanges.clear();
-        symbols.clear();
+        symbols = {};
         indexCpus.clear();
         indexStringBytes = 0;
 #ifdef KS_HAS_TRACE_DETAILS
@@ -5618,6 +5689,7 @@ private:
         sessionInspection = workspace.inspection;
         taskViews.insert(workspace.key, workspace.task);
         enabled = true;
+        syncToolbarToggle();
         controls->show();
     }
 
@@ -5826,8 +5898,7 @@ private:
         size_t bytes = sizeof(RecentTask) + indexStringBytes + calls.calls.capacity() * sizeof(Call) +
             calls.blocks.capacity() * sizeof(CallBlock) +
             calls.rescheduleOrder.capacity() * sizeof(RescheduleReference) +
-            waits.bytes() + size_t(symbols.capacity()) * sizeof(void *) +
-            size_t(symbols.size()) * (sizeof(unsigned long long) + sizeof(QPair<QString, uint32_t>) + 4 * sizeof(void *)) +
+            waits.bytes() + symbols.bytes() +
             size_t(indexCpus.size()) * 64 + size_t(calls.streams.size()) * (sizeof(StreamEvents) + 64);
         for (const auto &lane : lanes) {
             bytes += sizeof(lane) + 4 * sizeof(void *) + lane.second.slices.capacity() * sizeof(Slice) +
@@ -6043,20 +6114,20 @@ private:
                 const auto *entry = rows[call.entry];
                 const int entryCpu = entry->cpu;
                 indexCpus[entryCpu] = true;
-                auto symbol = symbols.constFind(call.address);
-                if (symbol == symbols.cend()) {
+                int symbol = symbols.id(call.address);
+                if (symbol < 0) {
                     const auto name = functionName(tep, call.address);
                     const auto display = sliceLabel(name);
                     indexStringBytes += 32 + size_t(name.capacity() + 1) * sizeof(QChar);
                     if (display != name)
                         indexStringBytes += 32 + size_t(display.capacity() + 1) * sizeof(QChar);
-                    symbol = symbols.insert(call.address, {name, display, sliceNameHash(name)});
+                    symbol = symbols.append(call.address, {name, display, sliceNameHash(name)});
                 }
-                block.addSymbol(symbol->hash);
+                block.addSymbol(symbols.entries.at(symbol).hash);
                 auto &lane = lanes[call.depth];
                 lane.byCpu[entryCpu].push_back(lane.slices.size());
                 lane.slices.push_back({entry->ts, rows[call.exit]->ts, call.entry, call.exit,
-                                       symbol->name, symbol->label, symbol->hash, call.context, call.rescheduleSamples});
+                                       symbol, call.context, call.rescheduleSamples});
             }
             const auto endWait = std::min(waits.spans.size(), waitIndex + indexBatchRows);
             for (; waitIndex < endWait; ++waitIndex) {
@@ -6298,11 +6369,12 @@ private:
         std::array<CallFill, 64> fills;
         const auto callFill = [&](const Slice &slice) -> const CallFill & {
             const int cpuId = colorMode == ByCpu ? rows[slice.entry]->cpu : 0;
-            const uint64_t key = colorMode == ByCpu ? uint32_t(cpuId) : colorMode == ByName ? slice.hash :
-                (uint64_t(slice.hash) << 3) | uint64_t(slice.context);
+            const auto hash = colorMode == ByCpu ? 0 : symbolFor(slice).hash;
+            const uint64_t key = colorMode == ByCpu ? uint32_t(cpuId) : colorMode == ByName ? hash :
+                (uint64_t(hash) << 3) | uint64_t(slice.context);
             auto &fill = fills[(key ^ (key >> 6)) % fills.size()];
             if (fill.key != key) {
-                const auto shade = sliceColor(slice.hash, slice.context, cpuId, colorMode);
+                const auto shade = sliceColor(hash, slice.context, cpuId, colorMode);
                 fill = {key, shade, shade.rgb()};
             }
             return fill;
@@ -6462,7 +6534,7 @@ private:
                 if (call && hit.highlighted && buildHits && !selectedBadge.isEmpty())
                     range.selectedLabel = LabelHit{selectedBadge, index};
                 if (call && !hit.highlighted) {
-                    const auto &name = call->slice->label;
+                    const auto &name = symbolFor(*call->slice).label;
                     const int inlineRoom = selectedBadge.intersects(rect) ? 0 : rect.width() - labelInset;
                     if (!name.isEmpty()) {
                         const int rightStart = rect.right() + 1 + labelGap;
@@ -6544,7 +6616,7 @@ private:
                 if (const auto *group = std::get_if<GroupHit>(&shape.detail)) {
                     if (group->selection) {
                         flushGroups();
-                        box(rect, groupFill, group->selection->label, true, true);
+                        box(rect, groupFill, symbolFor(*group->selection).label, true, true);
                     } else if (!groupRun.isEmpty() && groupRun.right() + 1 == rect.left()) {
                         groupRun.setRight(rect.right());
                     } else {
@@ -6560,7 +6632,7 @@ private:
                 const bool markEntry = showReschedule && (slice.rescheduleSamples & EntryReschedule) && slice.startTime >= histo->min;
                 const bool markReturn = showReschedule && (slice.rescheduleSamples & ReturnReschedule) && slice.endTime <= histo->max;
                 if (shape.highlighted || markEntry || markReturn)
-                    box(rect, fill.color, shape.highlighted ? slice.label : QString{}, shape.highlighted, true);
+                    box(rect, fill.color, shape.highlighted ? symbolFor(slice).label : QString{}, shape.highlighted, true);
                 else
                     fillCall(rect, fill);
                 if ((markEntry || markReturn) && !rect.isEmpty()) {
@@ -6886,7 +6958,7 @@ private:
         const auto *wait = waitIndex ? &waits.spans[*waitIndex] : nullptr;
         const auto range = std::make_pair(shape.start, shape.end);
         const auto row = shape.row;
-        const auto title = call ? call->slice->name : waitPhaseTitle(*wait, row == wait->wake);
+        const auto title = call ? symbolFor(*call->slice).name : waitPhaseTitle(*wait, row == wait->wake);
 
         QToolTip::hideText();
         dismissTimelineMenus();
@@ -6998,11 +7070,12 @@ private:
             const auto &slice = lane.slices[cpuFilter < 0 ? group.first + index : (*subset)[group.first + index]];
             const auto *entry = rows[slice.entry];
             const auto range = std::make_pair(slice.startTime, slice.endTime);
-            auto name = metrics.elidedText(slice.name, Qt::ElideRight, 300);
+            const auto &rawName = symbolFor(slice).name;
+            auto name = metrics.elidedText(rawName, Qt::ElideRight, 300);
             name.replace(QLatin1Char('&'), QStringLiteral("&&"));
             auto *action = groupMenu->addAction(QStringLiteral("%1. %2 · %3 ns · CPU %4")
                 .arg(qulonglong(index + 1)).arg(name, QString::number(range.second - range.first)).arg(entry->cpu));
-            action->setToolTip(QStringLiteral("%1\nEntry timestamp: %2 ns").arg(slice.name, QString::number(range.first)));
+            action->setToolTip(QStringLiteral("%1\nEntry timestamp: %2 ns").arg(rawName, QString::number(range.first)));
             connect(action, &QAction::triggered, this, [this, row = slice.entry, range, revision] {
                 if (enabled && indexed && !loading && revision == interactionRevision) {
                     groupMenu->hide();
@@ -7047,7 +7120,7 @@ private:
         auto **rows = window->traceDataStore()->rows();
         if (const auto *call = std::get_if<CallHit>(&shape.detail)) {
             auto text = QStringLiteral("%1\nDepth %2 · CPU %3 · %4 µs elapsed · %5")
-                .arg(call->slice->name).arg(call->depth).arg(rows[shape.row]->cpu)
+                .arg(symbolFor(*call->slice).name).arg(call->depth).arg(rows[shape.row]->cpu)
                 .arg(double(shape.end - shape.start) / 1000, 0, 'f', 3).arg(contextName(call->slice->context));
             const auto samples = call->slice->rescheduleSamples;
             if (rescheduleMarkers->isChecked() && samples) {
@@ -7237,8 +7310,8 @@ private:
     {
         if (!call)
             return {};
-        const auto symbol = symbols.constFind(call->address);
-        return {call->entry, symbol != symbols.cend() ? symbol->label : QStringLiteral("0x%1").arg(call->address, 0, 16)};
+        const auto *symbol = symbols.find(call->address);
+        return {call->entry, symbol ? symbol->label : QStringLiteral("0x%1").arg(call->address, 0, 16)};
     }
 
     void clearWaitReturn()
@@ -7913,6 +7986,9 @@ private:
     TaskPicker *task;
     QComboBox *cpu, *depth, *color;
     ToolbarStatus *status;
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+    QAction *toolbarToggle;
+#endif
 #ifdef KS_HAS_TRACE_DETAILS
     FunctionDetails *details;
 #endif
@@ -8027,7 +8103,7 @@ void installTimeline(KsMainWindow *window)
         new Timeline(window);
     window->addPluginMenu(QStringLiteral("Tools/FuncGraph Timeline"), [](KsMainWindow *owner) {
         if (auto *timeline = owner->findChild<QObject *>(QString::fromLatin1(timelineName)))
-            static_cast<Timeline *>(timeline)->toggleFromMenu();
+            static_cast<Timeline *>(timeline)->toggle();
     });
 }
 #endif

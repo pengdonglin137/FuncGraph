@@ -338,13 +338,57 @@ void expandTask(KsMainWindow &window, const kshark_entry *entry, int timeoutMs =
     expandTask(window, entry->stream_id, entry->pid, timeoutMs);
 }
 
+struct IndexTiming { double firstFrameMs, longestGapMs; };
+
+IndexTiming measureTaskExpansion(KsMainWindow &window, int stream, int pid)
+{
+    auto *graph = window.graphPtr()->glPtr();
+    bool settled = false;
+    const auto nativeFrame = QObject::connect(graph, &QOpenGLWidget::frameSwapped, &window, [&] { settled = true; });
+    graph->QWidget::update();
+    waitFor([&] { return settled; }, "the native trace did not present its first frame before expansion");
+    QObject::disconnect(nativeFrame);
+    QElapsedTimer indexing;
+    QTimer heartbeat;
+    heartbeat.setInterval(2);
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    qint64 previousTick = 0, longestGap = 0;
+    const auto recordTick = [&](qint64 now) {
+        longestGap = std::max(longestGap, now - previousTick);
+        previousTick = now;
+    };
+    QObject::connect(&heartbeat, &QTimer::timeout, &window, [&] { recordTick(indexing.nsecsElapsed()); });
+    bool painted = false;
+    qint64 firstFrame = 0;
+    const auto firstPaint = QObject::connect(graph, &KsGLWidget::paintTaskExtension, &window, [&] { painted = true; });
+    const auto swap = QObject::connect(graph, &QOpenGLWidget::frameSwapped, &window, [&] {
+        if (painted && !firstFrame) {
+            firstFrame = indexing.nsecsElapsed();
+            heartbeat.stop();
+            recordTick(firstFrame);
+        }
+    });
+    auto *application = static_cast<SmokeApplication *>(qApp);
+    application->profileNotifications = qEnvironmentVariableIsSet("FG_TEST_INDEX_NOTIFICATIONS");
+    indexing.start();
+    heartbeat.start();
+    expandTask(window, stream, pid, 60000);
+    waitFor([&] { return firstFrame > 0; }, "the FuncGraph Timeline did not present its first frame", 60000);
+    QObject::disconnect(swap);
+    QObject::disconnect(firstPaint);
+    application->profileNotifications = false;
+    return {firstFrame / 1.e6, longestGap / 1.e6};
+}
+
 void verifyDenseWaits(KsMainWindow &window)
 {
     const auto *data = window.traceDataStore();
     auto **rows = data->rows();
     require(data->size() >= 5000 && data->size() % 100 == 0,
             "expected the dense scheduling fixture");
-    expandTask(window, rows[0]->stream_id, 42, 60000);
+    const auto timing = measureTaskExpansion(window, rows[0]->stream_id, 42);
+    qInfo("Index %zd scheduling events: first frame %.1f ms, longest UI heartbeat gap %.1f ms",
+          data->size(), timing.firstFrameMs, timing.longestGapMs);
     auto *graph = window.graphPtr()->glPtr();
     const auto *histo = graph->model()->histo();
     const int64_t start = rows[0]->ts, bins = histo->n_bins;
@@ -1164,6 +1208,11 @@ void verifyTimelineNotice(KsMainWindow &window, bool slow)
     auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
     const auto *data = window.traceDataStore();
     auto *graph = window.graphPtr()->glPtr();
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+    auto *toolbarToggle = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-toggle"));
+    require(toolbarToggle && toolbarToggle->isEnabled() && !toolbarToggle->isChecked(),
+            "the timeline toolbar button did not start off");
+#endif
     require(banner && notice && cancel && status && tasks && cpus && toolbar && find && data->size() > 0 &&
             banner->isHidden() && notice->testAttribute(Qt::WA_TransparentForMouseEvents),
             "the timeline notice must start hidden and leave mouse input to the graph");
@@ -1213,6 +1262,9 @@ void verifyTimelineNotice(KsMainWindow &window, bool slow)
     if (slow) {
         QTest::mouseClick(cancel, Qt::LeftButton);
         require(!toolbar->isVisible() && banner->isHidden(), "cancelling the timeline left progress on screen");
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+        require(toolbarToggle->isEnabled() && !toolbarToggle->isChecked(), "cancelling did not release the toolbar button");
+#endif
         QTest::qWait(150);
         require(banner->isHidden() && graph->taskExtensionHeight() == 0, "cancelled indexing published a stale notice or lanes");
         require(savedMarkers == std::make_pair(markers->markerAPos(), markers->markerBPos()) &&
@@ -1225,6 +1277,9 @@ void verifyTimelineNotice(KsMainWindow &window, bool slow)
         waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "switching from an empty task did not render calls");
     }
     require(banner->isHidden() && find->isEnabled(), "ready task left the notice visible or search disabled");
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+    require(toolbarToggle->isChecked(), "expansion from the task menu did not check the toolbar button");
+#endif
     if (view != std::make_pair(histo->min, histo->max))
         qWarning() << "Timeline notice range" << view << std::make_pair(histo->min, histo->max) << "bins" << bins << histo->n_bins;
     require(view == std::make_pair(histo->min, histo->max), "timeline notice changed the time window");
@@ -1565,32 +1620,9 @@ void verifyDenseCalls(KsMainWindow &window)
     }
     require(count >= 100000, "dense fixture requires at least 100,000 complete calls");
     auto *graph = window.graphPtr()->glPtr();
-    bool settled = false;
-    const auto nativeFrame = QObject::connect(graph, &QOpenGLWidget::frameSwapped, &window, [&] { settled = true; });
-    graph->QWidget::update();
-    waitFor([&] { return settled; }, "the native trace did not present its first frame before expansion");
-    QObject::disconnect(nativeFrame);
-    QElapsedTimer indexing;
-    QTimer heartbeat;
-    heartbeat.setInterval(2);
-    heartbeat.setTimerType(Qt::PreciseTimer);
-    qint64 previousTick = 0, longestGap = 0;
-    const auto tick = [&] {
-        const auto now = indexing.nsecsElapsed();
-        longestGap = std::max(longestGap, now - previousTick);
-        previousTick = now;
-    };
-    QObject::connect(&heartbeat, &QTimer::timeout, &window, tick);
-    auto *application = static_cast<SmokeApplication *>(qApp);
-    application->profileNotifications = qEnvironmentVariableIsSet("FG_TEST_INDEX_NOTIFICATIONS");
-    indexing.start();
-    heartbeat.start();
-    expandTask(window, data->rows()[0], 60000);
-    heartbeat.stop();
-    tick();
-    application->profileNotifications = false;
+    const auto timing = measureTaskExpansion(window, data->rows()[0]->stream_id, pid);
     qInfo("Index %zd calls: first frame %.1f ms, longest UI heartbeat gap %.1f ms",
-          count, previousTick / 1.e6, longestGap / 1.e6);
+          count, timing.firstFrameMs, timing.longestGapMs);
     const auto start = data->rows()[0]->ts, end = data->rows()[data->size() - 1]->ts;
     const auto overview = showRange(graph, start, end);
     const auto plot = graph->taskExtensionRect();
@@ -1820,6 +1852,55 @@ void verifyInitialTimelineTask(KsMainWindow &window)
     viewer->clearSelection();
     check(51);
     qInfo("PASS initial timeline task: useful fallback, selected call, wake target, outgoing task, and active marker");
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+    auto *toolbarToggle = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-toggle"));
+    auto *navigation = window.findChild<QToolBar *>(QStringLiteral("trace-navigation-tools"));
+    auto *button = navigation && toolbarToggle ? navigation->widgetForAction(toolbarToggle) : nullptr;
+    require(button && toolbarToggle->isEnabled() && toolbarToggle->isCheckable() && !toolbarToggle->isChecked(),
+            "missing a usable and initially unchecked FuncGraph button in Timeline navigation");
+    window.resize(520, window.height());
+    waitFor([&] {
+        const auto rect = QRect(button->mapTo(navigation, QPoint()), button->size());
+        return window.width() == 520 && button->isVisible() && navigation->rect().contains(rect);
+    }, "FuncGraph button is clipped or forces the window wider at 520px");
+    window.revealTraceRow(root);
+    const auto range = std::make_pair(histo->min, histo->max);
+    const auto markerA = markers->markerAPos(), markerB = markers->markerBPos();
+    QTest::mouseClick(button, Qt::LeftButton);
+    waitFor([&] { return graph->taskExtensionHeight() > 0; }, "the toolbar button did not expand the selected task");
+    require(toolbarToggle->isChecked() && toolbar->isVisible() && task->currentData().toList() == QVariantList{stream, 42},
+            "the toolbar button did not follow the same task as Tools");
+    if (const auto screenshot = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !screenshot.isEmpty()) {
+        bool presented = false;
+        const auto frame = QObject::connect(graph, &QOpenGLWidget::frameSwapped, &window, [&] {
+            presented = !graph->taskExtensionRect().isEmpty();
+        });
+        graph->QWidget::update();
+        waitFor([&] { return presented; }, "the open Timeline did not present its lanes");
+        QObject::disconnect(frame);
+        QApplication::sync();
+        require(window.screen()->grabWindow(window.winId()).save(screenshot), "could not save the narrow Timeline screenshot");
+    }
+    (*toggle)->trigger();
+    require(!toolbarToggle->isChecked() && !toolbar->isVisible(), "Tools closed Timeline but left the toolbar button checked");
+    window.activateWindow();
+    waitFor([&] { return window.isActiveWindow(); }, "could not activate the narrow window for keyboard navigation");
+    auto *previous = button->previousInFocusChain();
+    while (previous != button && (!(previous->focusPolicy() & Qt::TabFocus) || !previous->isVisible() || !previous->isEnabled()))
+        previous = previous->previousInFocusChain();
+    require(previous != button, "there is no predecessor for the FuncGraph button in the tab order");
+    previous->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    require(button->hasFocus(), "FuncGraph button cannot be reached with Tab");
+    QTest::keyClick(button, Qt::Key_Space);
+    require(toolbarToggle->isChecked() && toolbar->isVisible(), "Space did not open Timeline from the toolbar button");
+    QTest::keyClick(button, Qt::Key_Space);
+    require(!toolbarToggle->isChecked() && !toolbar->isVisible(), "Space did not close Timeline from the toolbar button");
+    require(viewer->selectedRow() == root && range == std::make_pair(histo->min, histo->max) &&
+            markers->markerAPos() == markerA && markers->markerBPos() == markerB,
+            "the toolbar button changed the Events selection, time range or A/B markers");
+    qInfo("PASS Timeline toolbar: narrow layout, mouse and Space, checked state synced with Tools, preserved Events and A/B");
+#endif
 }
 
 void verifyTaskPicker(KsMainWindow &window, const QString &file)
@@ -6589,6 +6670,8 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     };
     QApplication::processEvents();
     const auto naturalWidths = tabWidths();
+    const auto deltaText = deltaLabels.back()->text();
+    require(!deltaText.isEmpty(), "two recorded markers did not produce a delta");
     require(qAbs(top(navigation) - top(markerTools)) <= 2 && qAbs(top(markerDelta) - top(markerTools)) <= 2 && allMarkerControlsVisible(),
             "wide timeline did not fit all navigation controls on one row");
 #ifdef KS_HAS_COMPACT_POINTER_NAVIGATION
@@ -6618,17 +6701,33 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
 #endif
     for (int width : {640, 630, 520}) {
         window.resize(width, expandedSize.height());
-        waitFor([&] { return top(markerTools) >= top(navigation) + navigation->height() && allMarkerControlsVisible() &&
-                             (width == 520 ? top(markerDelta) >= top(markerTools) + markerTools->height()
-                                           : qAbs(top(markerDelta) - top(markerTools)) <= 2); },
-                "narrow timeline did not wrap the marker tools without clipping them");
+        waitFor([&] {
+            const bool deltaInRightRow = width == 520 ?
+#ifdef KS_HAS_SHARED_TIMELINE_READOUTS
+                top(markerDelta) + markerDelta->height() <= top(navigation) :
+#else
+                top(markerDelta) >= top(markerTools) + markerTools->height() :
+#endif
+                qAbs(top(markerDelta) - top(markerTools)) <= 2;
+            return top(markerTools) >= top(navigation) + navigation->height() && allMarkerControlsVisible() && deltaInRightRow;
+        }, "narrow timeline did not place the marker tools and readouts without clipping them");
         require(window.width() == width && tabWidths() == naturalWidths && back->isVisible() && toggle->isVisible() &&
-                markers->markerAPos() == 0 && markers->markerBPos() == last,
-                "the marker row imposed a minimum width, clipped details tabs or changed A/B");
-#ifdef KS_HAS_COMPACT_POINTER_NAVIGATION
-        if (width == 520)
-            require(top(pointer) + pointer->height() <= top(navigation) && pointerTime->isVisible(),
-                    "very narrow layout did not separate the pointer from the navigation controls");
+                markers->markerAPos() == 0 && markers->markerBPos() == last && deltaLabels.back()->text() == deltaText,
+                "the marker row imposed a minimum width, clipped details tabs or changed A/B readouts");
+#ifdef KS_HAS_SHARED_TIMELINE_READOUTS
+        if (width == 520) {
+            const auto readoutGeometry = std::array{pointer->geometry(), markerDelta->geometry(), markerTools->geometry()};
+            require(qAbs(top(pointer) - top(markerDelta)) <= 2 && pointerTime->isVisible() &&
+                    pointer->geometry().right() < markerDelta->geometry().left(),
+                    "very narrow layout did not share one row between the pointer and delta");
+            hoverGraph->found(returned);
+            QApplication::processEvents();
+            require(!pointerTime->text().isEmpty() && pointerInfo->width() > 0 &&
+                    pointerInfo->toolTip().contains(pointerInfo->text().toHtmlEscaped()) &&
+                    readoutGeometry == std::array{pointer->geometry(), markerDelta->geometry(), markerTools->geometry()},
+                    "hovering changed compact readout geometry or hid the pointer event");
+            hoverGraph->notFound(data->rows()[returned]->ts, data->rows()[returned]->stream_id, -1, -1);
+        }
 #endif
         if (width == 520) {
             waitFor([&] { return back->toolButtonStyle() == Qt::ToolButtonIconOnly && back->toolTip().contains(back->text()) &&
@@ -6645,7 +6744,7 @@ void verifyFilteredOriginalEvent(KsMainWindow &window, const QString &trace)
     waitFor([&] { return qAbs(top(navigation) - top(markerTools)) <= 2 && qAbs(top(markerDelta) - top(markerTools)) <= 2 &&
                          allMarkerControlsVisible(); },
             "widening the timeline did not restore a single navigation row");
-    qInfo("PASS timeline navigation: marker readouts stay visible down to 520 px, with A/B unchanged");
+    qInfo("PASS timeline navigation: marker readouts remain visible down to 520 px, with A/B unchanged");
     require(table->model()->rowCount() == filteredCount, "the preview inserted an exception into the filtered table");
     fields->selectAll();
     data->applyNegEventFilter(stream, {exitId});
@@ -8110,6 +8209,14 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
     auto *cpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
     require(title && badge && task && depth && cpu, "missing FuncGraph session controls");
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+    auto *toolbarToggle = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-toggle"));
+    require(toolbarToggle && !toolbarToggle->isEnabled() && !toolbarToggle->isChecked(),
+            "Timeline toolbar button is active without a recording");
+    QObject::connect(&window, &KsMainWindow::traceRowsLoading, &window, [toolbarToggle] {
+        require(!toolbarToggle->isEnabled(), "Timeline toolbar button is active while loading a recording");
+    });
+#endif
     auto *view = window.viewPtr();
     auto *markers = window.traceMarkers();
     auto *graph = window.graphPtr()->glPtr();
@@ -8134,6 +8241,9 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     if (append || mode.startsWith(QStringLiteral("write-"))) {
         window.loadDataFile(trace);
         require(data->size() == finalRow + 1, "expected the tied Direct Calls or scheduling-only fixture");
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+        require(toolbarToggle->isEnabled() && !toolbarToggle->isChecked(), "opening a recording did not enable the Timeline toolbar button");
+#endif
         window.markEntry(eventRow, DualMarkerState::A);
         window.markEntry(finalRow, DualMarkerState::B);
         inspectFromEvents(window, inspectionRow, wait ? QStringLiteral("funcgraph-inspect-wait") : QStringLiteral("funcgraph-inspect-event"));
@@ -8223,6 +8333,10 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
         const auto state = QJsonDocument::fromJson(expected.readAll()).object();
         QTest::mouseClick(restore, Qt::LeftButton);
         require(data->size() == finalRow + 1, "session did not reload the recording");
+#ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
+        require(toolbarToggle->isEnabled() && toolbarToggle->isChecked(),
+                "restoring an expanded Timeline did not check the toolbar button");
+#endif
         if (resave) {
             require(!title->isVisible() || title->text() != state.value(QStringLiteral("title")).toString(),
                     "the inspected interval was already restored before the early save");

@@ -1,0 +1,38 @@
+diff --git a/src/KsTraceGraph.cpp b/src/KsTraceGraph.cpp
+--- a/src/KsTraceGraph.cpp
++++ b/src/KsTraceGraph.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include <QPainter>
+ #include <QScrollBar>
++#include <QToolButton>
+ 
+ // KernelShark
+ #include "KsUtils.hpp"
+@@ -738,6 +739,14 @@ void KsTraceGraph::scrollToTaskExtensionLane(int offset)
+ 					  0, 14);
+ }
+ 
++void KsTraceGraph::addTimelineToolbarAction(QAction *action)
++{
++	_navigationBar.insertAction(&_cpuTracksAction, action);
++	if (auto *button = qobject_cast<QToolButton *>(_navigationBar.widgetForAction(action)))
++		button->setFocusPolicy(Qt::StrongFocus);
++	updateGeom();
++}
++
+ void KsTraceGraph::_setCpuTracksExpanded(bool expanded)
+ {
+ 	auto *scroll = _scrollArea.verticalScrollBar();
+diff --git a/src/KsTraceGraph.hpp b/src/KsTraceGraph.hpp
+--- a/src/KsTraceGraph.hpp
++++ b/src/KsTraceGraph.hpp
+@@ -83,6 +83,8 @@ public:
+ 	void scrollToTaskExtension();
+ 	void scrollToTaskExtensionLane(int offset);
+ 	QAction *cpuTracksAction() { return &_cpuTracksAction; }
++#define KS_HAS_TIMELINE_TOOLBAR_EXTENSION 1
++	void addTimelineToolbarAction(QAction *action);
+ 
+ 	void resizeEvent(QResizeEvent* event) override;
+ 

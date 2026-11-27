@@ -128,17 +128,17 @@ Use **Collapse CPUs** in the timeline toolbar or **Plots → Collapse CPUs** to 
 
 CPU 轨道太多时，用时间轴工具栏的 **Collapse CPUs**（也可从 **Plots** 菜单进入）给任务和 FuncGraph 腾出空间。它只隐藏独立 CPU 轨道，不过滤事件，也不改变时间窗、A/B 或已选 CPU；点击 **Expand CPUs** 即可恢复。还没加任务轨道时，可从 **Events** 的事件右键菜单添加。
 
-Open a trace-cmd recording in the repository build. Right-click a task track (or a task's event on a CPU track) and choose **Expand FuncGraph Timeline**. Alternatively use **Tools → FuncGraph Timeline** and select a task in the toolbar. Choose an entry CPU and how many call levels to show; the CPU filter applies to switch-out CPU for waits. Expand one task at a time, and use the same menu to collapse it.
+Open a trace-cmd recording in the repository build, then click **FuncGraph** in the timeline toolbar. You can also focus the button with `Tab` and press `Space`. Press it again to collapse the function and wait lanes without closing the recording. To expand a specific task directly, right-click its track or an event on a CPU track and choose **Expand FuncGraph Timeline**. The **Tools → FuncGraph Timeline** menu remains available.
 
-在仓库版打开 trace-cmd 记录后，右击任务轨道，或 CPU 轨道上该任务的事件，选择 **Expand FuncGraph Timeline**。也可以从 **Tools → FuncGraph Timeline** 打开，再用工具栏下拉列表选择任务、CPU 和深度。一次展开一个任务；函数按入口 CPU 筛选，等待段按切出 CPU 筛选。
+在仓库版打开 trace-cmd 记录后，点击时间轴工具栏的 **FuncGraph**；也可以用 `Tab` 聚焦按钮，再按 `Space`。再次点击可收起函数和等待轨道，不会关闭记录。要直接展开特定任务，可右击任务轨道或 CPU 轨道上的事件，选择 **Expand FuncGraph Timeline**。原有的 **Tools → FuncGraph Timeline** 菜单仍可使用。
 
 If the selected task has no plot, Timeline shows a temporary one. Switching tasks or closing Timeline removes only that preview. To keep a task visible while exploring others, right-click the preview's task label and choose **Keep task plot**. Kept plots behave like manually added plots and are saved in sessions.
 
 如果所选任务还没有轨道，Timeline 会临时显示一条；切换任务或关闭 Timeline 时，只移除这条预览。想在查看其他任务时仍保留它，可右击预览的任务名，选择 **Keep task plot**。保留的轨道与手动添加的轨道一样，会写入会话。
 
-When opening from **Tools**, the timeline starts with the task from the selected function or scheduling event in **Events**, without selecting a slice or fitting its interval. Wake-up and blocked-reason events use the affected task; `sched_switch` prefers the outgoing task. Use **Inspect** instead to jump to the exact interval or choose the incoming task. With no relevant event selected, the timeline follows the active A/B marker if set; otherwise it prefers the earliest task with a recorded function entry followed by a return event. Only complete calls become slices.
+When opening from the toolbar or **Tools**, the timeline starts with the task from the selected function or scheduling event in **Events**, without selecting a slice or fitting its interval. Wake-up and blocked-reason events use the affected task; `sched_switch` prefers the outgoing task. Use **Inspect** instead to jump to the exact interval or choose the incoming task. With no relevant event selected, the timeline follows the active A/B marker if set; otherwise it prefers the earliest task with a recorded function entry followed by a return event. Only complete calls become slices. Use the **Task**, **CPU**, and **Call depth** controls to narrow the lanes; the CPU filter uses the entry CPU for calls and the switch-out CPU for waits.
 
-从 **Tools** 打开时，优先沿用 **Events** 选中的函数或调度事件所对应的任务，不自动选中切片或缩放到该区间。唤醒和阻塞原因事件按受影响的任务定位；`sched_switch` 优先用切出任务。要跳到具体区间或选择切入任务，请使用 **Inspect**。未选中相关事件时，优先沿用已设置的活动 A/B 标记；否则选用最早有函数入口、且之后有返回事件的任务。时间轴仍只为完整调用绘制切片。
+从工具栏或 **Tools** 打开时，优先沿用 **Events** 选中的函数或调度事件所对应的任务，不自动选中切片或缩放到该区间。唤醒和阻塞原因事件按受影响的任务定位；`sched_switch` 优先用切出任务。要跳到具体区间或选择切入任务，请使用 **Inspect**。未选中相关事件时，优先沿用已设置的活动 A/B 标记；否则选用最早有函数入口、且之后有返回事件的任务。时间轴仍只为完整调用绘制切片。可按 **Task**、**CPU** 和 **Call depth** 筛选，函数按入口 CPU，等待段按切出 CPU。
 
 **Call depth** defaults to **All levels** and shows the number of available call levels for the selected task. Scroll down to see deeper lanes, or choose a smaller number for a compact view. **Call depth** 默认显示全部可用层级，并标出当前任务的层数。向下滚动可看更深的调用，也可主动选择较少层数，让时间轴更紧凑。
 
@@ -240,7 +240,7 @@ The first visit indexes a task in batches. Returning restores that task's CPU an
 
 窄窗口仍可直接选择任务和 CPU。**Find** 把查找类型、最短耗时和时间范围移到第二行，给输入框留出空间；结果和前后跳转按钮仍在第一行。调用深度和配色收进 **View** 菜单。拉宽窗口会恢复单行布局，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
 
-中等宽度下，指针读数与平移、缩放按钮共用一行，为轨道留出更多高度。指针时间始终可见；事件摘要被省略时，悬停看全文。窗口更窄时控件会分行，保留 A/B 和差值。 At medium widths the pointer readout shares a row with pan and zoom. The timestamp stays visible; hover over a shortened event summary for the full text. Narrower windows wrap the controls without hiding A/B or the delta.
+中等宽度下，指针读数与平移、缩放按钮共用一行。窗口更窄、A/B 差值放不下时，差值优先与指针读数同排，为轨道留出一行空间。指针时间始终可见；事件摘要被省略时，悬停看全文。 At medium widths the pointer readout shares a row with pan and zoom. When the delta no longer fits next to A/B, it shares the pointer row if there is room. The pointer timestamp stays visible; hover over a shortened event summary for the full text.
 
 In narrow windows, **Find** moves the search type, minimum duration, and time range to a second row, leaving room for the query. Results and navigation stay on the first row. Widen the window to return to one row without changing the query, filters, or results.
 
@@ -379,7 +379,7 @@ The shortcuts work in the graph and after selecting a row in **Events**, even wi
 
 平移、缩放和回到全图都不会移动 A/B 标记。原有的 `Ctrl+A`、`Ctrl+B` 仍用于切换活动标记。
 
-宽窗中，缩放、平移和 A/B 标记共用一行。宽度不足时，**Marker A**、**Marker B** 和时间戳换行，差值可再占一行。Events 的 **Follow in timeline** 和 **Inspect** 也可以独立换行，查找进度和结果不被挤掉。 In narrow windows, the A/B controls keep their timestamps and the delta can wrap independently. Events can move **Follow in timeline** and **Inspect** to their own row without hiding search progress or results.
+宽窗中，缩放、平移和 A/B 标记共用一行；窄窗分行显示，仍保留 **Marker A**、**Marker B** 的完整时间戳和差值。Events 的 **Follow in timeline** 和 **Inspect** 也可以独立换行，查找进度和结果不被挤掉。 Narrow windows wrap the A/B controls without hiding the timestamps or delta. Events can move **Follow in timeline** and **Inspect** to their own row without hiding search progress or results.
 
 从详情跳到同一次调用的入口、返回，或同一等待阶段的原始事件后，可直接在 **Events** 里按 `F`，无需切回时间轴。选择无关事件后，`F` 恢复为聚焦 A–B；如果活动切片被筛选隐藏，则提示原因，不改变视口。 From the related original event in **Events**, `F` still fits the inspected call or phase without stealing table focus. An unrelated event restores A–B fit.
 
@@ -469,7 +469,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 验证等待阶段共用像素时不会误跳转：生成 `container(sched=True, sched_only=True, blocked_reason=True)`，使用 `--wait-pixel`。再用 `wake_at_switch_out=True` 生成同时间戳样本，用同一选项验证缩放上限处的阶段菜单。
 
-验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮，并报告 Off-CPU 栅格绘制的 p50 和 p90（不含打开记录、建立索引、更新时间模型或 OpenGL 合成）。
+验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮。它分别报告任务展开至首帧的耗时、这段时间内 UI 定时器回调的最长间隔，以及仅 Off-CPU 栅格绘制的 p50 和 p90。 `--dense-waits` verifies phase counts, CPU filtering and selection, and reports first-frame latency, the longest UI timer gap and separate raster-only timings.
 
 同一密集样本用 `--dense-event-filters` 测量原生筛选，用 `--dense-local-event-filters` 测量 Events 的 CPU、类型及叠加筛选。本地测试分开报告打开记录的用时、首次应用筛选的用时和重复切换的 p50；筛选计时包含 Qt 视图刷新，并检查原始行、阅读位置、时间轴和 A/B。
 
@@ -631,7 +631,7 @@ Use `--task-revisit=PID,PEER` to measure repeated switches between two tasks who
 
 用 `--task-revisit=PID,PEER` 测量在两个可缓存任务之间反复切换的耗时，分别报告索引恢复和首帧显示的中位数。省略 `PEER` 时使用同一流中的另一个任务。可在上面的任务切换样本中加 `sched_noise_pages=22500`，然后用 `--task-revisit=42,7` 测试大量调度事件后的两个稀疏任务。
 
-`--dense-calls` also reports the time to the first Timeline frame and the longest gap between UI timer callbacks while preparing the dense task. Compare multiple runs of the same recording and display setup. `--dense-calls` 还会报告密集任务的首帧耗时，以及准备期间 UI 定时器回调的最长间隔；对比时请保持记录和显示设置一致，并重复多次。
+`--dense-calls` reports the time from task expansion to the first presented frame containing the FuncGraph overlay, and the longest UI timer gap in that interval. Compare multiple runs of the same recording and display setup. `--dense-calls` 会报告从展开任务到首次呈现 FuncGraph 时间轴的耗时，以及这段时间内 UI 定时器回调的最长间隔；对比时请保持记录和显示设置一致，并重复多次。
 
 `--task-first-switch=PID` 测量第一次切换到指定任务的索引和显示耗时，不含文件打开及首次任务发现。验证稀疏区间之间的等待配对，用 `container(gap_wait=True, sched=True, blocked_reason=True, sched_only=True, sched_scale=1000)` 和 `--wait-details=gapped`；改用 `container(gap_wait=True, sched=True, blocked_reason=True, lost=2)` 和 `--wait-details=gapped-lost`，验证丢失事件打断调用与等待配对。
 

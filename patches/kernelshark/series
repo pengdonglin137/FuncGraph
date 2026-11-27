@@ -72,3 +72,5 @@
 0072-share-pointer-and-navigation-row-on-medium-windows.patch
 0073-fit-time-ruler-ticks-to-their-displayed-precision.patch
 0074-focus-start-page-recent-recordings.patch
+0075-add-timeline-toolbar-action-extension.patch
+0076-share-pointer-and-delta-on-narrow-timelines.patch
