@@ -14,7 +14,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
               entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
               nested_tied_child=False, stack_frames=0, dense_wait_cpus=2, dense_cpus=1, dense_cpu_step=1,
-              migrate_wait=False):
+              migrate_wait=False, stack_base_depth=0):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -198,11 +198,12 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         records.sort(key=lambda item: item[0])
     if stack_frames:
         assert not (extra_graph_tasks or dense_pages or dense_wait_pages or gap_wait or repeated_child or sched or kvm or kvm_only)
-        records = [(depth * 32, entry_data(0x1000 if depth == 0 else 0x1100, depth))
-                   for depth in range(stack_frames)]
-        for depth in reversed(range(stack_frames)):
-            start, end = depth * 32, (2 * stack_frames - depth) * 32
-            records.append((end, exit_data(0x1000 if depth == 0 else 0x1100, depth, start, end, 0)))
+        records = [(index * 32, entry_data(0x1000 if index == 0 else 0x1100, stack_base_depth + index))
+                   for index in range(stack_frames)]
+        for index in reversed(range(stack_frames)):
+            start, end = index * 32, (2 * stack_frames - index) * 32
+            address = 0x1000 if index == 0 else 0x1100
+            records.append((end, exit_data(address, stack_base_depth + index, start, end, 0)))
     def make_page(events, lost_count=0, start=0):
         payload = b''
         previous = start

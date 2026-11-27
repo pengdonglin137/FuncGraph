@@ -331,11 +331,15 @@ When the title and actions do not fit side by side, **Preset**, **Locate**, and 
 
 When the **Source** column is narrow, the file and line link gets its own row above **Call Site**, **Definition**, **Copy**, and the online link. Widen the column to return to one row. **Source** 分栏较窄时，文件和行号链接单独占一行；拉宽分栏后与操作按钮合并为一行。
 
+切换调用或预设时，参数名继续在后台解析。**Arguments** 和 **Source** 各自在可见时才排版；收起再打开未变化的页面不会重置阅读位置。 Parameter names resolve in the background as you change calls or presets. **Arguments** and **Source** each render when visible; reopening an unchanged page preserves your place.
+
 如果当前预设能确定参数数量，多采集的寄存器槽默认折叠；点击 **Extra slots (not parameters)** 可查看原始值。 When the preset identifies the parameter count, surplus captured slots are collapsed by default; click **Extra slots (not parameters)** to inspect their raw values.
 
 在 **Context & Timing → Scheduling samples** 中，可比较函数入口和返回事件记录的抢占深度、`Need resched` 与 `Preempt resched`。深度是追踪器采样值，可能包含追踪自身的开销；这些值不代表整个调用期间的状态，也不同于 **Off-CPU → Preempted**（调度切出观察）。缺少字段时显示 **Not recorded**，不把未知当成零或未设置。版本相关的 `0x02` 位只显示原始状态，不猜测它是延迟重调度还是旧版 IRQ 标志。
 
 **Context & Timing → Scheduling samples** compares recorded preemption depth and the `Need resched` and `Preempt resched` flags at function entry and return. These are event snapshots, not continuous state or evidence of a scheduler switch-out. The sampled depth can include tracer overhead. Missing fields show **Not recorded**, and the version-dependent `0x02` bit is shown without guessing its meaning.
+
+**Context & Timing** 在打开时才排版。重复选中同一次调用，或切换标签后再回来，不会重置该页的阅读位置。 **Context & Timing** renders on demand. Reselecting the same invocation or switching tabs preserves your place in the pane.
 
 参数值保留十六进制原值；BTF 无法对应的槽位才标为 `argN`，超出已解析形参数量的槽位单列。经过时间来自事件时间戳，与追踪器记录的耗时分别显示。 Argument values are kept in hexadecimal. Unresolved slots use `argN`; slots beyond the resolved parameter count are listed separately. Event elapsed time and tracer-reported duration are shown separately.
 
@@ -347,7 +351,7 @@ When space is tight, call details shorten labels such as **Args** and **Callees*
 
 Click a linked parent or frame in **Context & Timing** or **Call Stack** to inspect that invocation and select it in the timeline and event list. A new stack scrolls to the selected frame. The back arrow next to the title restores the previous call's tab, page, and scroll position. CPU and depth filters stay unchanged; the status bar indicates when they hide the target slice. Incomplete frames are shown without a link.
 
-**Call Stack** loads when opened. Deep stacks show the selected frame and its nearest ancestors first, up to 64 frames per page. Use **Older frames** and **Newer frames** to browse the entire recorded stack without selecting another call. **Call Stack** 在打开时才加载；深栈先显示选中帧及其附近的父帧，每页最多 64 帧。可用 **Older frames** 和 **Newer frames** 浏览全部已记录栈帧，不改变选中的调用。
+**Call Stack** loads one page at a time, up to 64 frames. It starts at the selected invocation; **Older frames** and **Newer frames** browse all recorded frames without changing the selection. If the trace started inside a call, the page marks earlier frames as unavailable and counts only recorded frames. **Call Stack** 每次只加载一页，最多 64 帧。先显示选中的调用，可用 **Older frames** 和 **Newer frames** 浏览全部已记录栈帧，不改变选中的调用。若记录从调用中途开始，会提示更早的帧不可用，页码计数只包含已记录的帧。
 
 **Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page and scroll position. Descendants and incomplete calls are not listed. The detail links leave A/B and the timeline filters unchanged.
 
@@ -356,6 +360,8 @@ Click a linked parent or frame in **Context & Timing** or **Call Stack** to insp
 选中等待段后，**Wait summary** 显示总离 CPU 时长、已记录的阻塞位置及 I/O wait。有唤醒记录时，比例条沿用时间轴配色，旁边的按钮显示「切出到唤醒」「唤醒到切入」各自的时长。单击按钮或聚焦后按 `Space` 切换检查阶段，不移动视口、原始事件选中项或 A/B；要定位所选阶段，再用 **Locate** 或 `F`。**Related events** 按事件、时间和 CPU 分列，点击事件名可跳到原始记录。宽屏可拖动分隔线调整两栏，窄屏切换全宽标签。缺失的事件标为未记录，不推测原因或阶段。
 
 For an off-CPU interval, **Wait summary** shows elapsed time, recorded blocked location, and I/O-wait status. An observed wake-up adds a proportional bar and duration buttons for both phases. Click a button or press `Space` while it has focus to inspect that phase without moving the viewport, selected raw event, or A/B. Use **Locate** or `F` to bring the chosen phase into view. **Related events** aligns event names, timestamps, and CPUs; click a recorded event to open it in **Events**. Drag the divider to resize both panes in wide windows. Narrow windows use full-width tabs.
+
+阶段按钮在详情标题区，窄窗下查看 **Related events** 时也能直接切换。切换保留当前标签和阅读位置，只更新事件高亮，不移动原始 **Events** 选中行。 The phase buttons stay in the details header, including when **Related events** is open in a narrow window. Switching phases keeps your tab and reading position, and moves the highlight without selecting a new row in **Events**.
 
 在 **Events** 中选中阻塞原因、唤醒或 `sched_switch` 事件，再点 **Inspect**，也可用右键菜单的 **Inspect wait in FuncGraph**。唤醒事件定位被唤醒的任务；`sched_switch` 可选择切出或切入的 PID。必要时调整时间范围以显示对应阶段，而非只跳到事件时间。反查保留点中的原始事件和 A/B 标记；没有完整配对时会提示。 In **Events**, select a blocked-reason, wake-up, or `sched_switch` event and click **Inspect**, or use **Inspect wait in FuncGraph** in the context menu. Wake-up follows the target task, not the waker. For `sched_switch`, choose the outgoing or incoming PID. The view fits the relevant phase if needed, keeps the selected event and A/B markers, and reports when there is no complete recorded interval.
 
@@ -603,6 +609,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 用 `container(repeated_child=True)` 生成的同类记录可运行 `--stack-reading`，验证窄屏筛选提示、显式调整筛选后返回深层切片，以及在调用栈中用键盘操作时间轴时保留阅读位置、焦点和原始事件选中项。
 
 用 `container(stack_frames=1024, args=False)` 和 `--deep-stack-pages` 验证深栈按需加载、分页可访问最外层帧、精确跳转和重载清理，并测量在 **Arguments** 页反查相邻深层调用的耗时。
+用 `container(stack_frames=1057, stack_base_depth=17, args=False)` 和 `--deep-stack-pages=partial` 验证缺失早期祖先仍有正确的帧数、最后一页与返回位置。
 同一样本用 `--tall-timeline` 验证超高画布仍只分配视口大小的帧缓冲区、各层切片与底部原生轨道精确命中，以及标尺和 A/B 不受滚动影响。设置 `QT_SCALE_FACTOR=1.25` 可复测高 DPI；设置 `FG_TALL_TIMELINE_FRAME` 可保存各位置的帧缓冲区截图。
 
 验证详情和事件跳转时，可生成带返回地址、参数和返回值的嵌套调用样本。其中穿插另一个任务的事件，验证索引跳过无关事件后仍能精确配对：

@@ -158,7 +158,7 @@ struct StreamEvents {
 struct Call {
     ssize_t entry, exit = -1;
     unsigned long long address, duration = 0;
-    int depth, parent;
+    int depth, parent, recordedRootDepth;
     bool hasDuration = false;
     CallContext context = UnknownContext;
     uint8_t rescheduleSamples = 0;
@@ -401,7 +401,8 @@ void CallScanner::decode(const StreamEvents &stream, QVector<int> &stack, const 
         const auto context = !flagsRecorded
             ? UnknownContext : flags & nmiFlag ? Nmi : flags & hardIrqFlag ? HardIrq : flags & softIrqFlag ? SoftIrq : TaskContext;
         const uint8_t sample = flagsRecorded && hasRescheduleRequest(flags) ? EntryReschedule : 0;
-        result.calls.push_back({row, -1, address, 0, depth, parent, false, context, sample});
+        const int recordedRootDepth = parent >= 0 ? result.calls[parent].recordedRootDepth : depth;
+        result.calls.push_back({row, -1, address, 0, depth, parent, recordedRootDepth, false, context, sample});
         if (indexReschedule && sample)
             result.rescheduleOrder.push_back({uint32_t(stack.last()), 0});
         return;
@@ -1414,7 +1415,6 @@ public:
         after = afterColor;
         setToolTip(description);
         setAccessibleDescription(description);
-        show();
         update();
     }
 
@@ -1582,6 +1582,7 @@ public:
         layout->setSpacing(8);
         header = new QFrame(this);
         header->setObjectName(QStringLiteral("funcgraph-function-details-header"));
+        header->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
         header->setStyleSheet(QStringLiteral("QFrame#funcgraph-function-details-header {"
             "background: palette(base); border: 1px solid palette(mid); border-radius: 7px; }"));
         auto *headerLayout = new QVBoxLayout(header);
@@ -1663,7 +1664,7 @@ public:
         headerLayout->addLayout(headerBar);
         summary = new QWidget(header);
         summary->setObjectName(QStringLiteral("funcgraph-function-details-summary"));
-        summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
         summary->setStyleSheet(QStringLiteral("QWidget#funcgraph-function-details-summary {"
             "background: palette(alternate-base); border-top: 1px solid palette(midlight);"
             "border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; }"));
@@ -1683,6 +1684,35 @@ public:
         depthMetric = addMetric(contextMetrics, "Depth", "depth");
         taskMetric = addMetric(contextMetrics, "Task / PID", "task", true);
         headerLayout->addWidget(summary);
+        phaseControls = new QWidget(header);
+        auto *phaseStrip = new QVBoxLayout(phaseControls);
+        phaseStrip->setContentsMargins(10, 0, 10, 6);
+        phaseStrip->setSpacing(3);
+        waitPhases = new WaitPhases(phaseControls);
+        phaseStrip->addWidget(waitPhases);
+        auto *phaseLayout = new QHBoxLayout;
+        phaseLayout->setSpacing(5);
+        beforeWake = new QPushButton(phaseControls);
+        afterWake = new QPushButton(phaseControls);
+        beforeWake->setObjectName(QStringLiteral("funcgraph-wait-before-wake"));
+        afterWake->setObjectName(QStringLiteral("funcgraph-wait-after-wake"));
+        for (auto *button : {beforeWake, afterWake}) {
+            button->setCheckable(true);
+            button->setAutoExclusive(true);
+            button->setFocusPolicy(Qt::StrongFocus);
+            button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            button->installEventFilter(this);
+            phaseLayout->addWidget(button, 1);
+        }
+        phaseStrip->addLayout(phaseLayout);
+        headerLayout->addWidget(phaseControls);
+        phaseControls->hide();
+        const auto choosePhase = [this, selectWaitPhase = std::move(selectWaitPhase)](bool woken) {
+            if (!selectWaitPhase(woken))
+                (showingWokenPhase ? afterWake : beforeWake)->setChecked(true);
+        };
+        connect(beforeWake, &QPushButton::clicked, this, [choosePhase] { choosePhase(false); });
+        connect(afterWake, &QPushButton::clicked, this, [choosePhase] { choosePhase(true); });
         emptyHint = new QLabel(QStringLiteral("Select a function or an off-CPU interval to inspect its recorded details."), header);
         emptyHint->setObjectName(QStringLiteral("funcgraph-selection-empty"));
         emptyHint->setWordWrap(true);
@@ -1735,6 +1765,7 @@ public:
         auto *stackNav = new QHBoxLayout(stackNavigation);
         stackNav->setContentsMargins(7, 2, 7, 4);
         stackPageLabel = new QLabel(stackNavigation);
+        stackPageLabel->setObjectName(QStringLiteral("funcgraph-call-stack-range"));
         stackNav->addWidget(stackPageLabel, 1);
         olderStack = new QPushButton(QStringLiteral("Older frames"), stackNavigation);
         olderStack->setObjectName(QStringLiteral("funcgraph-call-stack-older"));
@@ -1786,31 +1817,6 @@ public:
         auto *waitSummaryLayout = new QVBoxLayout(waitSummary);
         waitSummaryLayout->setContentsMargins(0, 0, 0, 0);
         waitSummaryLayout->setSpacing(0);
-        waitPhases = new WaitPhases(waitSummary);
-        waitSummaryLayout->addWidget(waitPhases);
-        phaseControls = new QWidget(waitSummary);
-        auto *phaseLayout = new QHBoxLayout(phaseControls);
-        phaseLayout->setContentsMargins(6, 4, 6, 2);
-        phaseLayout->setSpacing(5);
-        beforeWake = new QPushButton(phaseControls);
-        afterWake = new QPushButton(phaseControls);
-        beforeWake->setObjectName(QStringLiteral("funcgraph-wait-before-wake"));
-        afterWake->setObjectName(QStringLiteral("funcgraph-wait-after-wake"));
-        for (auto *button : {beforeWake, afterWake}) {
-            button->setCheckable(true);
-            button->setAutoExclusive(true);
-            button->setFocusPolicy(Qt::StrongFocus);
-            button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-            button->installEventFilter(this);
-            phaseLayout->addWidget(button, 1);
-        }
-        waitSummaryLayout->addWidget(phaseControls);
-        const auto choosePhase = [this, selectWaitPhase = std::move(selectWaitPhase)](bool woken) {
-            if (!selectWaitPhase(woken))
-                (showingWokenPhase ? afterWake : beforeWake)->setChecked(true);
-        };
-        connect(beforeWake, &QPushButton::clicked, this, [choosePhase] { choosePhase(false); });
-        connect(afterWake, &QPushButton::clicked, this, [choosePhase] { choosePhase(true); });
         waitText = makePane(waitSummary, "Wait summary", "funcgraph-wait-details-text");
         waitSummaryLayout->addWidget(waitText, 1);
         waitSummaryTabs->addTab(waitSummary, QStringLiteral("Wait summary"));
@@ -1856,7 +1862,8 @@ public:
         connect(entryAction, &QAction::triggered, this, [this] { goTo(entryRow); });
         connect(returnAction, &QAction::triggered, this, [this] { goTo(returnRow); });
         connect(text, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) {
-            if (link != QUrl(QStringLiteral("trace-arguments:extra")) || extraArgumentRows.isEmpty())
+            if (link != QUrl(QStringLiteral("trace-arguments:extra")) || !argumentContent ||
+                argumentContent->count < 0 || argumentContent->count >= arguments.size())
                 return;
             extraArgumentsExpanded = !extraArgumentsExpanded;
             const int scroll = text->verticalScrollBar()->value();
@@ -1919,6 +1926,9 @@ public:
         });
         clear();
         header->installEventFilter(this);
+        text->installEventFilter(this);
+        context->installEventFilter(this);
+        source.page->installEventFilter(this);
     }
 
     ~FunctionDetails() override
@@ -2039,10 +2049,10 @@ public:
         deferred = {};
         resetSelection();
         setWaitMode(false);
-        waitPhases->hide();
-        phaseControls->hide();
         waitSummaryTabs->setCurrentIndex(0);
         waitText->clear();
+        waitEvents->setExtraSelections({});
+        waitEvents->setAccessibleDescription({});
         waitEvents->clear();
         locateButton->hide();
         setFilterHint({});
@@ -2052,9 +2062,6 @@ public:
         contextBadge->hide();
         summary->hide();
         returnValue->clear();
-        argumentHtml.clear();
-        extraArgumentRows.clear();
-        extraArgumentCount = 0;
         extraArgumentsExpanded = false;
         emptyHint->show();
         wideOverviewTab = 0;
@@ -2065,7 +2072,7 @@ public:
         columns->hide();
         for (auto *pane : {text, context, callees})
             pane->clear();
-        renderSource({}, {}, {}, {});
+        renderSource({});
     }
 
     void inspect(const Scan &scan, ssize_t row, bool fromStack = false, bool activate = true)
@@ -2100,11 +2107,12 @@ public:
             window->showTraceDetailsTab(this);
     }
 
-    void inspectAdjacentWaitPhase(const Wait &wait, ssize_t row, const QString &taskLabel, const SwitchOutCall &switchOut)
+    bool inspectAdjacentWaitPhase(const Wait &wait, ssize_t row)
     {
-        const auto scroll = waitText->verticalScrollBar()->value();
-        renderWait(wait, row, taskLabel, switchOut);
-        waitText->verticalScrollBar()->setValue(scroll);
+        if (!showingWait || entryRow != wait.out || returnRow != wait.in)
+            return false;
+        showWaitPhase(wait, row);
+        return true;
     }
 
 protected:
@@ -2122,19 +2130,40 @@ protected:
 private:
     struct DeferredCall { const Scan *scan; ssize_t row; };
     struct DeferredWait { Wait wait; ssize_t row; QString taskLabel; SwitchOutCall switchOut; };
+    struct ArgumentContent {
+        QJsonArray names;
+        QString prototype, notice;
+        int count;
+
+        bool operator==(const ArgumentContent &other) const
+        {
+            return count == other.count && names == other.names && prototype == other.prototype && notice == other.notice;
+        }
+    };
+    struct CallContextDetails {
+        QString parentName;
+        ssize_t parentRow;
+        int entryCpu, returnCpu;
+        int64_t entryTime, returnTime;
+        std::optional<unsigned long long> tracerDuration;
+        SchedulingSample atEntry, atReturn;
+    };
+    struct StackPosition {
+        std::vector<int> olderStarts;
+        size_t page = 0;
+    };
     struct CallNavigation {
         ssize_t row;
         QWidget *page;
         QTextBrowser *pane;
         int scroll;
-        size_t stackPage;
+        StackPosition stackPosition;
         std::vector<size_t> calleeOffsets;
     };
     struct StackPages {
         const Scan *scan;
-        size_t selected;
-        std::vector<size_t> frames;
-        size_t page = 0;
+        int selected;
+        StackPosition position;
         bool dirty = true;
     };
     struct DirectCalls {
@@ -2149,6 +2178,9 @@ private:
     {
         ++revision;
         pending.reset();
+        argumentContent.reset();
+        pendingContext.reset();
+        pendingSource.reset();
         entryRow = returnRow = -1;
         resetStackPages();
         directCalls.reset();
@@ -2166,8 +2198,10 @@ private:
         if (!fromStack)
             clearStackTrail();
         const bool newCall = showingWait || entryRow != row || !directCalls || directCalls->scan != &scan;
-        if (newCall)
+        if (newCall) {
+            argumentContent.reset();
             extraArgumentsExpanded = false;
+        }
         setWaitMode(false);
         auto **rows = window->traceDataStore()->rows();
         const auto *entry = rows[row];
@@ -2216,8 +2250,6 @@ private:
         const auto taskLabel = QStringLiteral("%1 · PID %2 · Stream %3")
             .arg(task ? QString::fromLocal8Bit(task.get()) : QStringLiteral("Unknown"))
             .arg(entry->pid).arg(entry->stream_id);
-        const auto cpuLabel = entry->cpu == returned->cpu ? QStringLiteral("CPU %1").arg(entry->cpu)
-            : QStringLiteral("CPU %1 → %2").arg(entry->cpu).arg(returned->cpu);
         const auto contextColor = sliceColor(sliceNameHash(name), call->context, entry->cpu, ByContext);
         const auto elapsed = duration(double(returned->ts - entry->ts));
         title->setText(name);
@@ -2231,18 +2263,6 @@ private:
         depthMetric->setText(QString::number(call->depth));
         emptyHint->hide();
         summary->show();
-        const auto *parent = call->parent >= 0 ? &scan.calls[call->parent] : nullptr;
-        const auto frameLink = [rows](const Call *frame) {
-            return frame && frame->exit >= 0 && rows[frame->exit]->ts >= rows[frame->entry]->ts ? frame->entry : -1;
-        };
-        auto contextHtml = detailRow(QStringLiteral("Recorded parent"), parent
-            ? functionName(stream.tep, parent->address) : QString(), true, 40, false, frameLink(parent));
-        if (entry->cpu != returned->cpu)
-            contextHtml += detailRow(QStringLiteral("Entry / return CPU"), cpuLabel);
-        const auto timingHtml = detailRow(QStringLiteral("Elapsed (event timestamps)"), elapsed) +
-            detailRow(QStringLiteral("Recorded duration (tracer)"), call->hasDuration ? duration(double(call->duration)) : QString()) +
-            detailRow(QStringLiteral("Entry time"), traceTimestamp(entry->ts)) +
-            detailRow(QStringLiteral("Return time"), traceTimestamp(returned->ts));
         rawReturnAddress = retaddr;
         auto valueFont = retval.isEmpty() ? returnValue->parentWidget()->font()
             : QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -2251,16 +2271,20 @@ private:
         returnValue->setFont(valueFont);
         returnValue->setText(retval.isEmpty() ? QStringLiteral("Not recorded") : retval);
         adaptSummaryLayout();
-        context->setHtml(section(QStringLiteral("Call context"), contextHtml + detailRow(QStringLiteral("Return address"), rawReturnAddress, true)) +
-            schedulingDetails(atEntry, atReturn) + section(QStringLiteral("Timing"), timingHtml));
-        if (newCall) {
-            resetStackPages();
-            stackPages = StackPages{&scan, size_t(call - scan.calls.data()), {}};
-            showStackPage();
-        }
         entryRow = row;
         returnRow = call->exit;
         if (newCall) {
+            const auto *parent = call->parent >= 0 ? &scan.calls[call->parent] : nullptr;
+            const auto parentRow = parent && parent->exit >= 0 && rows[parent->exit]->ts >= rows[parent->entry]->ts
+                ? parent->entry : -1;
+            pendingContext = CallContextDetails{parent ? functionName(stream.tep, parent->address) : QString(), parentRow,
+                entry->cpu, returned->cpu, entry->ts, returned->ts,
+                call->hasDuration ? std::optional(call->duration) : std::nullopt, atEntry, atReturn};
+            showPendingContext();
+            resetStackPages();
+            const int callIndex = call - scan.calls.data();
+            stackPages = StackPages{&scan, callIndex, {}};
+            showStackPage();
             const size_t parentIndex = call - scan.calls.data();
             directCalls = DirectCalls{&scan, parentIndex, {parentIndex + 1}, {}};
             renderCalleePage();
@@ -2270,10 +2294,33 @@ private:
         refresh();
     }
 
+    void showPendingContext()
+    {
+        if (!pendingContext || !context->isVisible())
+            return;
+        const auto details = std::exchange(pendingContext, std::nullopt);
+        auto contextHtml = detailRow(QStringLiteral("Recorded parent"), details->parentName, true, 40, false, details->parentRow);
+        if (details->entryCpu != details->returnCpu)
+            contextHtml += detailRow(QStringLiteral("Entry / return CPU"),
+                                     QStringLiteral("CPU %1 → %2").arg(details->entryCpu).arg(details->returnCpu));
+        contextHtml += detailRow(QStringLiteral("Return address"), rawReturnAddress, true);
+        const auto timingHtml =
+            detailRow(QStringLiteral("Elapsed (event timestamps)"), duration(double(details->returnTime - details->entryTime))) +
+            detailRow(QStringLiteral("Recorded duration (tracer)"),
+                      details->tracerDuration ? duration(double(*details->tracerDuration)) : QString()) +
+            detailRow(QStringLiteral("Entry time"), traceTimestamp(details->entryTime)) +
+            detailRow(QStringLiteral("Return time"), traceTimestamp(details->returnTime));
+        context->setHtml(section(QStringLiteral("Call context"), contextHtml) +
+            schedulingDetails(details->atEntry, details->atReturn) + section(QStringLiteral("Timing"), timingHtml));
+    }
+
     void renderWait(const Wait &wait, ssize_t row, const QString &taskLabel, const SwitchOutCall &switchOut)
     {
         ++revision;
         pending.reset();
+        argumentContent.reset();
+        pendingContext.reset();
+        pendingSource.reset();
         clearStackTrail();
         resetStackPages();
         directCalls.reset();
@@ -2281,15 +2328,11 @@ private:
         auto **rows = window->traceDataStore()->rows();
         const auto *out = rows[wait.out], *in = rows[wait.in];
         const auto *wake = wait.wake >= 0 ? rows[wait.wake] : nullptr;
-        const bool woken = wake && (row == wait.wake || row == wait.in);
-        showingWokenPhase = woken;
         const bool blocked = wait.state == Blocked;
         const auto state = waitStateName(wait.state);
         const QColor beforeColor(blocked ? "#9aa3ad" : "#f2c14e"), afterColor("#a6ccad");
         title->setText(QStringLiteral("Off-CPU interval"));
         title->setToolTip({});
-        showBadge(woken ? QStringLiteral("Woken · runnable") : state, woken ? afterColor : beforeColor,
-                  QStringLiteral("Selected phase"));
         elapsedMetric->setText(duration(double(in->ts - out->ts)));
         taskMetric->setText(taskLabel);
         taskMetric->setToolTip(taskLabel.toHtmlEscaped());
@@ -2303,7 +2346,7 @@ private:
         locateButton->show();
         eventButton->show();
 
-        auto facts = woken || !blocked ? detailRow(QStringLiteral("State at switch-out"), state) : QString();
+        auto facts = detailRow(QStringLiteral("State at switch-out"), state);
         if (blocked) {
             facts += detailRow(QStringLiteral("Blocked at"), wait.where, true) +
                 detailRow(QStringLiteral("I/O wait"), wait.ioWait < 0 ? QStringLiteral("Unknown")
@@ -2323,26 +2366,55 @@ private:
             };
             setupPhase(beforeWake, state, beforeLabel, before);
             setupPhase(afterWake, QStringLiteral("Woken"), afterLabel, after);
-            (woken ? afterWake : beforeWake)->setChecked(true);
             phaseControls->show();
             const auto elapsed = in->ts - out->ts;
             waitPhases->setPhases(elapsed ? double(wake->ts - out->ts) / double(elapsed) : 0, beforeColor, afterColor,
                                   QStringLiteral("%1: %2\n%3: %4").arg(beforeLabel, before, afterLabel, after));
         } else {
-            waitPhases->hide();
             phaseControls->hide();
             if (blocked)
                 facts += detailRow(QStringLiteral("Wake-up"), QStringLiteral("Not recorded; the wait cannot be split into phases"));
         }
         const auto events = columnHeadings(waitEvents, {{"Event", 40}, {"Timestamp", 45}, {"CPU", 15}}) +
-            waitEvent(QStringLiteral("Switch out"), wait.out, row, rows) +
-            waitEvent(QStringLiteral("Blocked reason"), wait.reason, row, rows) +
-            waitEvent(QStringLiteral("Wake-up"), wait.wake, row, rows) +
-            waitEvent(QStringLiteral("Switch in"), wait.in, row, rows);
+            waitEvent(QStringLiteral("Switch out"), wait.out, rows) +
+            waitEvent(QStringLiteral("Blocked reason"), wait.reason, rows) +
+            waitEvent(QStringLiteral("Wake-up"), wait.wake, rows) +
+            waitEvent(QStringLiteral("Switch in"), wait.in, rows);
         waitText->setHtml(detailTable(facts));
         waitEvents->setHtml(detailTable(events, 1));
         waitText->moveCursor(QTextCursor::Start);
         waitEvents->moveCursor(QTextCursor::Start);
+        showWaitPhase(wait, row);
+    }
+
+    void showWaitPhase(const Wait &wait, ssize_t row)
+    {
+        showingWokenPhase = wait.wake >= 0 && (row == wait.wake || row == wait.in);
+        const QColor color(showingWokenPhase ? "#a6ccad" : wait.state == Blocked ? "#9aa3ad" : "#f2c14e");
+        showBadge(showingWokenPhase ? QStringLiteral("Woken · runnable") : waitStateName(wait.state), color,
+                  QStringLiteral("Selected phase"));
+        if (wait.wake >= 0)
+            (showingWokenPhase ? afterWake : beforeWake)->setChecked(true);
+
+        const auto href = QStringLiteral("trace-event:%1").arg(row);
+        for (auto block = waitEvents->document()->begin(); block.isValid(); block = block.next()) {
+            for (auto item = block.begin(); !item.atEnd(); ++item) {
+                const auto fragment = item.fragment();
+                if (fragment.charFormat().anchorHref() != href)
+                    continue;
+                QTextEdit::ExtraSelection highlight;
+                highlight.cursor = QTextCursor(block);
+                highlight.cursor.setPosition(fragment.position());
+                highlight.cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
+                highlight.format.setBackground(waitEvents->palette().color(QPalette::Highlight));
+                highlight.format.setForeground(waitEvents->palette().color(QPalette::HighlightedText));
+                waitEvents->setExtraSelections({highlight});
+                waitEvents->setAccessibleDescription(QStringLiteral("Inspected event: %1").arg(fragment.text()));
+                return;
+            }
+        }
+        waitEvents->setExtraSelections({});
+        waitEvents->setAccessibleDescription({});
     }
 
     static constexpr auto sourceTab = "Source";
@@ -2368,31 +2440,36 @@ private:
             return;
         auto &view = *stackPages;
         const auto &scan = *view.scan;
-        if (view.frames.empty())
-            for (ssize_t index = view.selected; index >= 0; index = scan.calls[index].parent)
-                view.frames.push_back(index);
+        auto &position = view.position;
+        const auto &selected = scan.calls[view.selected];
+        const size_t total = size_t(selected.depth - selected.recordedRootDepth) + 1;
+        std::array<int, stackPageSize> frames;
+        int ancestor = position.page ? position.olderStarts[position.page - 1] : view.selected;
+        size_t count = 0;
+        for (; ancestor >= 0 && count < frames.size(); ancestor = scan.calls[ancestor].parent)
+            frames[count++] = ancestor;
+        if (ancestor >= 0 && position.page == position.olderStarts.size())
+            position.olderStarts.push_back(ancestor);
 
-        const auto begin = view.page * stackPageSize;
-        const auto end = std::min(begin + stackPageSize, view.frames.size());
+        const auto begin = position.page * stackPageSize;
         auto **rows = window->traceDataStore()->rows();
-        auto *tep = scan.streams.value(rows[scan.calls[view.selected].entry]->stream_id).tep;
+        auto *tep = scan.streams.value(rows[selected.entry]->stream_id).tep;
         QString stackRows;
-        for (size_t position = end; position > begin;) {
-            --position;
-            const auto &frame = scan.calls[view.frames[position]];
-            const bool current = position == 0;
+        for (size_t offset = count; offset > 0;) {
+            const auto &frame = scan.calls[frames[--offset]];
+            const bool current = frame.entry == selected.entry;
             const auto label = current ? QStringLiteral("▸ %1").arg(frame.depth) : QString::number(frame.depth);
             const auto link = !current && frame.exit >= 0 && rows[frame.exit]->ts >= rows[frame.entry]->ts ? frame.entry : -1;
             stackRows += detailRow(label, functionName(tep, frame.address), true, 15, current, link);
         }
-        const auto title = scan.calls[view.frames.back()].depth > 0 ? QStringLiteral("Recorded call stack · earlier frames unavailable")
-                                                                   : QStringLiteral("Recorded call stack · outermost to selected");
+        const auto title = selected.recordedRootDepth > 0 ? QStringLiteral("Recorded call stack · earlier frames unavailable")
+                                                        : QStringLiteral("Recorded call stack · outermost to selected");
         view.dirty = false;
-        stackPageLabel->setText(QStringLiteral("Frames %1–%2 of %3").arg(view.frames.size() - end + 1)
-            .arg(view.frames.size() - begin).arg(view.frames.size()));
-        olderStack->setEnabled(end < view.frames.size());
+        stackPageLabel->setText(QStringLiteral("Frames %1–%2 of %3").arg(total - begin - count + 1)
+            .arg(total - begin).arg(total));
+        olderStack->setEnabled(ancestor >= 0);
         newerStack->setEnabled(begin > 0);
-        stackNavigation->setVisible(view.frames.size() > stackPageSize);
+        stackNavigation->setVisible(total > stackPageSize);
         stack->setHtml(detailTable(sectionTitle(title) + stackRows));
         stack->moveCursor(QTextCursor::End);
         auto *scroll = stack->verticalScrollBar();
@@ -2401,13 +2478,14 @@ private:
 
     void changeStackPage(bool older)
     {
-        if (!stackPages || stackPages->frames.empty())
+        if (!stackPages)
             return;
         auto &view = *stackPages;
-        if (older && view.page < (view.frames.size() - 1) / stackPageSize)
-            ++view.page;
-        else if (!older && view.page > 0)
-            --view.page;
+        auto &position = view.position;
+        if (older && position.page < position.olderStarts.size())
+            ++position.page;
+        else if (!older && position.page > 0)
+            --position.page;
         else
             return;
         auto *focused = QApplication::focusWidget();
@@ -2526,7 +2604,8 @@ private:
         if (!valid || target < 0 || (pane == callees ? target <= entryRow : target >= entryRow))
             return;
         CallNavigation previous{entryRow, overviewTabs->currentWidget(), pane, pane->verticalScrollBar()->value(),
-                                stackPages ? stackPages->page : 0, directCalls ? directCalls->offsets : std::vector<size_t>{}};
+                                stackPages ? stackPages->position : StackPosition{},
+                                directCalls ? directCalls->offsets : std::vector<size_t>{}};
         if (selectFrame(target)) {
             stackTrail.push_back(std::move(previous));
             updateBackButton();
@@ -2540,9 +2619,14 @@ private:
             return;
         auto previous = std::move(stackTrail.back());
         stackTrail.pop_back();
-        if (stackPages && stackPages->page != previous.stackPage) {
-            stackPages->page = previous.stackPage;
-            stackPages->dirty = true;
+        if (stackPages && !previous.stackPosition.olderStarts.empty()) {
+            auto &position = stackPages->position;
+            if (position.page != previous.stackPosition.page) {
+                stackPages->dirty = true;
+                position = std::move(previous.stackPosition);
+            } else if (position.olderStarts.size() < previous.stackPosition.olderStarts.size()) {
+                position.olderStarts = std::move(previous.stackPosition.olderStarts);
+            }
         }
         if (directCalls && !previous.calleeOffsets.empty() && directCalls->offsets != previous.calleeOffsets) {
             directCalls->offsets = std::move(previous.calleeOffsets);
@@ -2563,6 +2647,8 @@ private:
         showingWait = wait;
         columns->setVisible(!wait);
         waitPane->setVisible(wait);
+        if (!wait)
+            phaseControls->hide();
         preset->setVisible(!wait);
         presetLabel->setVisible(!wait);
         depthMetric->parentWidget()->setVisible(!wait);
@@ -2580,16 +2666,13 @@ private:
         contextBadge->show();
     }
 
-    QString waitEvent(const QString &label, ssize_t row, ssize_t selected, kshark_entry **rows) const
+    QString waitEvent(const QString &label, ssize_t row, kshark_entry **rows) const
     {
         if (row < 0)
             return QStringLiteral("<tr><td>%1</td><td colspan='2'><i>Not recorded</i></td></tr>").arg(label);
-        const auto palette = waitEvents->palette();
-        const bool current = row == selected;
-        const auto bg = current ? QStringLiteral(" bgcolor='%1'").arg(palette.color(QPalette::AlternateBase).name()) : QString();
-        return QStringLiteral("<tr><td%1><a style='color:%2%3' href='trace-event:%4'>%5</a></td>"
-                              "<td%1><tt>%6</tt></td><td%1>%7</td></tr>")
-            .arg(bg, palette.color(QPalette::Link).name(), current ? QStringLiteral(";font-weight:bold") : QString())
+        return QStringLiteral("<tr><td><a style='color:%1' href='trace-event:%2'>%3</a></td>"
+                              "<td><tt>%4</tt></td><td>%5</td></tr>")
+            .arg(waitEvents->palette().color(QPalette::Link).name())
             .arg(row).arg(label, traceTimestamp(rows[row]->ts)).arg(rows[row]->cpu);
     }
 
@@ -2597,6 +2680,14 @@ private:
     {
         if (event->type() == QEvent::FontChange && object == overviewTabs->tabBar())
             adaptOverviewTabLabels(compactLayout);
+        if (event->type() == QEvent::Show) {
+            if (argumentContent && object == text)
+                showPendingArguments();
+            if (pendingContext && object == context)
+                showPendingContext();
+            if (pendingSource && object == source.page)
+                showPendingSource();
+        }
 #ifdef KS_HAS_TIMELINE_KEYS
         if (event->type() == QEvent::KeyPress && (qobject_cast<QTextBrowser *>(object) || object == beforeWake || object == afterWake)) {
             auto *timeline = window->graphPtr();
@@ -2618,9 +2709,7 @@ private:
         if (object == header && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)) {
             const auto margins = headerBar->contentsMargins();
             const int available = header->contentsRect().width() - margins.left() - margins.right();
-            const int textWidth = title->fontMetrics().horizontalAdvance(title->text());
-            const int identityWidth = headerIdentity->minimumSize().width() + qMax(0, textWidth - title->minimumWidth());
-            const int inlineWidth = identityWidth + headerBar->spacing() + headerActions->minimumSize().width();
+            const int inlineWidth = headerIdentity->sizeHint().width() + headerBar->spacing() + headerActions->sizeHint().width();
             const auto direction = !headerActions->isEmpty() && inlineWidth > available
                 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
             if (direction != headerBar->direction())
@@ -2858,6 +2947,20 @@ private:
         SourceLocationLabel *location;
         SourceCodeBrowser *code;
         QToolButton *copy, *openOnline;
+    };
+
+    struct SourceContent {
+        QJsonArray calls, definitions;
+        QString noCall, noDefinition;
+
+        bool hasLocation() const
+        {
+            const auto located = [](const QJsonValue &frame) {
+                return !frame.toObject().value("location").toString().isEmpty();
+            };
+            return std::any_of(calls.begin(), calls.end(), located) ||
+                   std::any_of(definitions.begin(), definitions.end(), located);
+        }
     };
 
     static void stylePaneBar(QWidget *bar)
@@ -3110,8 +3213,17 @@ private:
         return html;
     }
 
-    bool renderSource(const QJsonArray &calls, const QJsonArray &definitions, const QString &noCall, const QString &noDefinition)
+    void showPendingSource()
     {
+        if (!pendingSource || !source.code->isVisible())
+            return;
+        const auto content = std::exchange(pendingSource, std::nullopt);
+        renderSource(*content);
+    }
+
+    void renderSource(const SourceContent &content)
+    {
+        const auto &[calls, definitions, noCall, noDefinition] = content;
         auto *pane = source.code;
         const bool show = !calls.isEmpty() || !definitions.isEmpty() || !noCall.isEmpty() || !noDefinition.isEmpty();
         source.locationBar->setVisible(show);
@@ -3123,7 +3235,7 @@ private:
             pane->clear();
             pane->setExtraSelections({});
             jumpToSource(false);
-            return false;
+            return;
         }
         const bool dark = pane->palette().color(QPalette::Base).lightness() < 128;
         const auto style = dark ? QStringLiteral(".c-keyword,.kernel-attr{color:#c6a0f6} .kernel-type{color:#8bd5ca} "
@@ -3146,57 +3258,67 @@ private:
         }
         pane->setExtraSelections(highlights);
         jumpToSource(callSiteLocation.isEmpty() && !definitionLocation.isEmpty());
-        return !callSiteLocation.isEmpty() || !definitionLocation.isEmpty();
     }
 
     void render(const QJsonObject &metadata = {}, const QString &status = {})
     {
         if (entryRow < 0 || showingWait)
             return;
-        const auto names = metadata.value(QStringLiteral("argument_names")).toArray();
         const auto prototype = metadata.value(QStringLiteral("prototype")).toString();
         auto callerEmpty = rawReturnAddress.isEmpty() ? QStringLiteral("This call has no recorded return address.")
             : QStringLiteral("No call site resolved with the active preset.");
-        const bool haveSource = renderSource(metadata.value(QStringLiteral("caller_source")).toArray(),
+        pendingSource = SourceContent{metadata.value(QStringLiteral("caller_source")).toArray(),
             metadata.value(QStringLiteral("source")).toArray(), status.isEmpty() || rawReturnAddress.isEmpty() ? callerEmpty : status,
-            status.isEmpty() ? QStringLiteral("No function definition resolved with the active preset.") : status);
+            status.isEmpty() ? QStringLiteral("No function definition resolved with the active preset.") : status};
+        const bool showMissingMetadata = status.isEmpty() && prototype.isEmpty() && !pendingSource->hasLocation();
+        showPendingSource();
 
+        ArgumentContent content{metadata.value(QStringLiteral("argument_names")).toArray(), prototype.simplified(),
+            showMissingMetadata ? QStringLiteral("No source or prototype resolved for this call with the active preset.") : status,
+            metadata.value(QStringLiteral("argument_count")).toInt(-1)};
+        if (!argumentContent || !(*argumentContent == content)) {
+            argumentContent = std::move(content);
+            argumentsDirty = true;
+            showPendingArguments();
+        }
+    }
+
+    void showPendingArguments()
+    {
+        if (argumentContent && argumentsDirty && text->isVisible())
+            renderArgumentTable();
+    }
+
+    void renderArgumentTable()
+    {
+        argumentsDirty = false;
+        const auto &[names, prototype, notice, count] = *argumentContent;
+        const int captured = arguments.size();
+        const int parameters = count < 0 ? captured : std::min(captured, count);
+        const int extra = captured - parameters;
         QString fields;
-        extraArgumentRows.clear();
-        extraArgumentCount = 0;
-        const int argumentCount = metadata.value(QStringLiteral("argument_count")).toInt(-1);
-        for (int index = 0; index < arguments.size(); ++index) {
-            if (argumentCount >= 0 && index >= argumentCount) {
-                extraArgumentRows += detailRow(QStringLiteral("slot %1").arg(index), arguments.at(index), true, 32,
-                                               extraArgumentCount % 2 == 1);
-                ++extraArgumentCount;
-                continue;
-            }
+        for (int index = 0; index < parameters; ++index) {
             const auto parameter = index < names.size() ? names.at(index).toString() : QString();
             const auto label = parameter.isEmpty() ? QStringLiteral("arg%1").arg(index) : parameter;
             fields += detailRow(label, arguments.at(index), true, 32, index % 2 == 1);
         }
         if (fields.isEmpty())
-            fields = detailRow(QStringLiteral("Parameters"), extraArgumentRows.isEmpty() ? QString() : QStringLiteral("None in the prototype"), false, 32);
-        argumentHtml = detailTable(columnHeadings(text, {{"Parameter", 32}, {"Captured value (raw)", 68}}) + fields, 2);
+            fields = detailRow(QStringLiteral("Parameters"), extra ? QStringLiteral("None in the prototype") : QString(), false, 32);
+        QString html = detailTable(columnHeadings(text, {{"Parameter", 32}, {"Captured value (raw)", 68}}) + fields, 2);
         if (!prototype.isEmpty())
-            argumentHtml += section(QStringLiteral("Prototype"), QStringLiteral("<tr><td colspan='2'><tt>%1</tt></td></tr>")
-                .arg(prototype.simplified().toHtmlEscaped()));
-        if (!status.isEmpty() || (prototype.isEmpty() && !haveSource))
-            argumentHtml += QStringLiteral("<p><i>%1</i></p>").arg(status.isEmpty()
-                ? QStringLiteral("No source or prototype resolved for this call with the active preset.") : status.toHtmlEscaped());
-        renderArgumentTable();
-    }
-
-    void renderArgumentTable()
-    {
-        QString html = argumentHtml;
-        if (extraArgumentCount) {
-            const auto toggle = QStringLiteral("<tr><td colspan='2' bgcolor='%1'>"
+            html += section(QStringLiteral("Prototype"), QStringLiteral("<tr><td colspan='2'><tt>%1</tt></td></tr>")
+                .arg(prototype.toHtmlEscaped()));
+        if (!notice.isEmpty())
+            html += QStringLiteral("<p><i>%1</i></p>").arg(notice.toHtmlEscaped());
+        if (extra) {
+            auto rows = QStringLiteral("<tr><td colspan='2' bgcolor='%1'>"
                 "<a style='color:%2' href='trace-arguments:extra'>%3 Extra slots (not parameters) · %4</a></td></tr>")
                 .arg(text->palette().color(QPalette::AlternateBase).name(), text->palette().color(QPalette::Link).name(),
-                     extraArgumentsExpanded ? QStringLiteral("▾") : QStringLiteral("▸")).arg(extraArgumentCount);
-            html += detailTable(toggle + (extraArgumentsExpanded ? extraArgumentRows : QString()));
+                     extraArgumentsExpanded ? QStringLiteral("▾") : QStringLiteral("▸")).arg(extra);
+            if (extraArgumentsExpanded)
+                for (int index = parameters; index < captured; ++index)
+                    rows += detailRow(QStringLiteral("slot %1").arg(index), arguments.at(index), true, 32, (index - parameters) % 2 == 1);
+            html += detailTable(rows);
         }
         text->setHtml(html);
     }
@@ -3389,6 +3511,9 @@ private:
     QLabel *calleePageLabel;
     QPushButton *previousCallees, *nextCallees;
     SourcePreview source;
+    std::optional<ArgumentContent> argumentContent;
+    std::optional<CallContextDetails> pendingContext;
+    std::optional<SourceContent> pendingSource;
     QString callSiteLocation, definitionLocation;
     QUrl callSiteUrl, definitionUrl, activeSourceUrl;
     QList<int> wideSizes, wideWaitSizes;
@@ -3404,13 +3529,12 @@ private:
     QLabel *filterHint;
     QAction *entryAction, *returnAction;
     ssize_t entryRow = -1, returnRow = -1;
-    QString name, rawReturnAddress, callSite, argumentHtml, extraArgumentRows;
+    QString name, rawReturnAddress, callSite;
     QStringList arguments;
     QProcess worker;
     QTimer timeout;
     bool havePresets = false, compactLayout = false, showingWait = false, showingWokenPhase = false;
-    bool extraArgumentsExpanded = false;
-    int extraArgumentCount = 0;
+    bool extraArgumentsExpanded = false, argumentsDirty = false;
     int revision = 0;
     std::optional<QJsonObject> pending;
     std::optional<MetadataLookup> inFlight;
@@ -7596,10 +7720,11 @@ private:
         const auto range = woken ? std::make_pair(wakeTime, rows[wait->in]->ts)
                                  : std::make_pair(rows[wait->out]->ts, wakeTime);
         const auto row = woken ? wait->wake : wait->reason >= 0 ? wait->reason : wait->out;
+        if (!details->inspectAdjacentWaitPhase(*wait, row))
+            return false;
         lastInspection = Inspection{row, wait->out, true, range};
         picked = range;
         selected = row;
-        details->inspectAdjacentWaitPhase(*wait, row, task->currentText(), describeSwitchOut(callAtSwitchOut(wait->out)));
         graph->update();
         return true;
     }
