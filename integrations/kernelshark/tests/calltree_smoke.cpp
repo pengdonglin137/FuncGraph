@@ -6778,6 +6778,50 @@ void verifyLatestArgs(KsMainWindow &window)
     if (!preview.isEmpty())
         require(window.screen()->grabWindow(window.winId()).save(preview + QStringLiteral(".compact.png")),
                 "could not save the compact screenshot");
+    const auto compactSize = window.size();
+    const auto inspectedRow = window.viewPtr()->selectedRow();
+    const auto inspectedMarks = std::make_pair(window.traceMarkers()->markerAPos(), window.traceMarkers()->markerBPos());
+    const auto *shortHistogram = graph->model()->histo();
+    const auto inspectedRange = std::make_pair(shortHistogram->min, shortHistogram->max);
+    auto *metricCaption = returnValue->parentWidget()->layout()->itemAt(0)->widget();
+    const auto callSite = source->extraSelections().front().cursor;
+    const auto callSiteVisible = [&] {
+        const auto position = source->cursorRect(callSite);
+        return position.top() >= 0 && position.bottom() < source->viewport()->height();
+    };
+    require(callSiteVisible(), "expected the vfs_read call site to be visible in the compact pane");
+    window.activateWindow();
+    source->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return source->hasFocus(); }, "could not focus source before shortening the window");
+    window.resize(compactSize.width(), 640);
+    QApplication::processEvents();
+    if (!preview.isEmpty()) {
+        QTest::qWait(80);
+        require(window.screen()->grabWindow(window.winId()).save(preview + QStringLiteral(".short.png")),
+                "could not save the short source screenshot");
+    }
+    qInfo("Short source: %d px of code in a %d px window", source->viewport()->height(), window.height());
+    require(metricCaption->geometry().right() < returnValue->geometry().left() &&
+            callSiteVisible(),
+            "short details did not fit the summary beside its values and leave room for source");
+    require(source->hasFocus() && source->toPlainText() == beforeSource &&
+            window.viewPtr()->selectedRow() == inspectedRow &&
+            std::make_pair(window.traceMarkers()->markerAPos(), window.traceMarkers()->markerBPos()) == inspectedMarks &&
+            std::make_pair(shortHistogram->min, shortHistogram->max) == inspectedRange,
+            "short details changed focus, source content, trace range, selection or markers");
+    window.resize(compactSize);
+    QApplication::processEvents();
+    auto *sourceScroll = source->verticalScrollBar();
+    const int readingScroll = sourceScroll->value();
+    sourceScroll->setValue(0);
+    require(!callSiteVisible(), "expected the code pane to be scrolled away from the call site");
+    window.resize(compactSize.width(), 640);
+    QApplication::processEvents();
+    require(sourceScroll->value() == 0 && !callSiteVisible(), "resizing returned to a manually scrolled-away call site");
+    window.resize(compactSize);
+    QApplication::processEvents();
+    sourceScroll->setValue(readingScroll);
+    qInfo("PASS short details: inline metrics, readable source, stable focus and trace state");
 #ifdef KS_HAS_TRACE_DETAILS_GROW
     auto *grow = window.findChild<QToolButton *>(QStringLiteral("trace-details-grow"));
     auto *details = window.findChild<QWidget *>(QStringLiteral("trace-details"));

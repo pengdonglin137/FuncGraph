@@ -1526,6 +1526,45 @@ private:
     QBoxLayout *row;
 };
 
+class SourceCodeBrowser : public QTextBrowser {
+public:
+    using QTextBrowser::QTextBrowser;
+
+    void trackAnchor(const QString &name)
+    {
+        readingLine = {};
+        for (const auto &selection : extraSelections()) {
+            const auto block = selection.cursor.block();
+            for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment) {
+                if (fragment.fragment().charFormat().anchorNames().contains(name)) {
+                    readingLine = selection.cursor;
+                    return;
+                }
+            }
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        const auto previous = readingLine.isNull() ? QRect() : cursorRect(readingLine);
+        const bool follow = !previous.isEmpty() && previous.top() >= 0 && previous.bottom() < event->oldSize().height() &&
+                            event->size().height() < event->oldSize().height();
+        QTextBrowser::resizeEvent(event);
+        if (!follow)
+            return;
+        const auto line = cursorRect(readingLine);
+        const int height = viewport()->height();
+        if (line.bottom() >= height && height >= line.height()) {
+            auto *scroll = verticalScrollBar();
+            scroll->setValue(scroll->value() + line.bottom() + 1 - height);
+        }
+    }
+
+private:
+    QTextCursor readingLine;
+};
+
 class FunctionDetails : public QWidget {
 public:
     explicit FunctionDetails(KsMainWindow *window, DisplayPreferences &display, std::function<bool(ssize_t)> selectFrame,
@@ -1626,11 +1665,12 @@ public:
         summary->setStyleSheet(QStringLiteral("QWidget#funcgraph-function-details-summary {"
             "background: palette(alternate-base); border-top: 1px solid palette(midlight);"
             "border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; }"));
-        auto *metrics = new QHBoxLayout(summary);
+        metrics = new QHBoxLayout(summary);
         metrics->setContentsMargins(11, 4, 11, 5);
         metrics->setSpacing(0);
         elapsedMetric = addMetric(metrics, "Elapsed", "elapsed");
         returnValue = addMetric(metrics, "Return value (raw)", "return");
+        regularReturnWidth = returnValue->minimumWidth();
         cpuMetric = addMetric(metrics, "CPU", "cpu");
         depthMetric = addMetric(metrics, "Depth", "depth");
         taskMetric = addMetric(metrics, "Task / PID", "task", true);
@@ -2191,6 +2231,7 @@ private:
         valueFont.setBold(!retval.isEmpty());
         returnValue->setFont(valueFont);
         returnValue->setText(retval.isEmpty() ? QStringLiteral("Not recorded") : retval);
+        adaptSummaryLayout();
         context->setHtml(section(QStringLiteral("Call context"), contextHtml + detailRow(QStringLiteral("Return address"), rawReturnAddress, true)) +
             schedulingDetails(atEntry, atReturn) + section(QStringLiteral("Timing"), timingHtml));
         if (newCall) {
@@ -2237,6 +2278,7 @@ private:
             : QStringLiteral("%1 → %2").arg(out->cpu).arg(in->cpu));
         emptyHint->hide();
         summary->show();
+        adaptSummaryLayout();
         entryRow = wait.out;
         returnRow = wait.in;
         locateButton->show();
@@ -2539,6 +2581,7 @@ private:
     void resizeEvent(QResizeEvent *event) override
     {
         QWidget::resizeEvent(event);
+        adaptSummaryLayout();
         const bool compact = event->size().width() < qMax(900, fontMetrics().horizontalAdvance(QLatin1Char('M')) * 70);
         if (compact == compactLayout)
             return;
@@ -2577,6 +2620,47 @@ private:
         if (focused && isAncestorOf(focused) && focused->isVisible())
             focused->setFocus(Qt::OtherFocusReason);
         showStackPage();
+    }
+
+    void adaptSummaryLayout()
+    {
+        const bool shortPane = height() < 16 * fontMetrics().lineSpacing();
+        if (shortPane != compactPadding) {
+            compactPadding = shortPane;
+            layout()->setContentsMargins(12, shortPane ? 4 : 6, 12, shortPane ? 4 : 8);
+            layout()->setSpacing(shortPane ? 4 : 8);
+            headerBar->setContentsMargins(11, shortPane ? 3 : 5, 9, shortPane ? 3 : 5);
+            metrics->setContentsMargins(11, shortPane ? 3 : 4, 11, shortPane ? 3 : 5);
+            returnValue->setMinimumWidth(shortPane ? 0 : regularReturnWidth);
+        }
+        if (shortPane || inlineSummary) {
+            constexpr int inlineSpacing = 7;
+            const auto outer = layout()->contentsMargins();
+            const auto inner = metrics->contentsMargins();
+            const auto frame = header->contentsMargins();
+            int required = outer.left() + outer.right() + inner.left() + inner.right() + frame.left() + frame.right();
+            if (shortPane) {
+                for (int index = 0; index < metrics->count(); ++index) {
+                    auto *metric = metrics->itemAt(index)->widget();
+                    if (metric->isHidden())
+                        continue;
+                    const auto margins = metric->layout()->contentsMargins();
+                    const auto *caption = metric->layout()->itemAt(0)->widget();
+                    const auto *value = metric->layout()->itemAt(1)->widget();
+                    required += margins.left() + margins.right() + caption->sizeHint().width() + inlineSpacing +
+                                std::max(value->sizeHint().width(), value->minimumWidth());
+                }
+            }
+            const bool useInline = shortPane && required <= width();
+            if (useInline == inlineSummary)
+                return;
+            inlineSummary = useInline;
+            for (int index = 0; index < metrics->count(); ++index) {
+                auto *line = static_cast<QBoxLayout *>(metrics->itemAt(index)->widget()->layout());
+                line->setDirection(useInline ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+                line->setSpacing(useInline ? inlineSpacing : 2);
+            }
+        }
     }
 
     static constexpr int defaultCallLeft = 380, defaultWaitLeft = 460;
@@ -2618,7 +2702,7 @@ private:
     static QLabel *addMetric(QHBoxLayout *layout, const char *label, const char *key, bool flexible = false)
     {
         auto *metric = new QWidget;
-        auto *line = new QVBoxLayout(metric);
+        auto *line = new QBoxLayout(QBoxLayout::TopToBottom, metric);
         const bool first = layout->count() == 0;
         line->setContentsMargins(first ? 0 : 13, 1, flexible ? 0 : 13, 1);
         line->setSpacing(2);
@@ -2649,7 +2733,7 @@ private:
         value->setFont(font);
         if (rawReturn)
             value->setMinimumWidth(QFontMetrics(font).horizontalAdvance(QStringLiteral("0xffffffffffffffff")));
-        line->addWidget(value);
+        line->addWidget(value, flexible ? 1 : 0);
         layout->addWidget(metric, flexible ? 1 : 0);
         return value;
     }
@@ -2663,7 +2747,7 @@ private:
 
     QTextBrowser *makePane(QWidget *parent, const char *label, const char *objectName, bool code = false)
     {
-        auto *pane = new QTextBrowser(parent);
+        QTextBrowser *pane = code ? new SourceCodeBrowser(parent) : new QTextBrowser(parent);
         pane->setObjectName(QString::fromLatin1(objectName));
         pane->setAccessibleName(QString::fromLatin1(label));
         pane->setFrameShape(QFrame::NoFrame);
@@ -2688,7 +2772,7 @@ private:
     struct SourcePreview {
         QWidget *page, *locationBar;
         SourceLocationLabel *location;
-        QTextBrowser *code;
+        SourceCodeBrowser *code;
         QToolButton *copy, *openOnline;
     };
 
@@ -2738,7 +2822,7 @@ private:
         connect(openOnline, &QToolButton::clicked, this, [this] { openSource(activeSourceUrl); });
         bar->actions->addWidget(openOnline);
         layout->addWidget(bar);
-        auto *code = makePane(page, label, objectName, true);
+        auto *code = static_cast<SourceCodeBrowser *>(makePane(page, label, objectName, true));
         connect(code, &QTextBrowser::anchorClicked, this, &FunctionDetails::openSource);
         page->setFocusProxy(code);
         layout->addWidget(code, 1);
@@ -2849,6 +2933,8 @@ private:
         source.openOnline->setToolTip(source.openOnline->isEnabled() ? activeSourceUrl.toDisplayString()
             : QStringLiteral("No online link for this source location."));
         const auto heading = definition ? QStringLiteral("definition") : QStringLiteral("call-site");
+        const auto anchor = heading + QStringLiteral("-line");
+        source.code->trackAnchor(anchor);
         auto *scroll = source.code->verticalScrollBar();
         if (definition)
             source.code->scrollToAnchor(heading);
@@ -2856,7 +2942,7 @@ private:
             scroll->setValue(0);
         if (!location.isEmpty()) {
             const int top = scroll->value();
-            source.code->scrollToAnchor(heading + QStringLiteral("-line"));
+            source.code->scrollToAnchor(anchor);
             const int context = std::min(source.code->viewport()->height() / 3, source.code->fontMetrics().height() * 4);
             scroll->setValue(std::max(top, scroll->value() - context));
         }
@@ -3202,7 +3288,7 @@ private:
     std::variant<std::monostate, DeferredCall, DeferredWait> deferred;
     QFrame *header;
     QBoxLayout *headerBar;
-    QHBoxLayout *headerIdentity, *headerActions;
+    QHBoxLayout *headerIdentity, *headerActions, *metrics;
     QLabel *title, *contextBadge, *elapsedMetric, *taskMetric, *cpuMetric, *depthMetric, *emptyHint, *presetLabel, *returnValue;
     QWidget *summary;
     QSplitter *columns, *waitPane;
@@ -3224,6 +3310,8 @@ private:
     int wideOverviewTab = 0;
     QWidget *lastFunctionPage = nullptr;
     bool adaptingLayout = false, preferWaitEvents = false;
+    int regularReturnWidth;
+    bool compactPadding = false, inlineSummary = false;
     QComboBox *preset;
     QToolButton *eventButton, *stackBack, *locateButton;
     QWidget *filterBanner;

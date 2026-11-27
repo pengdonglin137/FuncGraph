@@ -309,6 +309,8 @@ The timeline stays full-width. **Events**, **Call Tree**, and **Selection Detail
 
 想多看几行源码或调用栈，可点 **Hide details** 左侧的 **Expand details** 图标，或按 `Ctrl+Shift+D`。它临时给详情区更多高度，保留时间轴、当前时间范围和选中的调用。再按一次恢复原比例；也可直接拖动分隔线设定新比例。 To see more source or stack frames, click **Expand details** beside **Hide details**, or press `Ctrl+Shift+D`. This temporarily enlarges the panel without changing the time window or selection. Use it again to restore the previous split, or drag the divider to set a new one.
 
+详情区较矮时会减少留白，并在宽度足够时把摘要标签和值排在同一行，为源码或调用栈留出更多空间，不改变分隔条位置。 When the details pane is short, it reduces padding and places summary labels beside their values if they fit, leaving more room for source and stack frames without moving the divider.
+
 收起详情后仍可选中切片或等待段；重新打开 **Selection Details** 时才加载最后选中的详情。 You can still select slices and waits while the panel is collapsed. **Selection Details** loads only the latest selection when reopened.
 
 切片或等待段滚出视野后，点 **Selection Details → Locate** 可回到对应轨道。只在需要时缩放，并将键盘焦点交还时间轴；保留详情阅读位置、原始事件选中项和 A/B 标记。
