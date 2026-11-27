@@ -234,15 +234,17 @@ The first visit indexes a task in batches. Returning restores that task's CPU an
 
 **Find** (`Ctrl+F`) searches the whole selected task, including events outside the viewport. In **All calls**, enter part of a function name or choose a minimum duration from **Any duration**. The current entry CPU and depth filters apply. Open **Results** (or press `↓` in the search field) to see the function, time, CPU, depth, event, and duration. Click a result or select one with the arrow keys and press `Enter`. **Next** / **Previous** or `Enter` / `Shift+Enter` in the field steps through matches. Jumps leave A/B unchanged. `Esc` closes the list first, then the search bar.
 
+查找栏打开时，按 `F3` / `Shift+F3` 可从时间轴或查询框跳到下一条／上一条匹配，焦点留在原处。结果列表、菜单和 Events 保留各自的键盘操作。 With Find open, press `F3` / `Shift+F3` from the timeline or query field to step through matches without moving focus. The results list, menus, and Events keep their own keyboard behavior.
+
 **Find more calls to this function:** right-click a call slice and choose **Find this function**. Find opens with `=FULL_NAME`, a case-sensitive match against the recorded symbol, including any compiler suffix hidden on the slice. Existing filters still apply. The view and selection stay put until you choose a result. To search by part of the name again, remove `=` and edit the query.
 
 **查找同一个函数的其他调用**：右键切片，点 **Find this function**，会打开查找栏并填入 `=完整函数名`。它按记录中的完整符号精确匹配，区分大小写，切片上隐藏的编译器后缀也参与匹配。原有筛选仍然生效，选中结果前不会跳转。想改回模糊查找，可去掉 `=` 再编辑名称。
 
-窄窗口仍可直接选择任务和 CPU。**Find** 把查找类型、最短耗时和时间范围移到第二行，给输入框留出空间；结果和前后跳转按钮仍在第一行。调用深度和配色收进 **View** 菜单。拉宽窗口会恢复单行布局，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
+窄窗口仍可直接选择任务和 CPU。空间不足时，任务框先收窄，为 **Find**、**HTML report** 和 **Back to view** 留出位置；悬停任务框可查看完整名称。**Find** 把查找类型、最短耗时和时间范围移到第二行，给输入框留出空间；结果和前后跳转按钮仍在第一行。调用深度和配色收进 **View** 菜单。拉宽窗口会恢复单行布局，不改变当前筛选或查找。状态文字被省略时，可悬停查看全文。
 
 中等宽度下，指针读数与平移、缩放按钮共用一行。窗口更窄、A/B 差值放不下时，差值优先与指针读数同排，为轨道留出一行空间。指针时间始终可见；事件摘要被省略时，悬停看全文。 At medium widths the pointer readout shares a row with pan and zoom. When the delta no longer fits next to A/B, it shares the pointer row if there is room. The pointer timestamp stays visible; hover over a shortened event summary for the full text.
 
-In narrow windows, **Find** moves the search type, minimum duration, and time range to a second row, leaving room for the query. Results and navigation stay on the first row. Widen the window to return to one row without changing the query, filters, or results.
+In narrow windows, the task picker can shrink to keep **Find**, **HTML report**, and **Back to view** within reach. Hover over the picker to read the full task name. **Find** moves the search type, minimum duration, and time range to a second row, leaving room for the query, results, and navigation. Widen the window to return to one row without changing the query, filters, or results.
 
 配色、重调度标记开关，以及函数和等待详情分隔线的位置会在重启后保留。选 **View → Reset display preferences** 恢复默认值，不改变当前任务筛选、内核预设或 A/B。
 
@@ -275,6 +277,8 @@ Choosing a **Find** result opens its details without moving keyboard focus out o
 查找结果、**Inspect**、**Locate**、`F`、双击切片、**Fit this interval** 或打开屏外原始事件改变时间轴的范围或滚动位置后，点击 **Find** 旁的 **Back to view**（窄窗显示左箭头），可回到第一次跳转前的视图。多次跳转共用一个返回点；返回不改变当前事件、详情、筛选或 A/B。关闭 **Find** 后仍可返回；切换任务、关闭 FuncGraph 时间轴或重新加载记录会清除返回点。
 
 After a search result, **Inspect**, **Locate**, `F`, a slice double-click, **Fit this interval**, or opening an off-screen original event changes the time range or scroll position, use **Back to view** next to **Find** (a left arrow in narrow windows). Multiple jumps share the same return point. Going back preserves the selected event, details, filters, and A/B, even after closing **Find**. Switching tasks, closing the FuncGraph Timeline, or reloading the trace clears the return point.
+
+拖动详情分隔线或缩小窗口时，Timeline 会尽量保住原本完整可见的选中轨道，不改变时间范围或 A/B。手动滚离该轨道后，调整布局不会把它拉回来。 When resizing the window or details pane would clip a previously visible selected lane, the timeline scrolls just enough to keep it visible without moving the time range or markers. It does not bring back a lane you have scrolled away from.
 
 在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。排序在后台进行，期间仍可按事件时间浏览或打开结果。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序结束后仍会高亮刚预览的结果；按 `Ctrl+Home` 可查看排序后的第一条。排序不改变匹配范围或 A/B 标记。
 
@@ -372,6 +376,7 @@ The shortcuts work in the graph and after selecting a row in **Events**, even wi
 | `W` / `+` / `=` · `S` / `-` | Zoom at the pointer, or at the center if it is outside the plot · 以鼠标指向的时间点放大／缩小；鼠标不在绘图区时用视口中心。 |
 | `A` / `←` · `D` / `→` | Pan left / right · 向左 / 右平移；可长按。 |
 | `F` | Fit the inspected FuncGraph slice or wait phase and reveal its lane; otherwise fit A–B · 聚焦当前检查的切片或等待阶段并滚动到对应轨道；没有活动选区时放大 A–B 区间。 |
+| `F3` / `Shift+F3` | With Find open, step to the next / previous match from the timeline or query field · 查找栏打开时，从时间轴或查询框跳到下一条 / 上一条匹配。 |
 | `0` / `Home` | Fit the entire trace · 显示全图。 |
 | `Enter` | In the Events table, inspect the selected call or wait · 在 Events 表格中查看选中事件的调用或等待详情。 |
 | `Alt+←` | In Events or Selection Details, use the visible **Back to …** action · 在 Events 或 Selection Details 中触发当前可见的返回按钮。 |
@@ -517,12 +522,12 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 同一混合样本可用 `--display-preferences` 完成跨进程测试：拖动两个分隔线、重启验证设置、在窄窗重置，再次重启检查默认值。测试使用独立的配置目录。
 
-验证函数查找时，用 `container(repeated_child=True)` 生成样本并传入 `--find-calls`，覆盖视口快照、范围边界、多次跳转后返回，以及关闭查找后仍能恢复时间范围与纵向位置。
+验证函数查找时，用 `container(repeated_child=True)` 生成样本并传入 `--find-calls`，覆盖视口快照、范围边界、多次跳转后返回、展开详情后目标轨道仍完整可见，以及关闭查找后仍能恢复时间范围与纵向位置。
 
 使用 `container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, wait_search=True)` 和 `--find-waits` 验证状态、耗时阈值、排序、跨范围等待及原始事件跳转。使用 `container(sched=True, sched_only=True, dense_wait_pages=12000, wait_search=True)` 和 `--find-waits=dense` 验证多 CPU 筛选及大结果集排序。
 验证按原始事件顺序查找重调度采样时，用 `container(repeated_child=True, entry_flags=0x04, exit_flags=0x20)` 和 `--find-reschedule`。只带 `0x02` 或缺少字段的样本可用 `--find-reschedule=missing` 验证无结果。
 在密集查找样本中追加 `entry_flags=0x04, exit_flags=0x20`，用 `--dense-search=reschedule` 检查大记录上的计数和入口／返回跳转。
-用 `container(repeated_child=True)` 和 `--compact-toolbar` 验证 640 及 500 逻辑像素下的任务、CPU、显示选项和查找控件；同一样本可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
+用 `container(repeated_child=True)` 和 `--compact-toolbar` 验证任务、CPU、显示选项、返回按钮和查找控件在 640 及 500 逻辑像素下可用。可设 `QT_FONT_DPI=144` 检查放大字体，若窗口受原生布局约束则测试其可用的最小宽度。同一样本可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
 
 验证事件表反查时，用 `container(retaddr=True, interleaved_task=True, sched=True, warmup_pages=1)` 生成样本并传入 `--inspect-event`。检查窄窗工具区的 **Inspect**、筛选后的原始行映射、右键菜单，以及返回后保留查找和视口、重载后清除返回入口。可设置 `QT_SCALE_FACTOR=1.25` 复测。
 同一个样本也可用 `--inspect-tree` 验证窄窗布局和精确跳转，以及从调用树打开切片、自动缩放和保留筛选。设置 `FG_CALL_TREE_SCREENSHOT` 可保存窄窗截图。 Use `--inspect-tree` with the same fixture to test compact layout, exact event jumps, selective zoom and filter preservation. Set `FG_CALL_TREE_SCREENSHOT` to save the narrow layout.
@@ -539,7 +544,11 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 在生成命令中加入 `dense_interleaved=True` 可复测两个任务交错时的索引速度。同一测试还会验证聚合计数只包含所选任务，以及点击切片能打开准确的原始记录。 Add `dense_interleaved=True` to benchmark two interleaved tasks. The same check verifies per-task group counts and exact event selection on a slice click.
 
+使用 `QT_SCALE_FACTOR=1.25`、`1.5` 或 `2` 重跑 `--dense-calls`，可验证聚合切片的选中描边贴齐边缘，内部仍保留灰色。用 Xvfb 测试时可将虚拟屏幕调大到 `3200x2000x24`。 Rerun `--dense-calls` with `QT_SCALE_FACTOR=1.25`, `1.5`, or `2` to check that selection outlines stay aligned without recoloring the group. Use a larger Xvfb screen such as `3200x2000x24` for these scales.
+
 用 `--deep-paint` 测量 48 层密集轨道的同视口重绘，以及平移、缩放和逐像素纵向滚动后的首帧。报告将模型或视口更新与绘制、`grabFramebuffer()` 读回分开计时；设 `FG_DEEP_PAINT_NATIVE_ONLY=1` 可在计时样本中跳过 FuncGraph 图层，作为原生轨道对照。测试比较短距离滚动与从底部返回同一位置的画面，并验证新露出的轨道能命中、滚动会取消未完成的点击。 Use `--deep-paint` to measure repeated redraws and the first frame after a pan, zoom, or one-pixel vertical scroll. It reports model or viewport updates separately from paint and framebuffer readback. Set `FG_DEEP_PAINT_NATIVE_ONLY=1` to omit the FuncGraph overlay during timed samples only. The test compares the same position reached by a short scroll and by returning from the bottom, checks hit targets on newly visible lanes, and verifies that scrolling cancels unfinished clicks.
+
+`Deep frame scroll split` 另外报告前 4 步的最大耗时和后 11 步的 p50/p90，便于区分初次遇到不同像素对齐位置时的绘制成本与持续滚动开销。比较结果时保持视口尺寸和缩放比例一致。 The scroll split reports the maximum for the first four steps and p50/p90 for the remaining eleven. Compare runs at the same viewport size and scale to distinguish initial raster work from sustained scrolling.
 
 在 48 层样本中加入 `dense_interleaved=True`，用 `--peer-event-paint` 测量固定时间窗内切换无关任务事件的首帧。测试验证 Events 仍选中准确的行、相关调用的高亮能正常出现和清除、A/B 不变。 Add `dense_interleaved=True` to the 48-level fixture and run `--peer-event-paint` to measure switching between unrelated events at a fixed time range. The test checks exact Events selection, call highlighting, and unchanged A/B markers.
 

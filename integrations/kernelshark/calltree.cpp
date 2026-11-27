@@ -67,6 +67,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
+#include <QStyleOptionComboBox>
 #include <QStringList>
 #include <QTabBar>
 #include <QTableView>
@@ -3458,7 +3459,16 @@ public:
             QComboBox::hidePopup();
     }
 
-    QSize minimumSizeHint() const override { return sizeHint(); }
+    QSize minimumSizeHint() const override
+    {
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        const QFontMetrics metrics(font());
+        const auto field = style()->sizeFromContents(QStyle::CT_ComboBox, &option,
+            QSize(metrics.horizontalAdvance(QStringLiteral("000000")), metrics.height()), this);
+        const auto preferred = sizeHint();
+        return {std::min(preferred.width(), field.width()), preferred.height()};
+    }
 
 protected:
     bool eventFilter(QObject *object, QEvent *event) override
@@ -3695,7 +3705,8 @@ public:
         color->setToolTip(QStringLiteral("Context colors: Task (blue), SoftIRQ (green), HardIRQ (orange), NMI (purple)."));
         status = new ToolbarStatus(controls);
         status->setObjectName(QStringLiteral("funcgraph-timeline-status"));
-        controls->addWidget(new QLabel(QStringLiteral("Task: "), controls));
+        status->setMinimumWidth(32);
+        taskLabelAction = controls->addWidget(new QLabel(QStringLiteral("Task: "), controls));
         controls->addWidget(task);
         controls->addWidget(cpu);
         auto *display = new QWidget(controls);
@@ -3832,6 +3843,7 @@ public:
             timelineViewport = scroll->viewport();
             timelineViewport->installEventFilter(this);
             connect(timelineScroll, &QScrollBar::valueChanged, this, [this] {
+                viewportAnchoredLane.reset();
                 ++interactionRevision;
                 dismissTimelineMenus();
                 refreshVisibleTracks();
@@ -3906,6 +3918,7 @@ public:
                     });
             });
         auto select = [this](size_t row) {
+            viewportAnchoredLane.reset();
             if (picked && !sameInspectedPhase(row))
                 picked.reset();
             selected = row;
@@ -4386,6 +4399,7 @@ private:
         const bool compact = controls->width() < qMax(900, em * 68);
         const bool tight = controls->width() < qMax(560, em * 36);
         const int taskLength = tight ? 9 : compact ? 13 : 22;
+        taskLabelAction->setVisible(!tight);
         if (task->minimumContentsLength() != taskLength)
             task->setMinimumContentsLength(taskLength);
         if (compact == compactToolbar)
@@ -4540,8 +4554,8 @@ private:
             QStringLiteral("Next"), searchBar->style()->standardIcon(QStyle::SP_ArrowForward));
         previousMatch = previous;
         nextMatch = next;
-        previousMatch->setToolTip(QStringLiteral("Previous match (Shift+Enter in the search field)"));
-        nextMatch->setToolTip(QStringLiteral("Next match (Enter in the search field)"));
+        previousMatch->setToolTip(QStringLiteral("Previous match (Shift+F3, or Shift+Enter in the search field)"));
+        nextMatch->setToolTip(QStringLiteral("Next match (F3, or Enter in the search field)"));
         navigation->addWidget(previousButton);
         navigation->addWidget(nextButton);
         const auto [results, resultsButton] = addButton(searchNavigation, "funcgraph-timeline-find-results", QStringLiteral("Results"));
@@ -5334,6 +5348,7 @@ private:
         const auto *data = window->traceDataStore();
         if (!histo->n_bins || !data->size())
             return;
+        viewportAnchoredLane.reset();
         clearViewOrigin();
         if (range != SearchWindow{histo->min, histo->max}) {
             ksmodel_set_bining(histo, histo->n_bins, range.first, range.second);
@@ -5371,12 +5386,12 @@ private:
             if (start < histo->min || end > histo->max || end - start < 4 * histo->bin_size)
                 graph->zoomToTimeRange(start, end);
             const auto lane = int(std::distance(lanes.begin(), lanes.find(call.depth))) + 1;
-            window->graphPtr()->scrollToTaskExtensionLane(lane * laneHeight + laneHeight / 2);
             revealCall(candidate.row, call.entry, std::make_pair(start, end));
 #ifdef KS_HAS_TRACE_DETAILS
             if (!details->isVisible())
                 window->showTraceDetailsTab(details);
 #endif
+            window->graphPtr()->scrollToTaskExtensionLane(lane * laneHeight + laneHeight / 2);
             rememberViewJump(origin);
         }
 #ifdef KS_HAS_RETURN_TO_EVENT
@@ -6490,14 +6505,14 @@ private:
             flushStrip();
             painter->fillRect(clipped, fill);
             if (isSelected) {
-                painter->setPen(Qt::black);
-                if (clipped.width() > 2) {
-                    painter->drawRect(clipped.adjusted(0, 0, -1, -1));
-                } else {
-                    const int first = std::max(plot.left(), clipped.left() - 1);
-                    const int last = std::min(plot.right(), clipped.right() + 1);
-                    painter->drawLine(first, clipped.top(), last, clipped.top());
-                    painter->drawLine(first, clipped.bottom(), last, clipped.bottom());
+                const bool narrow = clipped.width() <= 2;
+                const int first = narrow ? std::max(plot.left(), clipped.left() - 1) : clipped.left();
+                const int last = narrow ? std::min(plot.right(), clipped.right() + 1) : clipped.right();
+                painter->fillRect(first, clipped.top(), last - first + 1, 1, Qt::black);
+                painter->fillRect(first, clipped.bottom(), last - first + 1, 1, Qt::black);
+                if (!narrow && clipped.height() > 2) {
+                    painter->fillRect(first, clipped.top() + 1, 1, clipped.height() - 2, Qt::black);
+                    painter->fillRect(last, clipped.top() + 1, 1, clipped.height() - 2, Qt::black);
                 }
             }
             const int available = clipped.width() - labelInset;
@@ -6922,6 +6937,14 @@ private:
             return;
         viewportRefreshQueued = true;
         QTimer::singleShot(0, this, [this] {
+#ifdef KS_HAS_TRACE_DETAILS
+            if (const auto lane = std::exchange(viewportAnchoredLane, std::nullopt);
+                lane && lane == inspectionLaneTop() && timelineViewport->height() >= laneHeight && !timelineScroll->isSliderDown()) {
+                const int minimum = *lane + laneHeight - timelineViewport->height();
+                if (minimum > timelineScroll->value())
+                    timelineScroll->setValue(minimum);
+            }
+#endif
             viewportRefreshQueued = false;
             if (!enabled || !indexed || loading)
                 return;
@@ -7346,7 +7369,7 @@ private:
             return;
         if (selected >= 0 && sameInspectedPhase(selected))
             origin.eventRow = selected;
-        if (revealFunction(*call, row, false, true)) {
+        if (revealFunction(*call, row, CallReveal::Locate)) {
             waitReturn = origin;
             details->setWaitReturnAvailable(true);
         }
@@ -7386,6 +7409,35 @@ private:
         if (lane < 0)
             return {};
         return InspectionTrack{lane, entry->cpu, call->depth};
+    }
+
+    std::optional<int> inspectionLaneTop() const
+    {
+#ifdef KS_HAS_TASK_EXTENSION_GEOMETRY
+        if (picked && !window->graphPtr()->isBusy()) {
+            const auto *histo = graph->model()->histo();
+            if (picked->first <= histo->max && picked->second >= histo->min) {
+                if (const auto track = inspectionTrack(); track && laneMatchesFilters(track->lane, track->cpu)) {
+                    if (const int top = graph->taskExtensionTop(); top >= 0)
+                        return top + track->lane * laneHeight;
+                }
+            }
+        }
+#endif
+        return {};
+    }
+
+    void anchorInspectionOnResize(const QResizeEvent &resize)
+    {
+        const int height = resize.size().height();
+        const int previousHeight = resize.oldSize().height();
+        if (!timelineScroll || timelineScroll->isSliderDown() || height >= previousHeight || height < laneHeight)
+            return;
+        const int scroll = timelineScroll->value();
+        if (const auto lane = inspectionLaneTop(); lane && *lane >= scroll &&
+            *lane + laneHeight <= scroll + previousHeight && *lane + laneHeight > scroll + height) {
+            viewportAnchoredLane = lane;
+        }
     }
 
     bool cpuHides(const InspectionTrack &track) const
@@ -7468,10 +7520,12 @@ private:
         if (!enabled || !indexed || loading || window->graphPtr()->isBusy())
             return false;
         const auto *call = callAt(calls, row);
-        return call && revealFunction(*call, row, true);
+        return call && revealFunction(*call, row, CallReveal::Stack);
     }
 
-    bool revealFunction(const Call &call, ssize_t row, bool fromStack, bool focusSlice = false)
+    enum class CallReveal { Stack, Locate, Inspect };
+
+    bool revealFunction(const Call &call, ssize_t row, CallReveal mode)
     {
         if (call.exit < 0)
             return false;
@@ -7482,9 +7536,12 @@ private:
             return false;
         const auto origin = currentViewPosition();
         const auto visible = laneMatchesFilters(lane, rows[call.entry]->cpu);
+        const bool focusSlice = mode != CallReveal::Stack;
         if (focusSlice && visible)
             fitIfNeeded({start, end});
-        revealCall(row, call.entry, std::make_pair(start, end), nullptr, fromStack);
+        revealCall(row, call.entry, std::make_pair(start, end), nullptr, mode == CallReveal::Stack);
+        if (mode == CallReveal::Inspect)
+            window->showTraceDetailsTab(details);
         if (visible)
             window->graphPtr()->scrollToTaskExtensionLane(lane * laneHeight + laneHeight / 2);
         else
@@ -7733,8 +7790,7 @@ private:
             return;
         }
         const auto *call = current ? callForEvent(row, entry) : nullptr;
-        if (call && revealFunction(*call, row, false, true)) {
-            window->showTraceDetailsTab(details);
+        if (call && revealFunction(*call, row, CallReveal::Inspect)) {
             offerReturn();
         } else {
             window->statusBar()->showMessage(QString::fromLatin1("This event has no complete recorded call."), 5000);
@@ -7779,6 +7835,16 @@ private:
 
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (event->type() == QEvent::KeyPress && (watched == graph || watched == query) &&
+            watched == QApplication::focusWidget() && searchBar->isVisible()) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_F3 && (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::ShiftModifier) &&
+                !QApplication::activePopupWidget()) {
+                stepMatch(key->modifiers() == Qt::ShiftModifier ? -1 : 1);
+                key->accept();
+                return true;
+            }
+        }
         if (watched == searchBar) {
             if (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::FontChange)
                 adaptSearchToolbar();
@@ -7790,8 +7856,12 @@ private:
             return false;
         }
         if (watched == timelineViewport) {
-            if (event->type() == QEvent::Resize)
+            if (event->type() == QEvent::Resize) {
+#ifdef KS_HAS_TRACE_DETAILS
+                anchorInspectionOnResize(*static_cast<QResizeEvent *>(event));
+#endif
                 refreshVisibleTracks();
+            }
             return false;
         }
         if (watched == resultsTable || watched == resultsOrder) {
@@ -7941,6 +8011,7 @@ private:
     DisplayPreferences displayPreferences;
     QWidget *timelineViewport = nullptr;
     QScrollBar *timelineScroll = nullptr;
+    std::optional<int> viewportAnchoredLane;
     bool viewportRefreshQueued = false;
     QRect paintedTrackBand;
     std::optional<RasterKey> rasterKey;
@@ -7955,6 +8026,7 @@ private:
     QTimer indexNoticeDelay;
     QPointer<QMenu> groupMenu, sliceMenu;
     QToolBar *controls;
+    QAction *taskLabelAction;
     QWidget *displayCombos;
     QToolButton *displayMenuButton;
     bool compactToolbar = false;

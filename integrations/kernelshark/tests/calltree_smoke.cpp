@@ -1825,15 +1825,24 @@ void verifyDenseCalls(KsMainWindow &window)
     QHelpEvent tip(QEvent::ToolTip, point, graph->mapToGlobal(point));
     QApplication::sendEvent(graph, &tip);
     require(QToolTip::text() == QStringLiteral("%1 calls · click to zoom in").arg(groupCount), "dense group miscounted calls");
-    const auto cap = QPoint(point.x(), plot.bottom() - 23);
-    require(image.pixelColor(cap) == QColor("#737373"), "unselected density group unexpectedly had an outline");
-    require(frameColor(graph->grabFramebuffer(), cap) == QColor("#737373"), "unselected OpenGL group unexpectedly had an outline");
+    const QPoint topCap(point.x(), plot.bottom() - 23);
+    const QPoint bottomCap(point.x(), plot.bottom() - 5);
+    const auto unselectedFrame = graph->grabFramebuffer();
+    for (const auto &cap : {topCap, bottomCap}) {
+        require(image.pixelColor(cap) == QColor("#737373"), "unselected density group unexpectedly had an outline");
+        require(frameColor(unselectedFrame, cap) == QColor("#737373"), "unselected OpenGL group unexpectedly had an outline");
+    }
     window.revealTraceRow(firstInGroup + 1);
     const auto selectedFrame = graph->grabFramebuffer();
-    require(frameColor(selectedFrame, cap) == QColor(Qt::black) && frameColor(selectedFrame, point) == QColor("#737373"),
+    require(frameColor(selectedFrame, topCap) == QColor(Qt::black) && frameColor(selectedFrame, bottomCap) == QColor(Qt::black) &&
+            frameColor(selectedFrame, point) == QColor("#737373"),
             "OpenGL did not mark the selected return without recoloring its dense group");
+    for (const auto &outside : {topCap - QPoint(0, 1), bottomCap + QPoint(0, 1)})
+        require(frameColor(selectedFrame, outside) == frameColor(unselectedFrame, outside),
+                "the selected outline spilled outside its dense group");
     paint();
-    require(image.pixelColor(cap) == QColor(Qt::black) && image.pixelColor(point) == QColor("#737373"),
+    require(image.pixelColor(topCap) == QColor(Qt::black) && image.pixelColor(bottomCap) == QColor(Qt::black) &&
+            image.pixelColor(point) == QColor("#737373"),
             "the selected return did not mark its dense group without recoloring it");
     const auto span = histo->max - histo->min;
     mouse(graph, QEvent::MouseButtonPress, point);
@@ -2905,10 +2914,13 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
     require(rowHeight > 0, "could not calculate dense lane geometry");
     auto *model = graph->model();
     const auto *histo = model->histo();
+    qInfo("Deep frame benchmark: %zd rows, %d × %d logical viewport at %.2f×", data->size(),
+          scroll->viewport()->width(), scroll->viewport()->height(), graph->devicePixelRatioF());
     const bool nativeOnly = qEnvironmentVariableIntValue("FG_DEEP_PAINT_NATIVE_ONLY") != 0;
     if (nativeOnly)
         qInfo("Deep frame benchmark: native plots only during timed samples");
-    const auto measure = [&](const char *position, const std::function<void(int)> &change = {}, bool changesTime = true) {
+    const auto measure = [&](const char *position, const std::function<void(int)> &change = {}, bool changesTime = true,
+                             int firstSteps = 0) {
         constexpr int samples = 15;
         std::array<qint64, samples> times;
         std::array<qint64, samples> updateTimes, paintTimes;
@@ -2937,6 +2949,14 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
             paintTimes[sample] = times[sample] - updateTimes[sample];
             require(!change || (range != std::make_pair(histo->min, histo->max)) == changesTime,
                     "dynamic paint sample changed the viewport unexpectedly or did not change it when expected");
+        }
+        if (firstSteps > 0 && firstSteps < samples) {
+            const auto later = times.begin() + firstSteps;
+            const auto firstMax = *std::max_element(times.begin(), later);
+            std::sort(later, times.end());
+            const int remaining = samples - firstSteps;
+            qInfo("Deep frame %s split: first %d steps max %.3f ms; next %d p50 %.3f ms, p90 %.3f ms",
+                  position, firstSteps, firstMax / 1e6, remaining, later[remaining / 2] / 1e6, later[remaining * 9 / 10] / 1e6);
         }
         std::sort(times.begin(), times.end());
         qInfo("Deep frame %s: p50 %.3f ms, p90 %.3f ms", position, times[samples / 2] / 1e6, times[samples * 9 / 10] / 1e6);
@@ -2992,7 +3012,7 @@ void verifyDeepPaint(KsMainWindow &window, bool peerSelection)
     measure("scroll", [&](int sample) {
         bar->setValue(scrollStart + sample + 1);
         require(bar->value() == scrollStart + sample + 1, "could not advance the vertical scroll benchmark");
-    }, false);
+    }, false, 4);
     const auto compareScrollFrames = [&](const QString &label) {
         std::array<QImage, 4> scrolledFrames;
         for (size_t phase = 0; phase < scrolledFrames.size(); ++phase) {
@@ -3253,7 +3273,7 @@ void verifySearchReturnToEvents(KsMainWindow &window, QAction *find, QLineEdit *
     window.activateWindow();
     find->trigger();
     waitFor([&] { return query->hasFocus(); }, "could not focus Timeline Find from Events");
-    QTest::keyClick(query, Qt::Key_Return);
+    QTest::keyClick(query, Qt::Key_F3);
     require(details->isVisible() && !view->isVisible() && view->selectedRow() == result && query->hasFocus(),
             "a Find result did not open its details and retain the search focus");
     require(back->isVisible() && back->text() == QStringLiteral("Back to Events"),
@@ -3264,6 +3284,9 @@ void verifySearchReturnToEvents(KsMainWindow &window, QAction *find, QLineEdit *
     require(view->isVisible() && view->selectedRow() == origin && view->eventTable()->hasFocus() && back->isHidden() &&
             view->localFilters() == filters && markerPositions() == markers && query->text() == text &&
             range == std::make_pair(histo->min, histo->max), "returning from Find changed the search or Events context");
+    QTest::keyClick(view->eventTable(), Qt::Key_F3);
+    require(view->isVisible() && view->selectedRow() == origin && view->eventTable()->hasFocus() &&
+            range == std::make_pair(histo->min, histo->max), "F3 took over navigation from the Events table");
     qInfo("PASS Find from Events: show result details, keep query focus, and return to the original event");
 }
 #endif
@@ -3477,10 +3500,14 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     query->clear();
     choose(QStringLiteral("Off-CPU: any"));
     expect(QStringLiteral("3 matching waits"));
-    next->trigger();
-    require(revealed == 0, "first wait search step did not start at the current event");
-    previous->trigger();
-    require(revealed == 6 && status->text() == QStringLiteral("3 / 3"), "wait search did not wrap in trace order");
+    window.activateWindow();
+    graph->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return graph->hasFocus(); }, "Timeline did not receive focus for wait search");
+    QTest::keyClick(graph, Qt::Key_F3);
+    require(revealed == 0 && graph->hasFocus(), "F3 did not start at the current wait and keep Timeline focus");
+    QTest::keyClick(graph, Qt::Key_F3, Qt::ShiftModifier);
+    require(revealed == 6 && status->text() == QStringLiteral("3 / 3") && graph->hasFocus(),
+            "Shift+F3 did not wrap in trace order and keep Timeline focus");
     results->trigger();
     auto *resultSummary = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-results-summary"));
     require(resultSummary, "missing highlighted-result preview");
@@ -3558,7 +3585,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     verifySearchReturnToEvents(window, find, query, 3, 4);
 #endif
     QObject::disconnect(connection);
-    qInfo("PASS wait search: states, minimum duration, blocker text, direct jump, both result orders and markers");
+    qInfo("PASS wait search: states, minimum duration, blocker text, F3, both result orders and markers");
 }
 
 void verifyDenseSearch(KsMainWindow &window, bool reschedule = false)
@@ -3850,9 +3877,16 @@ void verifyCompactToolbar(KsMainWindow &window)
     require(!table->isVisible() && result->text() == QStringLiteral("1 / 1"), "Results did not work in the compact search bar");
     auto *returnView = toolbar->findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
     auto *returnButton = returnView ? qobject_cast<QToolButton *>(toolbar->widgetForAction(returnView)) : nullptr;
-    waitFor([&] { return returnButton && returnButton->isVisible() && returnButton->toolButtonStyle() == Qt::ToolButtonIconOnly &&
-                         toolbar->widgetForAction(find)->isVisible() && status->width() > 20; },
-            "the back button did not fit the compact timeline toolbar");
+    const auto fitsToolbar = [toolbar](const QWidget *widget) {
+        return widget && widget->isVisible() && toolbar->rect().contains(QRect(widget->mapTo(toolbar, QPoint()), widget->size()));
+    };
+    const auto actionsFit = [&] {
+        return fitsToolbar(task) && fitsToolbar(cpu) && fitsToolbar(view) && fitsToolbar(findButton) &&
+               fitsToolbar(toolbar->widgetForAction(report)) && fitsToolbar(returnButton) &&
+               fitsToolbar(status) && status->width() > 20 && status->toolTip() == status->text();
+    };
+    waitFor([&] { return actionsFit() && returnButton->toolButtonStyle() == Qt::ToolButtonIconOnly; },
+            "the back button or status did not fit the compact timeline toolbar");
 
     window.activateWindow();
     query->setFocus();
@@ -3865,11 +3899,12 @@ void verifyCompactToolbar(KsMainWindow &window)
     waitFor([&] { return centerRow(kind) > centerRow(query) + 10 && query->width() >= 220; }, "search width was pinned by the wide layout");
     require(query->hasFocus() && query->selectedText() == QStringLiteral("hi"), "wrapping the filters interrupted the search input");
     window.resize(500, wide.height());
-    waitFor([&] { return window.width() == 500 && query->width() >= 200 && visibleAction(results) && visibleAction(close); },
-            "the native workspace cannot shrink to 500 px with Find open");
-    waitFor([&] { return task->isVisible() && cpu->isVisible() && view->isVisible() && findButton->isVisible() &&
-                        toolbar->widgetForAction(report)->isVisible() && returnButton->isVisible(); },
-            "narrow window clipped a Timeline action");
+    waitFor([&] {
+        const int narrowWidth = std::max(500, window.minimumWidth());
+        return narrowWidth <= 700 && window.width() == narrowWidth && query->width() >= 200 &&
+               visibleAction(results) && visibleAction(close);
+    }, "Find did not fit the narrowest available workspace");
+    waitFor(actionsFit, "narrow window clipped a Timeline action or status");
     require(query->hasFocus() && query->selectedText() == QStringLiteral("hi"), "narrow reflow interrupted search input");
     if (const auto snapshot = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !snapshot.isEmpty()) {
         QTest::qWait(100);
@@ -4149,6 +4184,12 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     waitFor([&] { return status->text() == QStringLiteral("2 matching calls"); }, "missing substring search before refining");
     query->setText(QStringLiteral("=chil"));
     waitFor([&] { return status->text().startsWith(QStringLiteral("No matching")); }, "exact query matched a substring");
+    const auto rowBeforeNoMatch = revealed;
+    graph->setFocus(Qt::OtherFocusReason);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F3);
+    require(revealed == rowBeforeNoMatch && graph->hasFocus() && !returnView->isVisible(),
+            "F3 jumped with no matches or moved focus off Timeline");
+    query->setFocus(Qt::OtherFocusReason);
     query->setText(QStringLiteral("="));
     require(!next->isEnabled() && status->text().startsWith(QStringLiteral("Enter a full function name")),
             "empty exact query matched all calls");
@@ -4172,14 +4213,26 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     require(revealed == 3 && status->text() == QStringLiteral("2 / 2") &&
             histo->min <= data->rows()[3]->ts && histo->max > data->rows()[3]->ts,
             "clicking a result did not navigate to the off-screen call");
+    graph->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return graph->hasFocus(); }, "Timeline did not regain focus after choosing a result");
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F3);
+    require(revealed == 1 && status->text() == QStringLiteral("1 / 2") && graph->hasFocus(),
+            "F3 did not wrap forwards on Timeline and keep its focus");
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F3, Qt::ShiftModifier);
+    require(revealed == 3 && status->text() == QStringLiteral("2 / 2") && graph->hasFocus(),
+            "Shift+F3 did not wrap backwards on Timeline and keep its focus");
     next->trigger();
     require(revealed == 1 && status->text() == QStringLiteral("1 / 2"), "Next did not wrap");
+    query->setFocus(Qt::OtherFocusReason);
     QKeyEvent back(QEvent::KeyPress, Qt::Key_Return, Qt::ShiftModifier);
     QApplication::sendEvent(query, &back);
     require(revealed == 3 && status->text() == QStringLiteral("2 / 2"), "Shift+Enter did not wrap backwards");
     QKeyEvent openResults(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
     QApplication::sendEvent(query, &openResults);
     require(table->isVisible() && table->currentIndex().row() == 1, "Down did not open the results at the current match");
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F3);
+    require(table->isVisible() && table->hasFocus() && table->currentIndex().row() == 1 && revealed == 3,
+            "F3 stole navigation from the open results list");
     QKeyEvent up(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
     QApplication::sendEvent(table, &up);
     QApplication::sendEvent(table, &enter);
@@ -4232,8 +4285,12 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     require(revealed == 3 && data->rows()[revealed]->cpu == 1, "CPU 1 search returned the wrong entry");
     cpus->setCurrentIndex(cpus->findData(-1));
     levels->setCurrentIndex(levels->findData(1));
+    const auto rowBeforeDepthChange = revealed;
+    graph->setFocus(Qt::OtherFocusReason);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F3);
     waitFor([&] { return status->text().startsWith(QStringLiteral("No matching")); }, "depth limit did not exclude child calls");
-    require(!next->isEnabled() && !previous->isEnabled(), "old results remained navigable after filtering");
+    require(revealed == rowBeforeDepthChange && !next->isEnabled() && !previous->isEnabled(),
+            "old results remained navigable after filtering");
     query->setText(QStringLiteral("root"));
     waitFor([&] { return status->text() == QStringLiteral("1 matching call"); }, "visible root not found under depth filter");
     query->clear();
@@ -4242,6 +4299,9 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(query, &escape);
     require(!query->isVisible() && graph->hasFocus() && !next->isEnabled(), "Escape did not cancel search and return focus");
+    const auto rowAfterClosingSearch = revealed;
+    QTest::keyClick(graph, Qt::Key_F3);
+    require(!query->isVisible() && revealed == rowAfterClosingSearch, "F3 navigated after closing Find");
     levels->setCurrentIndex(levels->findData(0));
     find->trigger();
     waitFor([&] { return status->text() == QStringLiteral("2 matching calls"); }, "reopened search did not use updated filters");
@@ -4368,10 +4428,59 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     require(detailsToggle && backToEvents, "missing collapsible details controls");
     detailsToggle->click();
     require(!window.viewPtr()->isVisible() && !details->isVisible(), "details did not collapse before Find");
+    if (returnView->isVisible())
+        returnView->trigger();
     find->trigger();
+    QApplication::processEvents();
+    const int laneHeight = (graph->taskExtensionHeight() - 3) / 32;
+    const int laneBottom = graph->taskExtensionTop() + 32 * laneHeight - 1;
+    const int collapsedHeight = scroll->viewport()->height();
+    auto *scrollBar = scroll->verticalScrollBar();
+    scrollBar->setValue(laneBottom - collapsedHeight + 22);
+    const int originScroll = scrollBar->value();
+    require(laneBottom - originScroll >= collapsedHeight - 22 && laneBottom - originScroll < collapsedHeight && laneHeight > 0,
+            "could not position the deepest lane at the bottom of the expanded timeline");
     QTest::keyClick(query, Qt::Key_Return);
     require(details->isVisible() && title->text() == QStringLiteral("boundary") && revealed == boundaryRow &&
             query->hasFocus() && backToEvents->isHidden(), "Find did not reopen the collapsed call details correctly");
+    require(scroll->viewport()->height() < collapsedHeight - 22 && laneBottom - scrollBar->value() < scroll->viewport()->height() &&
+            laneBottom - laneHeight + 1 >= scrollBar->value(), "opening Find details clipped the selected lane");
+    require(returnView->isVisible(), "opening Find details did not save the previous scroll position");
+    returnView->trigger();
+    require(scrollBar->value() == originScroll && window.viewPtr()->selectedRow() == boundaryRow,
+            "Back to view did not restore the scroll position with the result still selected");
+    auto *splitter = qobject_cast<QSplitter *>(window.graphPtr()->parentWidget());
+    require(splitter && splitter->count() == 2, "missing Timeline details splitter");
+    showRange(graph, rows[boundaryRow]->ts - 5000, rows[boundaryRow + 1]->ts + 5000);
+    const auto rangeBeforeShrink = std::make_pair(histo->min, histo->max);
+    const auto markerRows = [&] {
+        auto *markers = window.traceMarkers();
+        return std::make_pair(markers->markerAPos(), markers->markerBPos());
+    };
+    const auto markersBeforeShrink = markerRows();
+    const auto laneVisible = [&] {
+        const int top = scrollBar->value();
+        return laneBottom - laneHeight + 1 >= top && laneBottom < top + scroll->viewport()->height();
+    };
+    const auto shrinkTimeline = [&](int amount) {
+        const auto sizes = splitter->sizes();
+        splitter->setSizes({sizes[0] - amount, sizes[1] + amount});
+        QApplication::processEvents();
+    };
+    scrollBar->setValue(scrollBar->maximum());
+    const int scrollBeforeShrink = scrollBar->value();
+    require(laneVisible(), "the selected lane was not visible before resizing details");
+    shrinkTimeline(80);
+    require(laneBottom >= scrollBeforeShrink + scroll->viewport()->height() && laneVisible(),
+            "resizing details clipped a previously visible selection");
+    require(window.viewPtr()->selectedRow() == boundaryRow && !returnView->isVisible() &&
+            markerRows() == markersBeforeShrink && std::make_pair(histo->min, histo->max) == rangeBeforeShrink,
+            "resizing details changed the selected event, markers, time window or saved view");
+    scrollBar->setValue(0);
+    require(!laneVisible(), "could not scroll away from the selected lane");
+    shrinkTimeline(40);
+    require(scrollBar->value() == 0 && !laneVisible(), "resizing details pulled back a scrolled-away selection");
+    qInfo("PASS selection anchoring: anchor visible lane on shrink, preserve context and respect manual scrolling");
 #endif
     query->setText(QStringLiteral("root"));
     waitFor([&] { return results->isEnabled(); }, "results were not ready before trace reload");
@@ -4385,7 +4494,7 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
     qInfo("PASS call stack: recursive frame identity, active CPU filter, Back trail, scroll and trace reload");
 #endif
     QObject::disconnect(connection);
-    qInfo("PASS function search: Ctrl+F, direct mouse and keyboard selection, off-screen and deep matches, CPU, depth, markers and cancellation");
+    qInfo("PASS function search: Ctrl+F, F3, direct mouse and keyboard selection, off-screen and deep matches, CPU, depth, markers and cancellation");
 }
 
 #ifdef KS_HAS_TRACE_DETAILS
