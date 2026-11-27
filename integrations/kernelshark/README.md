@@ -646,6 +646,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 用同一份记录加 `--task-picker` 可验证任务查找、仅函数事件筛选及鼠标和键盘选择。 Use `--task-picker` with the same fixture to check search, function-event filtering, and mouse and keyboard selection.
 
+同一份记录用 `--plugin-reload` 验证重载会在释放旧记录前重置两条流的处理插件，并保留各流的启用状态。 Use `--plugin-reload` with the same fixture to check that reloading resets both streams' processing plugins before releasing the old rows and preserves which plugins are enabled.
+
 用 `--task-preview` 验证同一份记录切换任务时只显示一条预览、同高度的缓存轨道及时重绘、右键可保留轨道，且不会移动时间窗和 A/B。 Use `--task-preview` with the same fixture to check that switching tasks uses a single temporary plot, same-height cached plots repaint, and the menu can keep a plot without moving the time range or markers.
 
 同一份记录用 `--task-picker-streams` 验证追加记录后按流筛选、同 PID 的准确选择和重载清理。 Use `--task-picker-streams` with the same fixture to verify stream labels, exact selection of duplicate PIDs, and filter reset on reload.

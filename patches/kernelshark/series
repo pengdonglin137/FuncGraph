@@ -78,3 +78,4 @@
 0078-merge-sorted-runs-in-plugin-data.patch
 0079-position-task-timeline-before-first-paint.patch
 0080-submit-task-raster-as-native-texture.patch
+0081-reset-processing-plugins-on-reload.patch

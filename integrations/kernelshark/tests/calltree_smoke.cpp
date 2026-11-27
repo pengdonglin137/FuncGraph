@@ -2515,6 +2515,111 @@ void verifyTaskPreview(KsMainWindow &window, const QString &file)
 }
 #endif
 
+struct ReloadPluginProbe {
+    struct Counts { int opened = 0, closed = 0; };
+    static inline QHash<int, Counts> streams;
+    static inline const KsDataStore *store = nullptr;
+
+    static int open(kshark_data_stream *stream)
+    {
+        ++streams[stream->stream_id].opened;
+        return 1;
+    }
+
+    static int close(kshark_data_stream *stream)
+    {
+        require(store && store->size() > 0, "plugin closed after the data store freed the rows");
+        ++streams[stream->stream_id].closed;
+        return 1;
+    }
+};
+
+void verifyPluginReload(KsMainWindow &window, const QString &file)
+{
+    auto *store = window.findChild<KsDataStore *>();
+    require(store && store->size() > 0, "plugin reload requires a loaded recording");
+    const auto originalRows = store->size();
+    window.appendDataFile(file);
+    kshark_context *context = nullptr;
+    require(store->size() == 2 * originalRows && kshark_instance(&context), "could not append a second stream for plugin reload");
+    const auto ids = KsUtils::getStreamIdList(context);
+    require(ids.size() == 2, "plugin reload fixture requires two streams");
+
+    char name[] = "smoke_reload_probe";
+    kshark_dpi probe{name, ReloadPluginProbe::open, ReloadPluginProbe::close};
+    ReloadPluginProbe::store = store;
+    ReloadPluginProbe::streams.clear();
+    for (int id : ids) {
+        auto *stream = kshark_get_data_stream(context, id);
+        auto *registration = kshark_register_plugin_to_stream(stream, &probe, true);
+        require(registration && kshark_handle_dpi(stream, registration, KSHARK_PLUGIN_INIT) == 1,
+                "failed to initialize the reload probe");
+    }
+
+    const auto checkRows = [&] {
+        const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+        require(store->size() == 2 * originalRows && histo->data == store->rows() && histo->data_size == size_t(store->size()),
+                "reload did not rebind the timeline to both streams");
+    };
+    QAction *manage = nullptr;
+    for (auto *menu : window.findChildren<QMenu *>())
+        for (auto *action : menu->actions())
+            if (action->statusTip() == QStringLiteral("Manage plugins"))
+                manage = action;
+    require(manage, "missing Manage plugins action");
+    const auto configure = [&](bool enabled) {
+        manage->trigger();
+        KsWidgetsLib::KsCheckBoxDialog *dialog = nullptr;
+        for (auto *candidate : window.findChildren<KsWidgetsLib::KsCheckBoxDialog *>())
+            if (candidate->isVisible())
+                dialog = candidate;
+        require(dialog, "Manage plugins did not open");
+        QCheckBox *check = nullptr;
+        for (auto *panel : dialog->findChildren<KsWidgetsLib::KsCheckBoxWidget *>()) {
+            if (panel->sd() != ids.front())
+                continue;
+            auto *table = panel->findChild<QTableWidget *>();
+            require(table, "the first stream has no plugin table");
+            for (int row = 0; row < table->rowCount(); ++row)
+                if (table->item(row, 1)->text() == QLatin1String(name))
+                    check = table->cellWidget(row, 0)->findChild<QCheckBox *>();
+        }
+        require(check, "the first stream did not list the reload probe");
+        if (check->isChecked() != enabled)
+            check->click();
+        QPushButton *apply = nullptr;
+        for (auto *button : dialog->findChildren<QPushButton *>())
+            if (button->text() == QStringLiteral("Apply"))
+                apply = button;
+        require(apply, "Manage plugins has no Apply button");
+        apply->click();
+        require(!dialog->isVisible(), "Manage plugins did not close after Apply");
+        checkRows();
+    };
+    const auto expect = [](int id, int opened, int closed) {
+        const auto counts = ReloadPluginProbe::streams.value(id);
+        require(counts.opened == opened && counts.closed == closed, "reload did not reset the stream plugin exactly once");
+    };
+    store->reload();
+    checkRows();
+    expect(ids[0], 2, 1);
+    expect(ids[1], 2, 1);
+    configure(true);
+    expect(ids[0], 2, 1);
+    expect(ids[1], 2, 1);
+    configure(false);
+    expect(ids[0], 2, 2);
+    expect(ids[1], 3, 2);
+    configure(true);
+    expect(ids[0], 3, 2);
+    expect(ids[1], 4, 3);
+
+    for (int id : ids)
+        kshark_unregister_plugin_from_stream(kshark_get_data_stream(context, id), &probe);
+    ReloadPluginProbe::store = nullptr;
+    qInfo("PASS processing plugin reload: teardown before freeing rows, both streams reset once, and disabled state preserved");
+}
+
 void verifyTaskRevisit(KsMainWindow &window, const QString &file, int pid, RevisitMode mode, int peerPid = 0)
 {
     const bool fixture = pid == 0;
@@ -9522,6 +9627,11 @@ done
             return;
         }
 #ifdef KS_HAS_TRANSIENT_TASK_PLOT
+        if (option == QStringLiteral("--plugin-reload")) {
+            verifyPluginReload(window, QString::fromLocal8Bit(argv[2]));
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--task-preview")) {
             verifyTaskPreview(window, QString::fromLocal8Bit(argv[2]));
             window.close();

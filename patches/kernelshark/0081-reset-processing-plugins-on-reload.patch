@@ -1,0 +1,142 @@
+diff --git a/src/KsUtils.cpp b/src/KsUtils.cpp
+--- a/src/KsUtils.cpp
++++ b/src/KsUtils.cpp
+@@ -870,13 +870,17 @@
+ 	if (!kshark_instance(&kshark_ctx))
+ 		return;
+ 
++	for (int sd : KsUtils::getStreamIdList(kshark_ctx)) {
++		if (auto *stream = kshark_get_data_stream(kshark_ctx, sd))
++			kshark_handle_all_dpis(stream, KSHARK_PLUGIN_UPDATE);
++	}
++
++	unregisterCPUCollections();
+ 	_freeData();
+ 
+ 	if (kshark_ctx->n_streams == 0)
+ 		return;
+ 
+-	unregisterCPUCollections();
+-
+ 	_dataSize = kshark_load_all_entries(kshark_ctx, &_rows);
+ 
+ 	registerCPUCollections();
+@@ -1507,8 +1511,6 @@
+ 		else
+ 			kshark_unregister_plugin_from_stream(stream,
+ 							     plugin->process_interface);
+-
+-		kshark_handle_all_dpis(stream, KSHARK_PLUGIN_UPDATE);
+ 	}
+ 
+ 	emit dataReload();
+@@ -1538,9 +1540,7 @@
+ 	_pluginToStream(pluginName, streamIds, false);
+ }
+ 
+-/** @brief Add to the list and initialize user-provided plugins. All other
+- *	   previously loaded plugins will be reinitialized and the data will be
+- *	   reloaded.
++/** @brief Register user-provided plugins for initialization on reload.
+  *
+  * @param fileNames: The library files (.so) of the plugins.
+  * @param streamIds: Vector of Data stream identifiers. If the vector is empty
+@@ -1575,8 +1575,6 @@
+ 								 p->process_interface,
+ 								 true);
+ 		}
+-
+-		kshark_handle_all_dpis(stream, KSHARK_PLUGIN_UPDATE);
+ 	}
+ }
+ 
+@@ -1610,8 +1608,6 @@
+ 
+ 		plugin = plugin->next;
+ 	}
+-
+-	kshark_handle_all_dpis(stream, KSHARK_PLUGIN_UPDATE);
+ }
+ 
+ /**
+diff --git a/src/KsMainWindow.cpp b/src/KsMainWindow.cpp
+--- a/src/KsMainWindow.cpp
++++ b/src/KsMainWindow.cpp
+@@ -1692,30 +1692,13 @@
+ 	dialog->applyStatus();
+ 
+ 	connect(dialog,		&KsCheckBoxDialog::apply,
+-		this,		&KsMainWindow::_pluginUpdate);
++		&_plugins,	&KsPluginManager::updatePlugins);
+ 
+ 	dialog->show();
+ 
+ 	_graph.update(&_data);
+ }
+ 
+-void KsMainWindow::_pluginUpdate(int sd, QVector<int> pluginStates)
+-{
+-	kshark_context *kshark_ctx(nullptr);
+-	QVector<int> streamIds;
+-
+-	if (!kshark_instance(&kshark_ctx))
+-		return;
+-
+-	_plugins.updatePlugins(sd, pluginStates);
+-	streamIds = KsUtils::getStreamIdList(kshark_ctx);
+-	if (streamIds.size() && streamIds.last() == sd) {
+-		/* This is the last stream. Reload the data. */
+-		if (_data.size())
+-			_data.reload();
+-	}
+-}
+-
+ void KsMainWindow::_pluginAdd()
+ {
+ 	kshark_context *kshark_ctx(nullptr);
+diff --git a/src/KsMainWindow.hpp b/src/KsMainWindow.hpp
+--- a/src/KsMainWindow.hpp
++++ b/src/KsMainWindow.hpp
+@@ -329,8 +329,6 @@
+ 
+ 	void _pluginSelect();
+ 
+-	void _pluginUpdate(int sd, QVector<int> pluginStates);
+-
+ 	void _pluginAdd();
+ 
+ 	void _record();
+diff --git a/src/KsWidgetsLib.cpp b/src/KsWidgetsLib.cpp
+--- a/src/KsWidgetsLib.cpp
++++ b/src/KsWidgetsLib.cpp
+@@ -519,6 +519,7 @@
+ void KsCheckBoxDialog::_applyPress()
+ {
+ 	QVector<int> vec;
++	bool applied = false;
+ 
+ 	/*
+ 	 * Disconnect _applyButton. This is done in order to protect
+@@ -537,9 +538,11 @@
+ 		else
+ 			vec = w->getStates();
+ 		emit apply(w->sd(), vec);
++		applied = true;
+ 	}
+ 
+-	_postApplyAction();
++	if (applied)
++		_postApplyAction();
+ }
+ 
+ /**
+@@ -1227,7 +1230,8 @@
+ 
+ void KsPluginsCheckBoxDialog::_postApplyAction()
+ {
+-	emit _data->updateWidgets(_data);
++	if (_data->size())
++		_data->reload();
+ }
+ 
+ /**
