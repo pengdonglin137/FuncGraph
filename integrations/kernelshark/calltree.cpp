@@ -196,6 +196,17 @@ struct Scan {
 
 #ifdef KS_HAS_TASK_TRACK_EXTENSION
 const Scan *indexedTaskCalls(KsMainWindow *window, int stream, int pid);
+
+struct StackReading {
+    size_t page;
+    int scroll;
+};
+
+struct DetailsReading {
+    QString page;
+    std::optional<StackReading> stack;
+};
+
 #ifdef KS_HAS_TRACE_DETAILS
 void inspectTimelineCall(KsMainWindow *window, ssize_t row);
 #endif
@@ -1764,9 +1775,20 @@ public:
         stackNavigation = new QWidget(stackPage);
         auto *stackNav = new QHBoxLayout(stackNavigation);
         stackNav->setContentsMargins(7, 2, 7, 4);
-        stackPageLabel = new QLabel(stackNavigation);
-        stackPageLabel->setObjectName(QStringLiteral("funcgraph-call-stack-range"));
-        stackNav->addWidget(stackPageLabel, 1);
+        stackRange = new QToolButton(stackNavigation);
+        stackRange->setObjectName(QStringLiteral("funcgraph-call-stack-range"));
+        stackRange->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        stackRange->setPopupMode(QToolButton::InstantPopup);
+        stackRange->setToolTip(QStringLiteral("Jump to either end of the recorded call stack"));
+        auto *stackJump = new QMenu(stackRange);
+        stackRange->setMenu(stackJump);
+        outermostStack = stackJump->addAction(QStringLiteral("Outermost recorded frames"), this, [this] {
+            if (stackPages)
+                goToStackPage((stackFrameCount(*stackPages) - 1) / stackPageSize);
+        });
+        selectedStack = stackJump->addAction(QStringLiteral("Selected frame"), this, [this] { goToStackPage(0); });
+        stackNav->addWidget(stackRange);
+        stackNav->addStretch(1);
         olderStack = new QPushButton(QStringLiteral("Older frames"), stackNavigation);
         olderStack->setObjectName(QStringLiteral("funcgraph-call-stack-older"));
         newerStack = new QPushButton(QStringLiteral("Newer frames"), stackNavigation);
@@ -1783,6 +1805,7 @@ public:
         calleesLayout->setContentsMargins(0, 0, 0, 0);
         calleesLayout->setSpacing(0);
         callees = makePane(calleesPage, "Direct calls", "funcgraph-direct-calls");
+        callees->installEventFilter(this);
         calleesLayout->addWidget(callees, 1);
         calleesPage->setFocusProxy(callees);
         calleeNavigation = new QWidget(calleesPage);
@@ -1803,6 +1826,8 @@ public:
         overviewTabs->addTab(calleesPage, QString::fromLatin1(overviewTabLabels[3].first));
         connect(previousCallees, &QPushButton::clicked, this, [this] { changeCalleePage(false); });
         connect(nextCallees, &QPushButton::clicked, this, [this] { changeCalleePage(true); });
+        calleeTimer.setSingleShot(true);
+        connect(&calleeTimer, &QTimer::timeout, this, [this] { renderCalleePage(); });
         sourceTabs = new QTabWidget(columns);
         sourceTabs->setObjectName(QStringLiteral("funcgraph-function-details-source-tabs"));
         source = addSource(sourceTabs, sourceTab, "funcgraph-function-details-source");
@@ -2022,6 +2047,22 @@ public:
         return lastFunctionPage ? lastFunctionPage->objectName() : QString();
     }
 
+    DetailsReading readingPosition(bool wait) const
+    {
+        DetailsReading reading{readingPage(wait), {}};
+        if (wait)
+            return reading;
+        if (const auto *call = std::get_if<DeferredCall>(&deferred))
+            reading.stack = call->reading;
+        else if (stackPages) {
+            if (stackPages->reading)
+                reading.stack = stackPages->reading;
+            else if (!stackPages->dirty)
+                reading.stack = StackReading{stackPages->position.page, stack->verticalScrollBar()->value()};
+        }
+        return reading;
+    }
+
     void restoreReadingPage(const QString &name, bool wait)
     {
         if (name.isEmpty())
@@ -2075,18 +2116,19 @@ public:
         renderSource({});
     }
 
-    void inspect(const Scan &scan, ssize_t row, bool fromStack = false, bool activate = true)
+    void inspect(const Scan &scan, ssize_t row, bool fromStack = false, bool activate = true,
+                 std::optional<StackReading> reading = {})
     {
 #ifdef KS_HAS_TRACE_DETAILS_RETURN
         window->clearTraceDetailsReturn(this);
 #endif
         if (!parentWidget()->isVisible() || (!activate && !isVisible())) {
             resetSelection();
-            deferred = DeferredCall{&scan, row};
+            deferred = DeferredCall{&scan, row, reading};
             return;
         }
         deferred = {};
-        renderCall(scan, row, fromStack);
+        renderCall(scan, row, fromStack, reading);
         if (activate)
             window->showTraceDetailsTab(this);
     }
@@ -2121,14 +2163,15 @@ protected:
         QWidget::showEvent(event);
         const auto selection = std::exchange(deferred, {});
         if (const auto *call = std::get_if<DeferredCall>(&selection))
-            renderCall(*call->scan, call->row, false);
+            renderCall(*call->scan, call->row, false, call->reading);
         else if (const auto *wait = std::get_if<DeferredWait>(&selection))
             renderWait(wait->wait, wait->row, wait->taskLabel, wait->switchOut);
         showStackPage();
+        renderCalleePage();
     }
 
 private:
-    struct DeferredCall { const Scan *scan; ssize_t row; };
+    struct DeferredCall { const Scan *scan; ssize_t row; std::optional<StackReading> reading; };
     struct DeferredWait { Wait wait; ssize_t row; QString taskLabel; SwitchOutCall switchOut; };
     struct ArgumentContent {
         QJsonArray names;
@@ -2164,6 +2207,7 @@ private:
         const Scan *scan;
         int selected;
         StackPosition position;
+        std::optional<StackReading> reading;
         bool dirty = true;
     };
     struct DirectCalls {
@@ -2171,8 +2215,20 @@ private:
         size_t parent;
         std::vector<size_t> offsets;
         std::optional<size_t> next;
+        std::optional<int> restoreScroll;
         bool dirty = true;
     };
+    struct CalleePageBuild {
+        size_t position;
+        int displayed = 0;
+        QString content;
+    };
+
+    void resetCalleeBuild()
+    {
+        calleeTimer.stop();
+        calleeBuild.reset();
+    }
 
     void resetSelection()
     {
@@ -2183,12 +2239,13 @@ private:
         pendingSource.reset();
         entryRow = returnRow = -1;
         resetStackPages();
+        resetCalleeBuild();
         directCalls.reset();
         calleeNavigation->hide();
         clearStackTrail();
     }
 
-    void renderCall(const Scan &scan, ssize_t row, bool fromStack)
+    void renderCall(const Scan &scan, ssize_t row, bool fromStack, std::optional<StackReading> reading)
     {
         const auto *call = callAt(scan, row);
         if (!call || call->exit < 0) {
@@ -2283,10 +2340,11 @@ private:
             showPendingContext();
             resetStackPages();
             const int callIndex = call - scan.calls.data();
-            stackPages = StackPages{&scan, callIndex, {}};
+            stackPages = StackPages{&scan, callIndex, {}, reading};
             showStackPage();
             const size_t parentIndex = call - scan.calls.data();
-            directCalls = DirectCalls{&scan, parentIndex, {parentIndex + 1}, {}};
+            resetCalleeBuild();
+            directCalls = DirectCalls{&scan, parentIndex, {parentIndex + 1}, {}, {}};
             renderCalleePage();
         }
         locateButton->show();
@@ -2323,6 +2381,7 @@ private:
         pendingSource.reset();
         clearStackTrail();
         resetStackPages();
+        resetCalleeBuild();
         directCalls.reset();
         setWaitMode(true);
         auto **rows = window->traceDataStore()->rows();
@@ -2435,6 +2494,27 @@ private:
 
     static constexpr size_t stackPageSize = 64;
 
+    static size_t stackFrameCount(const StackPages &view)
+    {
+        const auto &selected = view.scan->calls[view.selected];
+        return size_t(selected.depth - selected.recordedRootDepth) + 1;
+    }
+
+    static void seekStackPage(StackPages &view, size_t target)
+    {
+        auto &position = view.position;
+        const auto &calls = view.scan->calls;
+        int ancestor = position.olderStarts.empty() ? view.selected : position.olderStarts.back();
+        while (position.olderStarts.size() < target) {
+            for (size_t frame = 0; frame < stackPageSize && ancestor >= 0; ++frame)
+                ancestor = calls[ancestor].parent;
+            if (ancestor < 0)
+                break;
+            position.olderStarts.push_back(ancestor);
+        }
+        position.page = std::min(target, position.olderStarts.size());
+    }
+
     void showStackPage()
     {
         if (!stackPages || !stackPages->dirty || overviewTabs->currentWidget() != stackPage || !stack->isVisible())
@@ -2443,7 +2523,10 @@ private:
         const auto &scan = *view.scan;
         auto &position = view.position;
         const auto &selected = scan.calls[view.selected];
-        const size_t total = size_t(selected.depth - selected.recordedRootDepth) + 1;
+        const size_t total = stackFrameCount(view);
+        const auto reading = std::exchange(view.reading, {});
+        if (reading)
+            seekStackPage(view, std::min(reading->page, (total - 1) / stackPageSize));
         std::array<int, stackPageSize> frames;
         int ancestor = position.page ? position.olderStarts[position.page - 1] : view.selected;
         size_t count = 0;
@@ -2466,31 +2549,41 @@ private:
         const auto title = selected.recordedRootDepth > 0 ? QStringLiteral("Recorded call stack · earlier frames unavailable")
                                                         : QStringLiteral("Recorded call stack · outermost to selected");
         view.dirty = false;
-        stackPageLabel->setText(QStringLiteral("Frames %1–%2 of %3").arg(total - begin - count + 1)
+        stackRange->setText(QStringLiteral("Frames %1–%2 of %3").arg(total - begin - count + 1)
             .arg(total - begin).arg(total));
         olderStack->setEnabled(ancestor >= 0);
         newerStack->setEnabled(begin > 0);
+        outermostStack->setEnabled(olderStack->isEnabled());
+        selectedStack->setEnabled(newerStack->isEnabled());
         stackNavigation->setVisible(total > stackPageSize);
         stack->setHtml(detailTable(sectionTitle(title) + stackRows));
-        stack->moveCursor(QTextCursor::End);
         auto *scroll = stack->verticalScrollBar();
-        scroll->setValue(scroll->maximum());
+        if (reading) {
+            scroll->setValue(reading->scroll);
+        } else {
+            stack->moveCursor(QTextCursor::End);
+            scroll->setValue(scroll->maximum());
+        }
     }
 
     void changeStackPage(bool older)
     {
         if (!stackPages)
             return;
-        auto &view = *stackPages;
-        auto &position = view.position;
+        const auto &position = stackPages->position;
         if (older && position.page < position.olderStarts.size())
-            ++position.page;
+            goToStackPage(position.page + 1);
         else if (!older && position.page > 0)
-            --position.page;
-        else
+            goToStackPage(position.page - 1);
+    }
+
+    void goToStackPage(size_t page)
+    {
+        if (!stackPages || page == stackPages->position.page)
             return;
         auto *focused = QApplication::focusWidget();
-        view.dirty = true;
+        seekStackPage(*stackPages, page);
+        stackPages->dirty = true;
         showStackPage();
         if ((focused == olderStack && !olderStack->isEnabled()) || (focused == newerStack && !newerStack->isEnabled()))
             stack->setFocus(Qt::OtherFocusReason);
@@ -2515,7 +2608,8 @@ private:
 
     void renderCalleePage()
     {
-        if (!directCalls || !directCalls->dirty || overviewTabs->currentWidget() != calleesPage)
+        if (!directCalls || !directCalls->dirty || calleeTimer.isActive() ||
+            overviewTabs->currentWidget() != calleesPage || !callees->isVisible())
             return;
         constexpr int pageSize = 32;
         constexpr size_t scanBudget = 4096;
@@ -2524,42 +2618,58 @@ private:
         const auto &parent = calls[page.parent];
         auto **rows = window->traceDataStore()->rows();
         auto *tep = page.scan->streams.value(rows[parent.entry]->stream_id).tep;
-        const auto first = calls.cbegin() + page.offsets.back();
-        const auto last = std::lower_bound(first, calls.cend(), parent.exit,
+        const bool continuing = calleeBuild.has_value();
+        if (!continuing)
+            calleeBuild = CalleePageBuild{page.offsets.back(), 0, {}};
+        auto &build = *calleeBuild;
+        auto position = calls.cbegin() + build.position;
+        const auto last = std::lower_bound(position, calls.cend(), parent.exit,
             [](const Call &candidate, ssize_t end) { return candidate.entry < end; });
-        QString content;
-        auto position = first;
-        int displayed = 0;
+        page.next.reset();
         size_t examined = 0;
         while (position != last && examined++ < scanBudget) {
             const auto &child = *position;
             const bool paired = child.exit > child.entry && child.exit < parent.exit;
             if (child.parent == static_cast<int>(page.parent) && paired && rows[child.exit]->ts >= rows[child.entry]->ts) {
-                if (displayed == pageSize)
+                if (build.displayed == pageSize) {
+                    page.next = size_t(position - calls.cbegin());
                     break;
-                content += detailRow(traceDuration(rows[child.exit]->ts - rows[child.entry]->ts),
+                }
+                build.content += detailRow(traceDuration(rows[child.exit]->ts - rows[child.entry]->ts),
                     functionName(tep, child.address), true, 25, false, child.entry);
-                ++displayed;
+                ++build.displayed;
             }
             ++position;
             if (paired && position != last && position->entry < child.exit)
                 position = std::lower_bound(position, last, child.exit,
                     [](const Call &candidate, ssize_t end) { return candidate.entry < end; });
         }
-        page.next = position == last ? std::optional<size_t>{} : size_t(position - calls.cbegin());
+        if (position != last && !page.next) {
+            build.position = size_t(position - calls.cbegin());
+            if (!continuing) {
+                showMessage(callees, QStringLiteral("Direct calls"), QStringLiteral("Looking for complete direct calls…"));
+                previousCallees->setEnabled(page.offsets.size() > 1);
+                nextCallees->setEnabled(false);
+                calleeNavigation->setVisible(previousCallees->isEnabled());
+                calleePageLabel->setText(QStringLiteral("Page %1").arg(page.offsets.size()));
+            }
+            calleeTimer.start(1);
+            return;
+        }
         page.dirty = false;
-        if (displayed) {
-            callees->setHtml(detailTable(sectionTitle(QStringLiteral("Direct calls · elapsed time")) + content));
+        if (build.displayed) {
+            callees->setHtml(detailTable(sectionTitle(QStringLiteral("Direct calls · elapsed time")) + build.content));
             callees->moveCursor(QTextCursor::Start);
         } else {
-            showMessage(callees, QStringLiteral("Direct calls"), page.next
-                ? QStringLiteral("No complete direct calls on this page.")
-                : QStringLiteral("No complete direct calls recorded."));
+            showMessage(callees, QStringLiteral("Direct calls"), QStringLiteral("No complete direct calls recorded."));
         }
+        calleeBuild.reset();
         calleePageLabel->setText(QStringLiteral("Page %1").arg(page.offsets.size()));
         previousCallees->setEnabled(page.offsets.size() > 1);
         nextCallees->setEnabled(page.next.has_value());
         calleeNavigation->setVisible(previousCallees->isEnabled() || nextCallees->isEnabled());
+        if (const auto scroll = std::exchange(page.restoreScroll, {}))
+            callees->verticalScrollBar()->setValue(*scroll);
     }
 
     void changeCalleePage(bool forward)
@@ -2574,6 +2684,8 @@ private:
         else
             return;
         auto *focused = QApplication::focusWidget();
+        resetCalleeBuild();
+        page.restoreScroll.reset();
         page.dirty = true;
         renderCalleePage();
         if ((focused == previousCallees && !previousCallees->isEnabled()) ||
@@ -2630,9 +2742,12 @@ private:
             }
         }
         if (directCalls && !previous.calleeOffsets.empty() && directCalls->offsets != previous.calleeOffsets) {
+            resetCalleeBuild();
             directCalls->offsets = std::move(previous.calleeOffsets);
             directCalls->dirty = true;
         }
+        if (previous.pane == callees && directCalls && directCalls->dirty)
+            directCalls->restoreScroll = previous.scroll;
         if (overviewTabs->currentWidget() != previous.page)
             overviewTabs->setCurrentWidget(previous.page);
         else
@@ -2681,7 +2796,11 @@ private:
     {
         if (event->type() == QEvent::FontChange && object == overviewTabs->tabBar())
             adaptOverviewTabLabels(compactLayout);
+        if (object == callees && event->type() == QEvent::Hide)
+            calleeTimer.stop();
         if (event->type() == QEvent::Show) {
+            if (object == callees)
+                renderCalleePage();
             if (argumentContent && object == text)
                 showPendingArguments();
             if (pendingContext && object == context)
@@ -3502,6 +3621,8 @@ private:
     std::function<void(ssize_t)> visitEvent;
     std::vector<CallNavigation> stackTrail;
     std::optional<DirectCalls> directCalls;
+    std::optional<CalleePageBuild> calleeBuild;
+    QTimer calleeTimer;
     std::optional<StackPages> stackPages;
     bool waitReturnAvailable = false;
     int waitReturnScroll = 0;
@@ -3520,7 +3641,8 @@ private:
     QTextBrowser *text, *context, *stack, *callees, *waitText, *waitEvents;
     QWidget *calleesPage, *calleeNavigation;
     QWidget *stackPage, *stackNavigation;
-    QLabel *stackPageLabel;
+    QToolButton *stackRange;
+    QAction *outermostStack, *selectedStack;
     QPushButton *olderStack, *newerStack;
     QLabel *calleePageLabel;
     QPushButton *previousCallees, *nextCallees;
@@ -4494,6 +4616,7 @@ private:
         std::vector<size_t> positions;
     };
     struct RankedMatch { int64_t elapsed; size_t position; };
+    struct ResultScroll { int offset; bool byDuration; };
     using DurationOrder = std::vector<RankedMatch>;
 
     struct Slice {
@@ -4556,14 +4679,14 @@ private:
         int cpuId, depthLimit;
         std::optional<int> scrollOffset;
         std::optional<Inspection> inspection;
-        QString readingPage;
+        DetailsReading reading;
     };
 
 #ifdef KS_HAS_SESSION_EXTENSIONS
     struct SessionInspection {
         ssize_t eventRow, intervalRow;
         bool wait, showDetails;
-        QString readingPage;
+        DetailsReading reading;
     };
 
     struct WorkspaceView {
@@ -4972,6 +5095,8 @@ private:
         resultsTable = new QTableView(resultsPopup);
         resultsTable->setObjectName(QStringLiteral("funcgraph-timeline-results-table"));
         resultsTable->setAccessibleName(QStringLiteral("Timeline search results"));
+        resultsTable->setAccessibleDescription(QStringLiteral("Select a row to preview it. Press Enter to open it or use the Copy shortcut to copy it."));
+        resultsTable->setContextMenuPolicy(Qt::CustomContextMenu);
         resultsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         resultsTable->setSelectionMode(QAbstractItemView::SingleSelection);
         resultsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -4997,12 +5122,25 @@ private:
         resultsTable->installEventFilter(this);
         resultsOrder->installEventFilter(this);
         layout->addWidget(resultsTable);
-        resultsSummary = new ToolbarStatus(resultsPopup);
+        resultsFooter = new QWidget(resultsPopup);
+        auto *footerLayout = new QHBoxLayout(resultsFooter);
+        footerLayout->setContentsMargins(4, 2, 6, 3);
+        resultsSummary = new ToolbarStatus(resultsFooter);
         resultsSummary->setObjectName(QStringLiteral("funcgraph-timeline-results-summary"));
         resultsSummary->setFixedHeight(resultsSummary->fontMetrics().height() + 10);
-        layout->addWidget(resultsSummary);
+        resultsOpen = new QPushButton(QStringLiteral("Open"), resultsFooter);
+        resultsOpen->setObjectName(QStringLiteral("funcgraph-timeline-results-open"));
+        resultsOpen->setAccessibleName(QStringLiteral("Open selected result"));
+        resultsOpen->setToolTip(QStringLiteral("Open the highlighted result in Timeline and Events (Enter)."));
+        resultsOpen->setEnabled(false);
+        resultsOpen->installEventFilter(this);
+        footerLayout->addWidget(resultsSummary, 1);
+        footerLayout->addWidget(resultsOpen);
+        layout->addWidget(resultsFooter);
         connect(resultsAction, &QAction::triggered, this, [this] { openSearchResults(); });
-        connect(resultsTable, &QTableView::clicked, this, [this](const QModelIndex &index) { chooseSearchResult(index); });
+        connect(resultsTable, &QTableView::doubleClicked, this, [this](const QModelIndex &index) { chooseSearchResult(index); });
+        connect(resultsTable, &QTableView::customContextMenuRequested, this, [this](const QPoint &point) { showResultMenu(point); });
+        connect(resultsOpen, &QPushButton::clicked, this, [this] { chooseSearchResult(resultsTable->currentIndex()); });
         connect(resultsTable->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this](const QModelIndex &index) {
             if (!restoringResultOrder && index.isValid())
                 previewedResult = resultPosition(size_t(index.row()));
@@ -5012,8 +5150,45 @@ private:
         resultsPopup->installEventFilter(this);
     }
 
+    QStringList resultFields(const QModelIndex &index) const
+    {
+        if (!resultsPopup->isVisible() || !index.isValid() || index.row() >= resultsModel->rowCount())
+            return {};
+        const auto position = resultPosition(size_t(index.row()));
+        QStringList fields;
+        fields.reserve(SearchResultsModel::Count);
+        for (int column = 0; column < SearchResultsModel::Count; ++column)
+            fields << searchCell(position, column, column == SearchResultsModel::Function).toString();
+        return fields;
+    }
+
+    void showResultMenu(const QPoint &point)
+    {
+        const auto index = resultsTable->indexAt(point);
+        const auto fields = resultFields(index);
+        if (fields.isEmpty())
+            return;
+        resultsTable->setCurrentIndex(index);
+        if (!resultsCopyMenu) {
+            resultsCopyMenu = new QMenu(resultsTable);
+            resultsCopyMenu->setObjectName(QStringLiteral("funcgraph-timeline-results-copy-menu"));
+        }
+        resultsCopyMenu->clear();
+        const auto addCopy = [this](const QString &label, const QString &value) {
+            if (!value.isEmpty())
+                resultsCopyMenu->addAction(label, this, [value] { QApplication::clipboard()->setText(value); });
+        };
+        addCopy(searchingWaits() ? QStringLiteral("Copy blocked location") : QStringLiteral("Copy function name"),
+                fields[SearchResultsModel::Function]);
+        addCopy(QStringLiteral("Copy trace time"), fields[SearchResultsModel::Time]);
+        addCopy(QStringLiteral("Copy row"), fields.join(QLatin1Char('\t')));
+        QToolTip::hideText();
+        resultsCopyMenu->popup(resultsTable->viewport()->mapToGlobal(point));
+    }
+
     void updateResultSummary(const QModelIndex &index)
     {
+        resultsOpen->setEnabled(index.isValid());
         if (!index.isValid()) {
             resultsSummary->setText({});
             return;
@@ -5062,7 +5237,7 @@ private:
         const auto bounds = (display ? display : window->screen())->availableGeometry();
         const int width = layoutSearchResults(std::min(bounds.width(), searchBar->width()));
         const int height = std::min(bounds.height(), resultsOrderBar->sizeHint().height() + resultsTable->horizontalHeader()->height() +
-            std::min(12, resultsModel->rowCount()) * resultsTable->verticalHeader()->defaultSectionSize() + resultsSummary->height() + 4);
+            std::min(12, resultsModel->rowCount()) * resultsTable->verticalHeader()->defaultSectionSize() + resultsFooter->sizeHint().height() + 4);
         const int left = qBound(bounds.left(), query->mapToGlobal(QPoint()).x(), bounds.right() - width + 1);
         const int idealTop = below.y() + height <= bounds.bottom() + 1 ? below.y() : below.y() - anchor->height() - height;
         const int top = qBound(bounds.top(), idealTop, bounds.bottom() - height + 1);
@@ -5128,8 +5303,20 @@ private:
         }
         const auto index = resultsModel->index(int(row), 0);
         resultsTable->setCurrentIndex(index);
-        updateResultSummary(index);
-        resultsTable->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        const auto saved = opening ? std::exchange(resultScroll, {}) : std::nullopt;
+        if (saved && saved->byDuration == appliedDurationOrder) {
+            auto *scroll = resultsTable->verticalScrollBar();
+            scroll->setValue(saved->offset);
+            const int firstVisible = resultsTable->rowAt(0);
+            if (firstVisible >= 0 && !resultsTable->viewport()->rect().intersects(resultsTable->visualRect(index))) {
+                resultsTable->setCurrentIndex(resultsModel->index(firstVisible, 0));
+                previewedResult = resultPosition(size_t(firstVisible));
+                scroll->setValue(saved->offset);
+            }
+        } else {
+            resultsTable->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        }
+        updateResultSummary(resultsTable->currentIndex());
     }
 
     void cancelDurationRanking()
@@ -5321,6 +5508,7 @@ private:
             searchRefinement.reset();
         resultsPopup->hide();
         previewedResult.reset();
+        resultScroll.reset();
         resultsAction->setEnabled(false);
         resultsModel->setCount(0);
         cancelDurationRanking();
@@ -5765,6 +5953,7 @@ private:
             window->offerReturnToEvent(eventOrigin, details);
 #endif
         previewedResult.reset();
+        resultScroll.reset();
         matchPosition = position;
         showSearchResults();
     }
@@ -5989,7 +6178,7 @@ private:
         TaskView view{cpu->currentData().toInt(), depth->currentData().toInt(), std::nullopt, lastInspection, {}};
 #ifdef KS_HAS_TRACE_DETAILS
         if (view.inspection)
-            view.readingPage = details->readingPage(view.inspection->wait);
+            view.reading = details->readingPosition(view.inspection->wait);
 #endif
 #ifdef KS_HAS_TASK_EXTENSION_GEOMETRY
         const auto previous = taskViews.constFind(qMakePair(stream, pid));
@@ -6063,8 +6252,7 @@ private:
         auto inspection = sessionTask ? sessionInspection : std::nullopt;
         if (indexed && view.inspection)
             inspection = SessionInspection{view.inspection->eventRow, view.inspection->intervalRow,
-                                           view.inspection->wait, details->isVisibleTo(window),
-                                           view.readingPage};
+                                           view.inspection->wait, details->isVisibleTo(window), view.reading};
         view.inspection.reset();
         return WorkspaceView{key, view, inspection};
     }
@@ -6136,10 +6324,15 @@ private:
         if (const auto &inspection = workspace->inspection) {
             const auto event = sessionAnchor(inspection->eventRow, key.first);
             const auto interval = sessionAnchor(inspection->intervalRow, key.first);
-            if (!event.isEmpty() && !interval.isEmpty())
-                state.insert(QStringLiteral("inspection"), QJsonObject{{QStringLiteral("event"), event},
+            if (!event.isEmpty() && !interval.isEmpty()) {
+                QJsonObject saved{{QStringLiteral("event"), event},
                     {QStringLiteral("interval"), interval}, {QStringLiteral("wait"), inspection->wait},
-                    {QStringLiteral("visible"), inspection->showDetails}, {QStringLiteral("page"), inspection->readingPage}});
+                    {QStringLiteral("visible"), inspection->showDetails}, {QStringLiteral("page"), inspection->reading.page}};
+                if (const auto &stack = inspection->reading.stack)
+                    saved.insert(QStringLiteral("stack"), QJsonObject{{QStringLiteral("page"), int(stack->page)},
+                                                                     {QStringLiteral("scroll"), stack->scroll}});
+                state.insert(QStringLiteral("inspection"), saved);
+            }
         }
         extensions.insert(extension, state);
     }
@@ -6177,10 +6370,17 @@ private:
         const auto inspection = state.value(QStringLiteral("inspection")).toObject();
         const auto event = findSessionAnchor(inspection.value(QStringLiteral("event")).toArray(), streamId);
         const auto interval = findSessionAnchor(inspection.value(QStringLiteral("interval")).toArray(), streamId);
-        if (event >= 0 && interval >= 0)
-            workspace.inspection = SessionInspection{event, interval, inspection.value(QStringLiteral("wait")).toBool(),
-                                                     inspection.value(QStringLiteral("visible")).toBool(),
-                                                     inspection.value(QStringLiteral("page")).toString()};
+        if (event >= 0 && interval >= 0) {
+            const bool wait = inspection.value(QStringLiteral("wait")).toBool();
+            DetailsReading reading{inspection.value(QStringLiteral("page")).toString(), {}};
+            const auto stack = inspection.value(QStringLiteral("stack")).toObject();
+            const int page = stack.value(QStringLiteral("page")).toInt(-1);
+            const int scroll = stack.value(QStringLiteral("scroll")).toInt(-1);
+            if (!wait && page >= 0 && scroll >= 0)
+                reading.stack = StackReading{size_t(page), scroll};
+            workspace.inspection = SessionInspection{event, interval, wait,
+                                                     inspection.value(QStringLiteral("visible")).toBool(), std::move(reading)};
+        }
         restoreWorkspace(workspace);
     }
 
@@ -6199,16 +6399,15 @@ private:
             const bool afterWake = wait->wake >= 0 && (event == wait->wake || event == wait->in);
             const auto first = afterWake ? wait->wake : wait->out;
             const auto last = afterWake || wait->wake < 0 ? wait->in : wait->wake;
-            restoreInspection({event, interval, true, {rows[first]->ts, rows[last]->ts}});
+            restoreInspection({event, interval, true, {rows[first]->ts, rows[last]->ts}}, inspection->reading);
         } else {
             const auto *call = callAt(calls, interval);
             if (!call || call->exit < 0)
                 return;
-            restoreInspection({event, interval, false, {rows[interval]->ts, rows[call->exit]->ts}});
+            restoreInspection({event, interval, false, {rows[interval]->ts, rows[call->exit]->ts}}, inspection->reading);
         }
         if (inspection->showDetails)
             window->showTraceDetailsTab(details);
-        details->restoreReadingPage(inspection->readingPage, inspection->wait);
     }
 #endif
 
@@ -6256,7 +6455,7 @@ private:
         return row == wait->out || row == wait->reason || (wait->wake < 0 && row == wait->in);
     }
 
-    void restoreInspection(const Inspection &inspection, [[maybe_unused]] const QString &readingPage = {})
+    void restoreInspection(const Inspection &inspection, [[maybe_unused]] const DetailsReading &reading = {})
     {
         [[maybe_unused]] const Wait *wait = nullptr;
         if (inspection.wait) {
@@ -6274,8 +6473,8 @@ private:
         if (wait)
             details->inspectWait(*wait, inspection.eventRow, task->currentText(), describeSwitchOut(callAtSwitchOut(wait->out)), false);
         else
-            details->inspect(calls, inspection.intervalRow, false, false);
-        details->restoreReadingPage(readingPage, inspection.wait);
+            details->inspect(calls, inspection.intervalRow, false, false, reading.stack);
+        details->restoreReadingPage(reading.page, inspection.wait);
         updateInspectionFilterHint();
 #endif
     }
@@ -6578,7 +6777,7 @@ private:
 #else
         if (view && view->inspection)
 #endif
-            restoreInspection(*view->inspection, view->readingPage);
+            restoreInspection(*view->inspection, view->reading);
 #ifdef KS_HAS_TRACE_DETAILS
         finishEventInspection();
 #endif
@@ -8298,19 +8497,30 @@ private:
             return false;
         }
         if (watched == resultsPopup) {
-            if (event->type() == QEvent::Hide)
+            if (event->type() == QEvent::Hide) {
+                if (resultsCopyMenu)
+                    resultsCopyMenu->hide();
+                if (resultsTable->rowAt(0) >= 0)
+                    resultScroll = ResultScroll{resultsTable->verticalScrollBar()->value(), appliedDurationOrder};
                 cancelDurationRanking();
+            }
             return false;
         }
-        if (watched == resultsTable || watched == resultsOrder) {
+        if (watched == resultsTable || watched == resultsOrder || watched == resultsOpen) {
             if (event->type() == QEvent::KeyPress) {
                 auto *key = static_cast<QKeyEvent *>(event);
-                if (key->key() == Qt::Key_Escape && (watched == resultsTable || !resultsOrder->view()->isVisible())) {
+                if (key->key() == Qt::Key_Escape && (watched != resultsOrder || !resultsOrder->view()->isVisible())) {
                     dismissSearchResults();
                     return true;
                 }
-                if (watched == resultsTable && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+                if (watched != resultsOrder && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
                     chooseSearchResult(resultsTable->currentIndex());
+                    return true;
+                }
+                if (watched == resultsTable && key->matches(QKeySequence::Copy)) {
+                    const auto fields = resultFields(resultsTable->currentIndex());
+                    if (!fields.isEmpty())
+                        QApplication::clipboard()->setText(fields.join(QLatin1Char('\t')));
                     return true;
                 }
             }
@@ -8481,16 +8691,19 @@ private:
     QAction *returnView, *reportAction;
     QToolButton *returnViewButton, *reportButton;
     QFrame *resultsPopup = nullptr;
-    QWidget *resultsOrderBar;
+    QWidget *resultsOrderBar, *resultsFooter;
     QComboBox *resultsOrder = nullptr;
     QLabel *rankStatus;
     ToolbarStatus *resultsSummary;
+    QPushButton *resultsOpen = nullptr;
+    QMenu *resultsCopyMenu = nullptr;
     QTableView *resultsTable = nullptr;
     SearchResultsModel *resultsModel;
     QTimer searchTimer, rankTimer;
     QThread *rankWorker = nullptr;
     quint64 rankingRevision = 0;
     std::optional<size_t> previewedResult;
+    std::optional<ResultScroll> resultScroll;
     bool appliedDurationOrder = false, restoringResultOrder = false;
     std::shared_ptr<DurationOrder> rankingInput;
     std::shared_ptr<const DurationOrder> rankedOrder;

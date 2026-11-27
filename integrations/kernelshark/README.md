@@ -76,9 +76,9 @@ Setup only affects your account. It recognizes trace-cmd recordings by their fil
 
 有已保存的会话时，启动页会显示 **Restore Last Session**。点击后恢复上次的记录、时间范围、A/B 标记和 Events 视图，不会自动读取。关闭空窗口不会覆盖上次会话。也可以用 **File → Sessions → Restore Last Session**。
 
-The session also remembers whether CPU tracks were collapsed, the expanded **FuncGraph Timeline** task, its CPU and call depth filters, the inspected call or wait, and the active details tab, such as **Source** or **Related events**. Restoring the inspection does not replace the saved Events selection or change the time range. You can close the window before FuncGraph finishes indexing without losing the saved inspection. Older sessions without FuncGraph state restore only the native workspace.
+The session also remembers whether CPU tracks were collapsed, the expanded **FuncGraph Timeline** task, its CPU and call depth filters, the inspected call or wait, and the active details tab. **Call Stack** resumes on the same page and at the same scroll position. Restoring the inspection does not replace the saved Events selection or change the time range. You can close the window before FuncGraph finishes indexing without losing the saved inspection. Older sessions without FuncGraph state restore only the native workspace.
 
-会话也会记住 CPU 轨道是否已折叠、展开的 **FuncGraph Timeline** 任务、CPU 和调用深度筛选、正在检查的调用或等待，以及当时打开的详情子页，例如 **Source** 或 **Related events**。恢复详情不会改变原来的 Events 选中行或时间范围。即使 FuncGraph 尚未完成索引就关闭窗口，也不会丢失已经保存的详情。没有 FuncGraph 状态的旧会话仍可恢复原生工作区。
+会话也会记住 CPU 轨道是否已折叠、展开的 **FuncGraph Timeline** 任务、CPU 和调用深度筛选、正在检查的调用或等待，以及当时打开的详情子页。**Call Stack** 会回到上次的页码和滚动位置。恢复详情不会改变原来的 Events 选中行或时间范围。即使 FuncGraph 尚未完成索引就关闭窗口，也不会丢失已经保存的详情。没有 FuncGraph 状态的旧会话仍可恢复原生工作区。
 
 Use **File → Open Recent** to reopen a recording without restoring analysis state. It remembers up to eight successfully opened paths. Missing files are removed when selected; **Clear Recent Traces** clears the list without deleting recordings or the saved session.
 
@@ -92,7 +92,7 @@ Opening, appending, and restoring a session read in the background. Fast reads s
 
 If a new recording cannot be read or has no events, the current workspace stays open. Appending keeps the current timeline range, Events filters, and original selections even when timestamps coincide across files. **File → Sessions** also saves and restores the exact A/B events and Events reading position, along with the CPU and event-type filters.
 
-After appending, **FuncGraph Timeline** reindexes the selected task and restores its CPU and call depth filters, inspected call or wait, and details tab. If **Events** was in front, it stays there. **Original events** and the links under **Related events** still point to the original recording.
+After appending, **FuncGraph Timeline** reindexes the selected task and restores its CPU and call depth filters, inspected call or wait, details tab, and **Call Stack** reading position. If **Events** was in front, it stays there. **Original events** and the links under **Related events** still point to the original recording.
 
 A session references recordings on disk; it does not contain their data. If a referenced file is missing, unreadable, or has a different modification time, KernelShark identifies the file and keeps the current workspace open.
 
@@ -102,7 +102,7 @@ A session references recordings on disk; it does not contain their data. If a re
 
 追加记录时也保留这些状态和选中的原事件。若多份记录有相同时间戳，A/B 和选中行仍指向原记录中的事件；追加失败不会重建当前视图。
 
-追加后，**FuncGraph Timeline** 重新索引当前任务，恢复其 CPU 和调用深度筛选、正在查看的调用或等待以及详情子页。如果当时在查看 **Events**，不会切走。**Original events** 和 **Related events** 中的链接仍指向原记录。
+追加后，**FuncGraph Timeline** 重新索引当前任务，恢复其 CPU 和调用深度筛选、正在查看的调用或等待、详情子页，以及 **Call Stack** 的阅读位置。如果当时在查看 **Events**，不会切走。**Original events** 和 **Related events** 中的链接仍指向原记录。
 
 通过 **File → Sessions** 保存和恢复会话时，会保留 A/B 所指的原始事件、Events 的选中项和滚动位置，以及 CPU 和事件类型筛选。
 
@@ -233,17 +233,17 @@ In the **Events** table, select a supported event and press `Enter` or click **I
 
 在 **Events** 表格选中支持的事件后，按 `Enter` 或点 **Inspect**，即可查看调用或等待详情。对 `sched_switch`，可选择切出或切入的任务。只要 **Back to Events** 可用，就可以点击它或按 `Alt+←` 返回原来的事件行；如果该行已被筛选隐藏，则显示预览。即使刚从 **Find** 跳到结果，或焦点已移到时间轴，快捷键仍可用。返回时不改变搜索条件、时间轴视图或 A/B。
 
-首次展开任务时分批建立索引。切回任务会恢复该任务的 CPU、深度、时间轴纵向位置、上次检查的函数或等待段，以及当时打开的详情子页，例如 **Call Stack** 或 **Related events**。不会改动水平时间范围、原始事件选中行、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看状态仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
+首次展开任务时分批建立索引。切回任务会恢复该任务的 CPU、深度、时间轴纵向位置、上次检查的函数或等待段，以及当时打开的详情子页。**Call Stack** 也会回到上次的页码和滚动位置，打开时才加载。不会改动水平时间范围、原始事件选中行、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看状态仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
-The first visit indexes a task in batches. Returning restores that task's CPU and depth filters, vertical timeline position, last inspected call or wait, and detail tab, such as **Call Stack** or **Related events**. It leaves the horizontal viewport, event list selection, A/B markers, and panel visibility unchanged. The cache holds up to three inactive task indexes within an estimated 64 MiB; view state survives index eviction. Reloading the trace clears both.
+The first visit indexes a task in batches. Returning restores its CPU and depth filters, vertical timeline position, last inspected call or wait, and detail tab. **Call Stack** loads when opened and resumes at the same page and scroll position. The horizontal viewport, event selection, A/B markers, and panel visibility stay unchanged. The cache holds up to three inactive task indexes within an estimated 64 MiB; view state survives index eviction. Reloading the trace clears both.
 
 指针在轨道或标尺上移动时，竖向参考线跟随指针，标尺显示该像素列起点的时间（纳秒精度），不吸附到附近事件。拖选或移出绘图区后隐藏，不改变 A/B 标记。 The pointer guide spans the tracks, and the ruler shows the start time of the pointed-at column in nanosecond precision, without snapping to nearby events or changing A/B.
 
 时间标尺固定在轨道顶部。缩放时按实际显示的秒数和小数位排布刻度，避免标签重叠；平移时，刻度随对应的时间移动。在标尺上用 `W` / `S`，可以鼠标所在时间为中心缩放。 The time ruler stays visible above the scrolling tracks. It fits nonoverlapping ticks to the displayed timestamp precision, keeps ticks aligned to their times during a pan, and can anchor keyboard zoom.
 
-**查找函数**：展开任务后，点工具栏的 **Find** 或按 `Ctrl+F`。在 **All calls** 模式输入部分函数名，或从 **Any duration** 选择最短耗时，即可查找当前任务、入口 CPU 和深度范围内的完整调用，不限于屏幕上的时间范围。点 **Results**（或在输入框按 `↓`）查看函数、时间、CPU、深度、入口／返回和耗时，单击结果或用方向键选中后按 `Enter` 跳转。也可用 **Next** / **Previous**（输入框内 `Enter` / `Shift+Enter`）逐条定位。`Esc` 先关闭结果列表，再按一次关闭查找。跳转不移动 A/B 标记。
+**查找函数**：展开任务后，点工具栏的 **Find** 或按 `Ctrl+F`。在 **All calls** 模式输入部分函数名，或从 **Any duration** 选择最短耗时，即可查找当前任务、入口 CPU 和深度范围内的完整调用，不限于屏幕上的时间范围。点 **Results**（或在输入框按 `↓`）查看匹配；单击或用方向键预览，双击、点 **Open** 或按 `Enter` 跳转。也可用 **Next** / **Previous**（输入框内 `Enter` / `Shift+Enter`）逐条定位。`Esc` 先关闭结果列表，再按一次关闭查找。跳转不移动 A/B 标记。
 
-**Find** (`Ctrl+F`) searches the whole selected task, including events outside the viewport. In **All calls**, enter part of a function name or choose a minimum duration from **Any duration**. The current entry CPU and depth filters apply. Open **Results** (or press `↓` in the search field) to see the function, time, CPU, depth, event, and duration. Click a result or select one with the arrow keys and press `Enter`. **Next** / **Previous** or `Enter` / `Shift+Enter` in the field steps through matches. Jumps leave A/B unchanged. `Esc` closes the list first, then the search bar.
+**Find** (`Ctrl+F`) searches the whole selected task, including events outside the viewport. In **All calls**, enter part of a function name or choose a minimum duration from **Any duration**. The current entry CPU and depth filters apply. Open **Results** (or press `↓` in the search field). Click a row or use the arrow keys to preview it. Double-click a row, click **Open**, or press `Enter` to jump. **Next** / **Previous** or `Enter` / `Shift+Enter` in the field steps through matches. Jumps leave A/B unchanged. `Esc` closes the list first, then the search bar.
 
 查找栏打开时，按 `F3` / `Shift+F3` 可从时间轴或查询框跳到下一条／上一条匹配，焦点留在原处。结果列表、菜单和 Events 保留各自的键盘操作。 With Find open, press `F3` / `Shift+F3` from the timeline or query field to step through matches without moving focus. The results list, menus, and Events keep their own keyboard behavior.
 
@@ -293,15 +293,21 @@ After a search result, **Inspect**, **Locate**, `F`, a slice double-click, **Fit
 
 在 **Results → Order** 中选择 **Longest first**，可把耗时最长的调用或等待放到列表顶部。排序在后台进行，期间仍可按事件时间浏览或打开结果。耗时相同的结果保持原顺序，**Next** / **Previous** 始终按时间导航。排序结束后仍会高亮刚预览的结果；按 `Ctrl+Home` 可查看排序后的第一条。排序不改变匹配范围或 A/B 标记。
 
-Choose **Results → Order → Longest first** to put the longest calls or waits at the top. While sorting runs in the background, you can still browse and open results in trace order. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Sorting keeps the result you previewed with the arrow keys highlighted; press `Ctrl+Home` to preview the first row in the new order. Sorting does not change the matches or A/B markers.
+Choose **Results → Order → Longest first** to put the longest calls or waits at the top. While sorting runs in the background, you can still browse and open results in trace order. Ties retain trace order, and **Next** / **Previous** still navigate chronologically. Sorting keeps the previewed result highlighted; press `Ctrl+Home` to preview the first row in the new order. Sorting does not change the matches or A/B markers.
 
 关闭列表或切回 **Trace time** 会停止未完成的排序；匹配结果不变时，可复用已排好的顺序。 Closing the list or switching back to **Trace time** stops unfinished sorting. A completed order is reused as long as the matches stay the same.
 
-按 `Esc` 收起 **Results** 后，再按 `↓` 会回到上次高亮的条目；如果已经用 **Next** 或 `F3` 跳到另一条匹配，列表会定位到新条目。重新打开列表本身不跳转时间轴。 After closing **Results** with `Esc`, press `↓` to resume where you left off. If you navigated to another match with **Next** or `F3`, the list highlights that match instead. Reopening the list does not move the timeline.
+按 `Esc` 收起 **Results** 后，再按 `↓` 会回到上次的滚动位置。如果原高亮行仍在屏内，就保留高亮；否则预览第一条可见结果。若已用 **Next** 或 `F3` 跳到其他匹配，列表会定位到新条目。重新打开列表本身不跳转时间轴。
 
-窄窗口的 **Results** 优先显示名称、时间和耗时。用方向键移动结果行，列表底部会显示该行的 CPU、调用深度和入口／返回，或等待状态，并给出完整的记录符号。此时不会跳转；按 `Enter` 或单击结果才会打开。宽窗口会把这些字段分列显示。
+Close **Results** with `Esc`, then press `↓` to resume at the same scroll position. If the previous highlight is off-screen, the first visible row becomes the preview. If you moved to another match with **Next** or `F3`, the list highlights that match instead. Reopening the list does not move the timeline.
 
-In narrow windows, **Results** prioritizes the name, time, and duration. Use the arrow keys to preview the highlighted row's CPU, depth, and entry/return event (or wait state), plus the full recorded symbol, below the list. This does not jump to the result; press `Enter` or click it to open it. Wider windows show the metadata in separate columns.
+窄窗口的 **Results** 优先显示名称、时间和耗时。选中一行后，底部会显示 CPU、调用深度和入口／返回，或等待状态，并给出原始记录符号。可以连续预览多条结果，不必离开列表或移动时间轴。宽窗口会把这些字段分列显示。
+
+In narrow windows, **Results** prioritizes the name, time, and duration. The footer shows the highlighted row's CPU, depth, and entry/return event (or wait state), along with the recorded symbol. You can preview several results without leaving the list or moving the timeline. Wider windows show the metadata in separate columns.
+
+在 **Results** 中右键可复制函数名、阻塞位置（有记录时）、时间或整行。选中一行按 `Ctrl+C` 也可复制整行，字段用制表符分隔；窄窗口隐藏的列和原始符号后缀都会保留。复制不跳转。
+
+Right-click a result to copy its function name, recorded block location, trace time, or full row. The copy shortcut (`Ctrl+C`) copies the selected row as tab-separated fields, including hidden columns and the original symbol suffix. Copying does not navigate.
 
 ### Trace Details / 详情面板
 
@@ -353,11 +359,13 @@ When space is tight, call details shorten labels such as **Args** and **Callees*
 
 Click a linked parent or frame in **Context & Timing** or **Call Stack** to inspect that invocation and select it in the timeline and event list. A new stack scrolls to the selected frame. The back arrow next to the title restores the previous call's tab, page, and scroll position. CPU and depth filters stay unchanged; the status bar indicates when they hide the target slice. Incomplete frames are shown without a link.
 
-**Call Stack** loads one page at a time, up to 64 frames. It starts at the selected invocation; **Older frames** and **Newer frames** browse all recorded frames without changing the selection. If the trace started inside a call, the page marks earlier frames as unavailable and counts only recorded frames. **Call Stack** 每次只加载一页，最多 64 帧。先显示选中的调用，可用 **Older frames** 和 **Newer frames** 浏览全部已记录栈帧，不改变选中的调用。若记录从调用中途开始，会提示更早的帧不可用，页码计数只包含已记录的帧。
+**Call Stack** loads up to 64 frames per page, starting at the selected invocation. Use **Older frames** and **Newer frames** to page through the stack, or open the **Frames … of …** menu to jump to the outermost recorded frames or back to the selected frame. Press `Space` when the range button has focus to open its menu. Paging does not change the selected invocation. If recording started inside a call, earlier frames are marked unavailable and only recorded frames are counted.
 
-**Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page and scroll position. Descendants and incomplete calls are not listed. The detail links leave A/B and the timeline filters unchanged.
+**Call Stack** 每页最多显示 64 帧，打开时先显示选中的调用。可用 **Older frames** 和 **Newer frames** 逐页浏览，也可打开 **Frames … of …** 菜单，直接跳到最外层已记录帧或返回选中的帧。帧范围按钮获得焦点后，按 `Space` 可打开菜单。翻页不会改变选中的调用。若记录从调用中途开始，会提示更早的帧不可用，且只计入实际记录的帧。
 
-**Direct Calls** 按记录顺序列出当前函数已完整记录的直接子调用和经过时间，不含更深层或不完整的调用。点函数名可查看那一次调用，点标题旁的返回箭头回到父调用原来的页码和滚动位置，不改变 A/B 标记或时间轴筛选。
+**Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page and scroll position. Incomplete calls and deeper descendants do not create blank pages. Long scans run in batches and pause while the tab is hidden. The detail links leave A/B and the timeline filters unchanged.
+
+**Direct Calls** 按记录顺序列出已完整记录的直接子调用和经过时间。点函数名查看该次调用，点标题旁的返回箭头回到父调用的页码和滚动位置，不改变 A/B 标记或时间轴筛选。更深层或不完整的调用不会产生空页；扫描较长时分批进行，隐藏标签页时暂停。
 
 选中等待段后，**Wait summary** 显示总离 CPU 时长、已记录的阻塞位置及 I/O wait。有唤醒记录时，比例条沿用时间轴配色，旁边的按钮显示「切出到唤醒」「唤醒到切入」各自的时长。单击按钮或聚焦后按 `Space` 切换检查阶段，不移动视口、原始事件选中项或 A/B；要定位所选阶段，再用 **Locate** 或 `F`。**Related events** 按事件、时间和 CPU 分列，点击事件名可跳到原始记录。宽屏可拖动分隔线调整两栏，窄屏切换全宽标签。缺失的事件标为未记录，不推测原因或阶段。
 
@@ -476,6 +484,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 用 `container(repeated_child=True)` 生成未压缩的 v6 样本，搭配仓库构建的 `libtracecmd` 运行 `--trace-loading-truncated`。测试会截短一份拷贝，验证失败的追加保留原记录；打开截断记录也会保留筛选、选中行、A/B 和时间窗。另存 `container(empty_top=True)` 为样本文件名加 `.empty.dat`，可同时验证空记录；另存 `container(instance='fg-test', empty_top=True)` 为样本文件名加 `.named.dat`，可验证事件只在命名缓冲区中的记录仍能正常打开。
 
 用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
+给同一样本加 `incomplete_child_gap=9000` 并用 `--direct-calls=sparse`，验证稀疏子调用跨批次分页、隐藏时暂停和重载时清理。
 
 同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态、可见的选中行和手调列宽，搜索结果随可见行刷新；实际重载则重建索引。
 
@@ -549,7 +558,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 验证函数查找时，用 `container(repeated_child=True)` 生成样本并传入 `--find-calls`，覆盖视口快照、范围边界、多次跳转后返回、展开详情后目标轨道仍完整可见，以及关闭查找后仍能恢复时间范围与纵向位置。
 
-使用 `container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, wait_search=True)` 和 `--find-waits` 验证状态、耗时阈值、排序、跨范围等待及原始事件跳转。使用 `container(sched=True, sched_only=True, dense_wait_pages=12000, wait_search=True)` 和 `--find-waits=dense` 验证多 CPU 筛选及大结果集排序。
+使用 `container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, wait_search=True)` 和 `--find-waits` 验证状态、耗时阈值、排序、跨范围等待及原始事件跳转。使用 `container(sched=True, sched_only=True, dense_wait_pages=12000, wait_search=True)` 和 `--find-waits=dense` 验证多 CPU 筛选、大结果集排序，以及两种排序下关闭并重新打开结果列表时的滚动恢复。
 验证按原始事件顺序查找重调度采样时，用 `container(repeated_child=True, entry_flags=0x04, exit_flags=0x20)` 和 `--find-reschedule`。只带 `0x02` 或缺少字段的样本可用 `--find-reschedule=missing` 验证无结果。
 在密集查找样本中追加 `entry_flags=0x04, exit_flags=0x20`，用 `--dense-search=reschedule` 检查大记录上的计数和入口／返回跳转。
 用 `container(repeated_child=True)` 和 `--compact-toolbar` 验证任务、CPU、显示选项、返回按钮和查找控件在 640 及 500 逻辑像素下可用。可设 `QT_FONT_DPI=144` 检查放大字体，若窗口受原生布局约束则测试其可用的最小宽度。同一样本可用 `--time-ruler` 验证滚动、缩放和窗口尺寸变化后的标尺对齐。
@@ -610,9 +619,12 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 验证深层时间轴时，可用首条事件所属任务有 31 个完整调用层级的记录，并把第二份记录参数换成 `--all-levels=31`。
 用 `container(repeated_child=True)` 生成的同类记录可运行 `--stack-reading`，验证窄屏筛选提示、显式调整筛选后返回深层切片，以及在调用栈中用键盘操作时间轴时保留阅读位置、焦点和原始事件选中项。
 
-用 `container(stack_frames=1024, args=False)` 和 `--deep-stack-pages` 验证深栈按需加载、分页可访问最外层帧、精确跳转和重载清理，并测量在 **Arguments** 页反查相邻深层调用的耗时。
+用 `container(stack_frames=1024, args=False)` 和 `--deep-stack-pages` 验证深栈按需加载、鼠标和键盘跳转、精确恢复及重载清理，并测量在 **Arguments** 页反查相邻深层调用的耗时。
+同一份 1024 帧样本用 `--funcgraph-stack-session` 和 `--funcgraph-stack-append` 验证重新打开会话或追加记录时保留调用栈页码和滚动位置。 Use these modes with the 1024-frame fixture to verify page and scroll restoration on session reopen or trace append.
 用 `container(stack_frames=1057, stack_base_depth=17, args=False)` 和 `--deep-stack-pages=partial` 验证缺失早期祖先仍有正确的帧数、最后一页与返回位置。
 同一样本用 `--tall-timeline` 验证超高画布仍只分配视口大小的帧缓冲区、各层切片与底部原生轨道精确命中，以及标尺和 A/B 不受滚动影响。设置 `QT_SCALE_FACTOR=1.25` 可复测高 DPI；设置 `FG_TALL_TIMELINE_FRAME` 可保存各位置的帧缓冲区截图。
+
+用 `container(stack_frames=1024, args=False, extra_graph_tasks=4)` 和 `--deep-stack-revisit` 验证切换任务、折叠详情和索引淘汰后的恢复。 Use `--deep-stack-revisit` with this fixture to verify page and scroll restoration after task switches, while details are collapsed, and after index eviction.
 
 验证详情和事件跳转时，可生成带返回地址、参数和返回值的嵌套调用样本。其中穿插另一个任务的事件，验证索引跳过无关事件后仍能精确配对：
 

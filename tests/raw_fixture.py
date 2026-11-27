@@ -14,7 +14,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               child_name='child', wake_at_switch_out=False, dense_wait_pages=0, child_spacing=0,
               entry_flags=0, exit_flags=0, scheduling_fields=True, switch_out_before_return=False, wait_search=False,
               nested_tied_child=False, stack_frames=0, dense_wait_cpus=2, dense_cpus=1, dense_cpu_step=1,
-              migrate_wait=False, stack_base_depth=0):
+              migrate_wait=False, stack_base_depth=0, incomplete_child_gap=0):
     def packed(layout, *values):
         return struct.pack(endian + layout, *values)
 
@@ -130,12 +130,17 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                (513, exit_data(0x1000, 0, 0, 513, 0))]
     if tied_child_calls:
         tied = []
+        gap = [(101, entry_data(0x1200, 1))] * incomplete_child_gap
         for index in range(tied_child_calls):
+            if index in (0, 32):
+                tied.extend(gap)
             address = 0x1200 if index % 2 else 0x1100
             tied.extend([(101, entry_data(address, 1)), (101, exit_data(address, 1, 101, 101, index))])
         if nested_tied_child:
-            tied[1:1] = [(101, entry_data(0x1100, 2)), (101, exit_data(0x1100, 2, 101, 101, 0))]
+            nested_at = incomplete_child_gap + 1
+            tied[nested_at:nested_at] = [(101, entry_data(0x1100, 2)), (101, exit_data(0x1100, 2, 101, 101, 0))]
             tied.append((101, entry_data(0x1200, 1)))
+        tied.extend(gap)
         records[1:3] = tied
     if repeated_child:
         records[-1] = (180000, exit_data(0x1000, 0, 0, 180000, 0))
@@ -190,20 +195,21 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         else:
             records.extend(scheduled)
         records.sort(key=lambda item: item[0])
-    for index in range(extra_graph_tasks):
-        start, pid = 1000 + index * 30, 51 + index
-        records.extend([(start, entry_data(0x1200, 0, pid=pid)),
-                        (start + 10, exit_data(0x1200, 0, start, start + 10, 0, pid=pid))])
-    if extra_graph_tasks:
-        records.sort(key=lambda item: item[0])
     if stack_frames:
-        assert not (extra_graph_tasks or dense_pages or dense_wait_pages or gap_wait or repeated_child or sched or kvm or kvm_only)
+        assert not (dense_pages or dense_wait_pages or gap_wait or repeated_child or sched or kvm or kvm_only)
         records = [(index * 32, entry_data(0x1000 if index == 0 else 0x1100, stack_base_depth + index))
                    for index in range(stack_frames)]
         for index in reversed(range(stack_frames)):
             start, end = index * 32, (2 * stack_frames - index) * 32
             address = 0x1000 if index == 0 else 0x1100
             records.append((end, exit_data(address, stack_base_depth + index, start, end, 0)))
+    if extra_graph_tasks:
+        peer_start = records[-1][0] + 32 if stack_frames else 1000
+        for index in range(extra_graph_tasks):
+            start, pid = peer_start + index * 30, 51 + index
+            records.extend([(start, entry_data(0x1200, 0, pid=pid)),
+                            (start + 10, exit_data(0x1200, 0, start, start + 10, 0, pid=pid))])
+        records.sort(key=lambda item: item[0])
     def make_page(events, lost_count=0, start=0):
         payload = b''
         previous = start
@@ -256,7 +262,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                 pages.append(packed('Q', base + border) + fill[8:].ljust(4088, b'\0'))
         pages.append(make_page(pending).ljust(4096, b'\0'))
         page = b''.join(pages)
-    elif ((extra_graph_tasks or stack_frames) and
+    elif ((extra_graph_tasks or stack_frames or incomplete_child_gap) and
           header_size + (width if lost > 0 else 0) + sum(4 + len(data) for _, data in records) > 4096):
         assert not (repeated_child or instance or dense_pages or empty_top)
         pages, pending = [], []

@@ -38,6 +38,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QSignalBlocker>
+#include <QSignalSpy>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSemaphore>
@@ -3399,7 +3400,7 @@ void verifyDenseTree(KsMainWindow &window)
     qInfo("PASS dense call tree: enclosing calls, exact returns, responsive wide rebuild and cancellation");
 }
 
-void clickSearchResult(QTableView *table, int row, int column = 0)
+QPoint previewSearchResult(QTableView *table, int row, int column = 0)
 {
     const auto index = table->model()->index(row, column);
     require(table->isVisible() && index.isValid(), "expected a visible result");
@@ -3410,6 +3411,15 @@ void clickSearchResult(QTableView *table, int row, int column = 0)
     QMouseEvent release(QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(table->viewport(), &press);
     QApplication::sendEvent(table->viewport(), &release);
+    return point;
+}
+
+void openSearchResult(QTableView *table, int row, int column = 0)
+{
+    const auto point = previewSearchResult(table, row, column);
+    require(table->isVisible() && table->currentIndex().row() == row, "preview did not select a result for opening");
+    QMouseEvent doubleClick(QEvent::MouseButtonDblClick, point, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(table->viewport(), &doubleClick);
 }
 
 #ifdef KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN
@@ -3555,7 +3565,35 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         QApplication::processEvents();
         const auto popupMs = timer.nsecsElapsed() / 1e6;
         require(popupMs < 500, "dense wait popup was too slow");
-        clickSearchResult(table, totals[1] - 1);
+        const auto verifyScrollResume = [&] {
+            auto *scroll = table->verticalScrollBar();
+            const int limit = scroll->maximum();
+            require(limit > 100, "result list is too short for the scroll resume test");
+            QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            const auto check = [&](int offset, bool keepHighlight) {
+                scroll->setValue(offset);
+                const int first = table->rowAt(0);
+                const int highlighted = table->currentIndex().row();
+                const auto revealedBefore = revealed;
+                require(first >= 0 && keepHighlight == table->viewport()->rect().intersects(table->visualRect(table->currentIndex())),
+                        "failed to place the result preview relative to the viewport");
+                QApplication::sendEvent(table, &escape);
+                require(!table->isVisible(), "Esc did not dismiss the scrolled result list");
+                results->trigger();
+                require(table->isVisible() && scroll->value() == offset && table->rowAt(0) == first &&
+                        table->currentIndex().row() == (keepHighlight ? highlighted : first) && revealed == revealedBefore &&
+                        markers->markerAPos() == 0 && markers->markerBPos() == last,
+                        "reopening results lost the scroll position, the visible preview, or the trace selection");
+            };
+            check(limit / 3, false);
+            scroll->setValue(2 * limit / 3);
+            const int middle = table->rowAt(table->viewport()->height() / 2);
+            require(middle > 0, "could not find a visible result in the middle of the list");
+            table->setCurrentIndex(table->model()->index(middle, 0));
+            check(scroll->value(), true);
+        };
+        verifyScrollResume();
+        openSearchResult(table, totals[1] - 1);
         require(revealed == lastOut && markers->markerAPos() == 0 && markers->markerBPos() == last,
                 "dense wait search revealed the wrong event or changed the markers");
         qInfo("PASS dense wait search: %d matches in %.1f ms, %d filtered rows opened in %.1f ms", total, searchMs, totals[1], popupMs);
@@ -3590,17 +3628,32 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         require(ticks > 0 && model->rowCount() == totals[1] && table->hasFocus() && revealed == lastOut &&
                 model->index(table->currentIndex().row(), 1).data() == previewTime,
                 "duration sorting blocked input, truncated results, or lost the active preview");
+        QTest::keyClick(table, Qt::Key_C, Qt::ControlModifier);
+        const auto copied = QApplication::clipboard()->text().split(QLatin1Char('\t'));
+        require(copied.size() == 6 && copied[1] == previewTime.toString() && copied[2] == QStringLiteral("1") &&
+                copied[4] == QStringLiteral("Blocked") && table->isVisible() && revealed == lastOut,
+                "copy used the old row number after sorting instead of the preserved preview");
         require(model->index(0, 5).data().toString() == QStringLiteral("%1 ns").arg(longest) &&
                 model->index(totals[1] - 1, 5).data().toString() == QStringLiteral("%1 ns").arg(shortest),
                 "dense ranked list did not expose the longest and shortest durations");
-        clickSearchResult(table, totals[1] - 1);
+        openSearchResult(table, totals[1] - 1);
         require(revealed == shortestOut, "the last ranked row did not resolve to the latest shortest wait");
         results->trigger();
         require(ordering->isHidden() && table->currentIndex().row() == totals[1] - 1,
                 "reopening the dense ranked list did not restore the last opened result");
         require(table->viewport()->rect().contains(table->visualRect(table->currentIndex()).center()),
                 "the restored ranked result was not scrolled into view");
-        clickSearchResult(table, 0);
+        verifyScrollResume();
+        const auto scrolledPreview = table->model()->index(table->currentIndex().row(), 1).data();
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(table, &escape);
+        next->trigger();
+        results->trigger();
+        require(revealed != shortestOut && table->isVisible() &&
+                table->viewport()->rect().intersects(table->visualRect(table->currentIndex())) &&
+                table->model()->index(table->currentIndex().row(), 1).data() != scrolledPreview,
+                "stepping to another match did not replace the saved preview and scroll position");
+        openSearchResult(table, 0);
         require(revealed == longestOut, "the first ranked row did not resolve to the earliest longest wait");
         cpu->setCurrentIndex(cpu->findData(-1));
         expect(QStringLiteral("%1 matching waits").arg(total));
@@ -3634,7 +3687,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
         expect(QStringLiteral("%1 matching waits").arg(totals[1]));
         results->trigger();
         waitFor([&] { return ordering->isHidden(); }, "ranking did not recover after a filter change");
-        clickSearchResult(table, 0);
+        openSearchResult(table, 0);
         require(revealed == longestOut && markers->markerAPos() == 0 && markers->markerBPos() == last,
                 "rank invalidation changed markers or navigated to the wrong CPU");
         qInfo("PASS dense duration order: %d rows ranked in %.1f ms, %d event-loop ticks, live navigation, stable ties and cancellation", totals[1], rankMs, ticks);
@@ -3672,7 +3725,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     const auto originalRange = std::make_pair(histo->min, histo->max);
     require(!returnView->isVisible(), "search offered a return before navigating");
     results->trigger();
-    clickSearchResult(table, 0, 5);
+    openSearchResult(table, 0, 5);
     require(revealed == 6 && histo->min <= rows[6]->ts && histo->max >= rows[7]->ts,
             "jumping to the off-screen runnable wait did not reveal the switch-out and full interval");
     require(returnView->isVisible() && returnView->isEnabled(), "off-screen wait did not offer a return to the original view");
@@ -3693,7 +3746,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     require(table->model()->index(0, 0).data().toString().startsWith(QStringLiteral("child")) &&
             table->model()->index(0, 5).data().toString() == QStringLiteral("50.000 µs"),
             "blocked search lost the recorded cause or confused full wait with one phase");
-    clickSearchResult(table, 0);
+    openSearchResult(table, 0);
     require(revealed == 0 && markers->markerAPos() == 0 && markers->markerBPos() == last,
             "blocked result selected another phase or moved a marker");
     query->clear();
@@ -3735,7 +3788,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     require(revealed == 6 && previewRange == std::make_pair(histo->min, histo->max) &&
             markers->markerAPos() == 0 && markers->markerBPos() == last,
             "reopening the preview changed the selected event, viewport or A/B");
-    clickSearchResult(table, 1);
+    openSearchResult(table, 1);
     require(revealed == 4 && status->text() == QStringLiteral("2 / 3"), "ranked row did not select the original wait");
     results->trigger();
     require(table->currentIndex().row() == 1 && revealed == 4, "ranked results lost the last opened wait");
@@ -3765,7 +3818,7 @@ void verifyWaitSearch(KsMainWindow &window, bool dense)
     waitFor([&] { return ordering->isHidden(); }, "could not rank scoped waits");
     require(table->model()->rowCount() == 1 && lengthAt(0) == QStringLiteral("50.000 µs"),
             "a wait crossing both boundaries was excluded or clipped");
-    clickSearchResult(table, 0);
+    openSearchResult(table, 0);
     require(revealed == 0 && markers->markerAPos() == 2 && markers->markerBPos() == 1,
             "a scoped wait did not reveal the original interval or moved A/B");
     window.markEntry(ssize_t(3), DualMarkerState::A);
@@ -4087,7 +4140,7 @@ void verifyCompactToolbar(KsMainWindow &window)
     const auto screen = table->screen()->availableGeometry();
     auto *popup = table->window();
     require(popup->isVisible() && screen.contains(popup->geometry()), "the compact results popup is clipped or off screen");
-    clickSearchResult(table, 0);
+    openSearchResult(table, 0);
     require(!table->isVisible() && result->text() == QStringLiteral("1 / 1"), "Results did not work in the compact search bar");
     auto *returnView = toolbar->findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
     auto *returnButton = returnView ? qobject_cast<QToolButton *>(toolbar->widgetForAction(returnView)) : nullptr;
@@ -4198,7 +4251,7 @@ void verifyRescheduleSearch(KsMainWindow &window, bool recorded)
     require(table->model()->index(0, 4).data().toString() == QStringLiteral("Entry") &&
             table->model()->index(1, 4).data().toString() == QStringLiteral("Return"),
             "same-duration reschedule samples did not keep their chronological order");
-    clickSearchResult(table, 1, 4);
+    openSearchResult(table, 1, 4);
     require(revealed == last && status->text() == QStringLiteral("64 / 64"), "ranked return picked the wrong raw result or search position");
     order->setCurrentIndex(0);
     query->setText(QStringLiteral("child"));
@@ -4214,7 +4267,7 @@ void verifyRescheduleSearch(KsMainWindow &window, bool recorded)
     expect(QStringLiteral("1 matching event"));
     results->trigger();
     require(table->model()->index(0, 4).data().toString() == QStringLiteral("Return"), "results did not identify a return endpoint");
-    clickSearchResult(table, 0, 4);
+    openSearchResult(table, 0, 4);
     require(revealed == last - 1 && status->text() == QStringLiteral("1 / 1"), "return result selected the wrong raw event");
 #ifdef KS_HAS_TRACE_DETAILS
     const auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
@@ -4329,15 +4382,59 @@ void verifyFunctionMenuSearch(KsMainWindow &window)
     waitFor(compact, "the compact results clipped important columns or needed horizontal scrolling");
     require(table->currentIndex().row() == 0 && summary->text() == QStringLiteral("CPU 0 · Entry · Depth 0 · root"),
             "compact results did not preview the first call");
+    const auto beforePreview = std::make_pair(histo->min, histo->max);
+    previewSearchResult(table, 1);
+    require(table->isVisible() && table->currentIndex().row() == 1 &&
+            summary->text() == QStringLiteral("CPU 0 · Entry · Depth 1 · root.isra.0") &&
+            window.viewPtr()->selectedRow() == 0 && std::make_pair(histo->min, histo->max) == beforePreview,
+            "single-click preview did not stay in the list or changed the trace view");
+    QTest::keyClick(table, Qt::Key_Up);
     QTest::keyClick(table, Qt::Key_Down);
     require(table->currentIndex().row() == 1 && summary->text() == QStringLiteral("CPU 0 · Entry · Depth 1 · root.isra.0") &&
             table->model()->index(1, 0).data().toString() == QStringLiteral("root") &&
             table->model()->index(1, 0).data(Qt::ToolTipRole).toString().contains(QStringLiteral("root.isra.0")) &&
             window.viewPtr()->selectedRow() == 0 && markers->markerAPos() == 0 && markers->markerBPos() == 7,
             "previewing the next result lost the recorded symbol or navigated implicitly");
+    auto *clipboard = QApplication::clipboard();
+    clipboard->setText(QStringLiteral("clipboard before result copy"));
+    QTest::keyClick(table, Qt::Key_C, Qt::ControlModifier);
+    require(clipboard->text() == QStringLiteral("root.isra.0\t1.000000101 s\t0\t1\tEntry\t209 ns") &&
+            table->isVisible() && window.viewPtr()->selectedRow() == 0 && std::make_pair(histo->min, histo->max) == beforePreview,
+            "copying the preview did not include the exact symbol and hidden columns, or moved the trace");
+    const auto openCopyMenu = [&](int row) {
+        const auto point = table->visualRect(table->model()->index(row, 0)).center();
+        QContextMenuEvent context(QContextMenuEvent::Mouse, point, table->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(table->viewport(), &context);
+        auto *copyMenu = table->findChild<QMenu *>(QStringLiteral("funcgraph-timeline-results-copy-menu"));
+        require(copyMenu && copyMenu->isVisible() && table->isVisible() && table->currentIndex().row() == row,
+                "right-click did not preview the result row or open the copy menu");
+        return copyMenu;
+    };
+    auto *copyMenu = openCopyMenu(0);
+    chooseSliceAction(copyMenu, sliceMenuAction(copyMenu, QStringLiteral("Copy trace time")));
+    require(clipboard->text() == QStringLiteral("1.000000000 s"), "right-click copied the wrong row's trace time");
+    copyMenu = openCopyMenu(1);
+    chooseSliceAction(copyMenu, sliceMenuAction(copyMenu, QStringLiteral("Copy function name")));
+    require(clipboard->text() == QStringLiteral("root.isra.0") && table->isVisible() && window.viewPtr()->selectedRow() == 0 &&
+            std::make_pair(histo->min, histo->max) == beforePreview && markers->markerAPos() == 0 && markers->markerBPos() == 7,
+            "copying a symbol stripped its suffix or changed the workspace");
     if (const auto preview = qEnvironmentVariable("FG_TIMELINE_SCREENSHOT"); !preview.isEmpty())
         require(table->window()->grab().save(preview), "failed to save the compact results screenshot");
-    QTest::keyClick(table, Qt::Key_Escape);
+    auto *open = table->window()->findChild<QPushButton *>(QStringLiteral("funcgraph-timeline-results-open"));
+    require(open && open->isVisible() && open->isEnabled() &&
+            table->window()->rect().contains(QRect(open->mapTo(table->window(), QPoint()), open->size())),
+            "the preview has no usable Open button in a compact popup");
+    open->setFocus(Qt::TabFocusReason);
+    require(open->hasFocus(), "the Open button could not receive keyboard focus");
+    QTest::keyClick(open, Qt::Key_Escape);
+    require(!table->isVisible() && query->hasFocus() && window.viewPtr()->selectedRow() == 0,
+            "Escape from the Open button should return to the query without a jump");
+    results->trigger();
+    require(table->currentIndex().row() == 1 && open->isEnabled(), "reopening did not resume the mouse preview");
+    QTest::mouseClick(open, Qt::LeftButton);
+    require(!table->isVisible() && query->hasFocus() && window.viewPtr()->selectedRow() == 1 &&
+            markers->markerAPos() == 0 && markers->markerBPos() == 7,
+            "Open did not jump to the exact previewed clone or changed A/B");
     window.resize(wide);
     QApplication::processEvents();
     results->trigger();
@@ -4351,9 +4448,17 @@ void verifyFunctionMenuSearch(KsMainWindow &window)
     waitFor(compact, "compact wait results did not fit the key columns");
     require(summary->text().startsWith(QStringLiteral("CPU 0 · Blocked · ")) && summary->text().contains(QStringLiteral("root")),
             "compact wait results did not show the state and blocker");
+    copyMenu = openCopyMenu(0);
+    chooseSliceAction(copyMenu, sliceMenuAction(copyMenu, QStringLiteral("Copy row")));
+    const auto waitFields = clipboard->text().split(QLatin1Char('\t'));
+    require(waitFields.size() == 6 && waitFields[0].contains(QStringLiteral("root")) &&
+            waitFields[2] == QStringLiteral("0") && waitFields[3].isEmpty() && waitFields[4] == QStringLiteral("Blocked") &&
+            table->isVisible() && window.viewPtr()->selectedRow() == 1,
+            "copying a wait must retain its blocker, state, and empty depth without jumping");
     QTest::keyClick(table, Qt::Key_Escape);
     qInfo("PASS slice search: exact recorded symbol, no implicit jump, retained filters and separate wait query");
-    qInfo("PASS responsive search results: compact key columns, original symbol and metadata, keyboard preview and wide layout");
+    qInfo("PASS responsive search results: mouse and keyboard preview, exact Open, compact and wide columns");
+    qInfo("PASS result copy: exact symbol, trace time and all columns for calls and waits without jumping");
 }
 #endif
 
@@ -4423,7 +4528,7 @@ void verifyFunctionSearch(KsMainWindow &window, const QString &file)
             table->model()->index(1, 1).data().toString().endsWith(QStringLiteral(" s")) &&
             table->model()->index(1, 2).data().toInt() == 1 && table->model()->index(1, 3).data().toInt() == 1 &&
             table->model()->index(1, 4).data().toString() == QStringLiteral("Entry"), "result rows did not describe the matched calls");
-    clickSearchResult(table, 1);
+    openSearchResult(table, 1);
     require(revealed == 3 && status->text() == QStringLiteral("2 / 2") &&
             histo->min <= data->rows()[3]->ts && histo->max > data->rows()[3]->ts,
             "clicking a result did not navigate to the off-screen call");
@@ -4901,7 +5006,7 @@ void verifyStackPages(KsMainWindow &window, const QString &trace, bool partial)
     auto *page = window.findChild<QWidget *>(QStringLiteral("funcgraph-call-stack-page"));
     auto *older = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-older"));
     auto *newer = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-newer"));
-    auto *range = window.findChild<QLabel *>(QStringLiteral("funcgraph-call-stack-range"));
+    auto *range = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-range"));
     auto *context = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-context"));
     auto *back = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
     require(page && older && newer && range && context && back, "missing stack paging controls");
@@ -4920,6 +5025,11 @@ void verifyStackPages(KsMainWindow &window, const QString &trace, bool partial)
             stack->toPlainText().contains(QStringLiteral("earlier frames unavailable")) == partial &&
             range->text() == frameRange(frames - 63, frames) &&
             stack->document()->blockCount() < 160 && older->isEnabled() && !newer->isEnabled(), "wrong first page or recorded frame total");
+    auto *jumpMenu = range->menu();
+    require(jumpMenu && jumpMenu->actions().size() == 2, "missing stack endpoint jumps");
+    auto *toRoot = jumpMenu->actions().front();
+    auto *toSelection = jumpMenu->actions().back();
+    require(toRoot->isEnabled() && !toSelection->isEnabled(), "wrong jump actions on the selected frame's page");
     older->click();
     const auto previous = stack->toPlainText();
     require(!previous.contains(selectedFrame) && newer->isEnabled() && selected() == last &&
@@ -4930,11 +5040,61 @@ void verifyStackPages(KsMainWindow &window, const QString &trace, bool partial)
     require(stack->toPlainText() == previous, "switching tabs lost the current stack page");
     newer->click();
     require(stack->toPlainText().contains(selectedFrame), "could not page back to the selected frame");
-    for (int steps = 0; steps < frames && older->isEnabled(); ++steps)
-        older->click();
+    window.resize(740, 820);
+    window.activateWindow();
+    QApplication::processEvents();
+    for (const auto *control : {static_cast<QWidget *>(range), static_cast<QWidget *>(older), static_cast<QWidget *>(newer)})
+        require(control->isVisible() && page->rect().contains(QRect(control->mapTo(page, QPoint()), control->size())),
+                "compact stack pager clipped a control");
+
+    auto *markers = window.traceMarkers();
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(2 * frames - 1, DualMarkerState::B);
+    const auto eventRow = selected();
+    const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    const auto low = histo->min, high = histo->max;
+    const auto jump = [&](QAction *action, bool keyboard) {
+        require(action->isEnabled(), "requested jump target was disabled");
+        QSignalSpy renders(stack->document(), &QTextDocument::contentsChanged);
+        bool opened = false;
+        QTimer clickAction;
+        clickAction.setSingleShot(true);
+        QObject::connect(&clickAction, &QTimer::timeout, jumpMenu, [&] {
+            opened = jumpMenu->isVisible();
+            if (opened && keyboard) {
+                jumpMenu->setActiveAction(action);
+                QTest::keyClick(jumpMenu, Qt::Key_Return);
+            } else if (opened) {
+                QTest::mouseClick(jumpMenu, Qt::LeftButton, Qt::NoModifier, jumpMenu->actionGeometry(action).center());
+            }
+            jumpMenu->hide();
+        });
+        clickAction.start(0);
+        if (keyboard) {
+            range->setFocus(Qt::OtherFocusReason);
+            require(range->hasFocus(), "stack range menu could not be focused");
+            QTest::keyClick(range, Qt::Key_Space);
+        } else {
+            QTest::mouseClick(range, Qt::LeftButton);
+        }
+        if (!opened || renders.size() != 1 || selected() != eventRow || histo->min != low || histo->max != high ||
+            markers->markerAPos() != 0 || markers->markerBPos() != 2 * frames - 1) {
+            qCritical() << "stack jump" << action->text() << "keyboard" << keyboard << "menu" << opened << "renders" << renders.size()
+                        << "event" << selected() << "window" << histo->min << histo->max << "expected" << low << high
+                        << "markers" << markers->markerAPos() << markers->markerBPos() << "frames" << range->text();
+            require(false, "stack jump failed, rendered extra pages, or moved Events, viewport or markers");
+        }
+    };
+    jump(toRoot, false);
     require(!older->isEnabled() && stack->toPlainText().contains(outermostFrame) &&
-            range->text() == frameRange(1, (frames - 1) % 64 + 1), "wrong outermost frame or final page");
+            range->text() == frameRange(1, (frames - 1) % 64 + 1) && !toRoot->isEnabled() && toSelection->isEnabled(),
+            "wrong outermost frame or final page");
     const auto outerPage = stack->toPlainText();
+    jump(toSelection, true);
+    require(stack->toPlainText().contains(selectedFrame) && range->text() == frameRange(frames - 63, frames),
+            "keyboard stack jump did not return to the selected frame");
+    jump(toRoot, false);
+    require(stack->toPlainText() == outerPage, "returning to the outermost page changed the frames");
     auto *scroll = stack->verticalScrollBar();
     scroll->setValue(scroll->maximum() / 2);
     constexpr ssize_t ancestor = 24;
@@ -4954,7 +5114,86 @@ void verifyStackPages(KsMainWindow &window, const QString &trace, bool partial)
     require(stack->toPlainText() != outerPage && older->isEnabled(), "restored stack page did not support paging");
     window.loadDataFile(trace);
     require(stack->document()->isEmpty(), "trace reload retained stale frames");
-    qInfo("PASS deep stack: %d accessible frames (base depth %d), exact navigation, page/scroll/focus return and reload", frames, baseDepth);
+    qInfo("PASS deep stack: %d frames (base depth %d), compact mouse/keyboard endpoint jumps, page/scroll/focus return and reload", frames, baseDepth);
+}
+
+void verifyStackTaskRevisit(KsMainWindow &window)
+{
+    constexpr ssize_t frameRow = 1023;
+    const auto *data = window.traceDataStore();
+    require(data->size() == 2056 && data->rows()[frameRow]->pid == 42, "expected a deep stack with four peer tasks");
+    const int stream = data->rows()[frameRow]->stream_id;
+    auto *graph = window.graphPtr()->glPtr();
+    auto *tasks = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    auto *details = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
+    auto *toggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
+    auto *stack = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-stack"));
+    auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    auto *page = window.findChild<QWidget *>(QStringLiteral("funcgraph-call-stack-page"));
+    auto *older = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-older"));
+    auto *newer = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-newer"));
+    auto *range = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-range"));
+    require(tasks && details && toggle && stack && overview && page && older && newer && range, "missing stack revisit controls");
+
+    inspectFromEvents(window, frameRow, QStringLiteral("funcgraph-inspect-event"));
+    waitFor([&] { return overview->isVisible(); }, "could not inspect the deepest frame");
+    const int selectionTab = details->currentIndex();
+    overview->setCurrentWidget(page);
+    for (int step = 0; step < 3; ++step) {
+        require(older->isEnabled(), "the deep stack did not have enough pages");
+        older->click();
+    }
+    const auto expectedRange = range->text();
+    const auto expectedFrames = stack->toPlainText();
+    require(expectedRange == QStringLiteral("Frames 769–832 of 1024"), "wrong initial reading page");
+    auto *scroll = stack->verticalScrollBar();
+    waitFor([&] { return scroll->maximum() > 2; }, "deep stack page could not scroll");
+    const int position = scroll->maximum() / 3;
+    scroll->setValue(position);
+    details->setCurrentIndex(0);
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(data->size() - 1, DualMarkerState::B);
+    const auto eventRow = window.viewPtr()->selectedRow();
+    const auto *histo = graph->model()->histo();
+    const auto low = histo->min, high = histo->max;
+    const auto ready = [&] { return graph->taskExtensionHeight() > 0; };
+    const auto switchTask = [&](int pid, bool cached, bool expanded) {
+        const int index = tasks->findData(QVariantList{stream, pid});
+        require(index >= 0 && index != tasks->currentIndex(), "missing another task in the selector");
+        tasks->setCurrentIndex(index);
+        require(ready() == cached, "stack revisit did not use the expected cached or fresh index");
+        waitFor(ready, "stack revisit task index did not become ready");
+        require(details->currentIndex() == 0 && window.viewPtr()->isVisible() == expanded && stack->document()->isEmpty() &&
+                window.viewPtr()->selectedRow() == eventRow && histo->min == low && histo->max == high &&
+                window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == data->size() - 1,
+                "task switch changed Events, details visibility, the time range or markers, or rendered a hidden stack");
+    };
+    const auto showReadingPosition = [&] {
+        details->setCurrentIndex(selectionTab);
+        waitFor([&] { return stack->isVisible() && range->text() == expectedRange; }, "task did not reopen the same stack page");
+        require(stack->toPlainText() == expectedFrames && scroll->value() == position && older->isEnabled() && newer->isEnabled(),
+                "task lost the reading position or paging controls");
+    };
+
+    switchTask(51, false, true);
+    switchTask(42, true, true);
+    showReadingPosition();
+    details->setCurrentIndex(0);
+    toggle->click();
+    require(!window.viewPtr()->isVisible(), "could not collapse details before switching tasks");
+    switchTask(51, true, false);
+    switchTask(42, true, false);
+    switchTask(51, true, false);
+    for (int pid : {52, 53, 54})
+        switchTask(pid, false, false);
+    switchTask(42, false, false);
+    toggle->click();
+    showReadingPosition();
+    newer->click();
+    require(range->text() == QStringLiteral("Frames 833–896 of 1024"), "could not page toward the selected frame after reindexing");
+    older->click();
+    require(stack->toPlainText() == expectedFrames, "could not page back to the restored frames");
+    qInfo("PASS deep stack task revisit: exact page and scroll after cache hit, deferred visits and eviction; Events, time and markers unchanged");
 }
 
 void verifySelectionHeader(KsMainWindow &window)
@@ -5596,11 +5835,12 @@ void verifyWaitInspection(KsMainWindow &window)
     qInfo("PASS Events wait inspection: exact event/return, switch-out/in, missing wait, A/B and searchable reopened wait");
 }
 
-void verifyDirectCalls(KsMainWindow &window, const QString &file)
+void verifyDirectCalls(KsMainWindow &window, const QString &file, bool sparse)
 {
     const auto *data = window.traceDataStore();
     constexpr int children = 35;
-    constexpr ssize_t lastRow = 74;
+    const int gap = sparse ? 9000 : 0;
+    const ssize_t lastRow = 74 + 3 * gap;
     require(data->size() == lastRow + 1 && data->rows()[1]->ts == data->rows()[lastRow - 1]->ts,
             "expected tied siblings, a recursive grandchild and an incomplete child");
     auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
@@ -5624,9 +5864,12 @@ void verifyDirectCalls(KsMainWindow &window, const QString &file)
         return result;
     };
     QStringList expected;
-    expected.append(link(1));
+    expected.append(link(1 + gap));
     for (int index = 1; index < children; ++index)
-        expected.append(link(2 * index + 3));
+        expected.append(link(2 * index + 3 + gap * (index >= 32 ? 2 : 1)));
+    const auto awaitPage = [&](int start) {
+        waitFor([&] { return links() == expected.mid(start, 32); }, "Direct Calls did not reach the next complete page");
+    };
 
     auto *markers = window.traceMarkers();
     window.markEntry(ssize_t(0), DualMarkerState::A);
@@ -5637,48 +5880,72 @@ void verifyDirectCalls(KsMainWindow &window, const QString &file)
     require(cpu->findData(0) >= 0, "CPU 0 is not available for filtering");
     cpu->setCurrentIndex(cpu->findData(0));
     overview->setCurrentWidget(page);
+    if (sparse) {
+        const auto pending = calls->toPlainText();
+        require(pending.contains(QStringLiteral("Looking for complete direct calls")) && !next->isEnabled(),
+                "sparse scan did not yield before offering a page");
+        overview->setCurrentIndex(0);
+        QTest::qWait(25);
+        require(calls->toPlainText() == pending, "hidden Direct Calls continued scanning in the background");
+        overview->setCurrentWidget(page);
+    }
+    awaitPage(0);
     require(links() == expected.mid(0, 32) && next->isEnabled() && !previous->isEnabled(),
             "first page did not preserve tied row order or exclude the grandchild");
-    clickTraceLink(calls, link(1));
-    require(window.viewPtr()->selectedRow() == 1 && links() == QStringList{link(2)},
+    clickTraceLink(calls, expected.front());
+    require(window.viewPtr()->selectedRow() == 1 + gap && links() == QStringList{link(2 + gap)},
             "the nested child's list did not link to the recursive call");
     back->click();
+    awaitPage(0);
     require(window.viewPtr()->selectedRow() == 0 && links() == expected.mid(0, 32), "back did not restore the root");
 
     auto *scroll = calls->verticalScrollBar();
     scroll->setValue(scroll->maximum() / 2);
     const int position = clickTraceLink(calls, expected[16]);
-    require(window.viewPtr()->selectedRow() == 35 && position > 0, "could not open a child from the scrolled direct calls page");
+    require(window.viewPtr()->selectedRow() == 35 + gap && position > 0, "could not open a child from the scrolled direct calls page");
     overview->setCurrentIndex(0);
     window.activateWindow();
     QApplication::processEvents();
     back->setFocus(Qt::OtherFocusReason);
     require(back->hasFocus(), "could not focus the Direct Calls Back button");
     QTest::keyClick(back, Qt::Key_Space);
+    awaitPage(0);
     require(window.viewPtr()->selectedRow() == 0 && overview->currentWidget() == page &&
             links() == expected.mid(0, 32) && scroll->value() == position && calls->hasFocus(),
             "Back did not restore the direct calls tab, scroll and focus");
 
     next->click();
+    awaitPage(32);
     require(links() == expected.mid(32) && previous->isEnabled() && !next->isEnabled(),
             "the final page lost tied calls or included the incomplete child");
     window.resize(840, window.height());
     QApplication::processEvents();
     require(overview->currentWidget() == page && links() == expected.mid(32), "compact layout lost the current page");
     clickTraceLink(calls, expected.last());
-    require(window.viewPtr()->selectedRow() == 71 && links().isEmpty() && back->isVisible(),
+    require(window.viewPtr()->selectedRow() == 71 + 2 * gap && links().isEmpty() && back->isVisible(),
             "navigation did not open the exact tied invocation and its empty child list");
     require(depth->currentData().toInt() == 1 && cpu->currentData().toInt() == 0 &&
             markers->markerAPos() == 0 && markers->markerBPos() == lastRow, "navigation changed filters or A/B markers");
     back->click();
+    awaitPage(32);
     require(window.viewPtr()->selectedRow() == 0 && links() == expected.mid(32) && back->isHidden(),
             "back did not restore the parent's last page and exact selection");
     previous->click();
+    awaitPage(0);
     require(links() == expected.mid(0, 32), "Previous did not return to the first page");
 
+    if (sparse) {
+        next->click();
+        require(calls->toPlainText().contains(QStringLiteral("Looking for complete direct calls")),
+                "expected an unfinished sparse page before reload");
+    }
     window.loadDataFile(file);
+    if (sparse)
+        QTest::qWait(25);
     require(back->isHidden() && links().isEmpty(), "reloading a trace left stale direct-call links");
     qInfo("PASS Direct Calls: tied rows, recursive nesting, incomplete records, compact paging, back and reload");
+    if (sparse)
+        qInfo("PASS sparse Direct Calls: skipped %d incomplete entries, paused off-screen and discarded pending work on reload", 3 * gap);
 }
 
 void verifyHostFilters(KsMainWindow &window)
@@ -9065,6 +9332,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     const auto *data = window.traceDataStore();
     const bool append = mode.endsWith(QStringLiteral("-append"));
     const bool wait = mode.endsWith(QStringLiteral("-wait-session")) || mode.endsWith(QStringLiteral("-wait-append"));
+    const bool deepStack = mode.contains(QStringLiteral("-stack-"));
     const auto presetCase = qEnvironmentVariable("FG_TEST_SESSION_PRESET");
     const bool testSessionPreset = !wait && !append && !presetCase.isEmpty();
     auto *preset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
@@ -9074,13 +9342,27 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     auto *readingTabs = window.findChild<QTabWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-summary-tabs"
                                                                              : "funcgraph-function-details-overview-tabs"));
     auto *readingPage = window.findChild<QWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-details-events"
-        : append ? "funcgraph-call-stack-page" : "funcgraph-function-details-source-page"));
+        : append || deepStack ? "funcgraph-call-stack-page" : "funcgraph-function-details-source-page"));
     require(readingTabs && readingPage, "missing the compact inspection reading pane");
-    const ssize_t inspectionRow = wait ? 2 : 71, taskRow = wait ? 0 : 71, eventRow = 0, finalRow = wait ? 3 : 74;
+    auto *stack = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-stack"));
+    auto *stackRange = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-range"));
+    auto *older = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-older"));
+    auto *newer = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-stack-newer"));
+    require(!deepStack || (stack && stackRange && older && newer), "missing deep stack controls");
+    const auto stackPosition = [&] {
+        return QJsonObject{{QStringLiteral("range"), stackRange->text()}, {QStringLiteral("frames"), stack->toPlainText()},
+                           {QStringLiteral("scroll"), stack->verticalScrollBar()->value()}};
+    };
+    const auto checkStack = [&](const QJsonObject &position) {
+        require(stack->isVisible() && older->isEnabled() && newer->isEnabled() && stackPosition() == position,
+                "workspace did not resume the original stack page and scroll position");
+    };
+    const ssize_t inspectionRow = deepStack ? 1023 : wait ? 2 : 71, taskRow = wait ? 0 : inspectionRow;
+    const ssize_t eventRow = 0, finalRow = deepStack ? 2047 : wait ? 3 : 74;
     const int depthLimit = wait ? 0 : 1;
     if (append || mode.startsWith(QStringLiteral("write-"))) {
         window.loadDataFile(trace);
-        require(data->size() == finalRow + 1, "expected the tied Direct Calls or scheduling-only fixture");
+        require(data->size() == finalRow + 1, "unexpected number of records in the FuncGraph workspace fixture");
 #ifdef KS_HAS_TIMELINE_TOOLBAR_EXTENSION
         require(toolbarToggle->isEnabled() && !toolbarToggle->isChecked(), "opening a recording did not enable the Timeline toolbar button");
 #endif
@@ -9098,6 +9380,18 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
         waitFor([&] { return readingTabs->indexOf(readingPage) >= 0; }, "inspection did not enter the compact layout");
         readingTabs->setCurrentWidget(readingPage);
         require(readingPage->isVisible(), "failed to select a detail subpage before saving");
+        QJsonObject savedStack;
+        if (deepStack) {
+            for (int step = 0; step < 3; ++step) {
+                require(older->isEnabled(), "not enough recorded stack pages");
+                older->click();
+            }
+            require(stackRange->text() == QStringLiteral("Frames 769–832 of 1024"), "wrong initial page for the saved stack");
+            auto *scroll = stack->verticalScrollBar();
+            waitFor([&] { return scroll->maximum() > 2; }, "the saved stack page could not scroll");
+            scroll->setValue(scroll->maximum() / 3);
+            savedStack = stackPosition();
+        }
         if (testSessionPreset) {
             waitFor([&] { return preset->findData(QStringLiteral("beta")) >= 0; }, "preset list did not load before saving");
             preset->setCurrentIndex(presetCase == QStringLiteral("none") ? 1 : presetCase == QStringLiteral("default") ? 0 :
@@ -9124,6 +9418,8 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
                     "append lost the original task or inspected interval");
             require(readingTabs->currentWidget() == readingPage && readingPage->isVisible(),
                     "append switched the reading subpage");
+            if (deepStack)
+                checkStack(savedStack);
             require(cpu->currentData() == chosenCpu &&
                     depth->currentData().toInt() == depthLimit && !graph->cpuTracksExpanded(),
                     "append changed the FuncGraph filters or expanded CPU tracks");
@@ -9150,17 +9446,25 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "task did not reindex while Events was open");
             require(view->isVisible() && view->selectedRow() == data->rowOf(inspected) && !details->isVisible(),
                     "restoring a hidden inspection switched away from Events");
+            if (deepStack)
+                require(stack->document()->isEmpty(), "append rendered a hidden stack");
             window.showTraceDetailsTab(details);
             require(readingTabs->currentWidget() == readingPage && readingPage->isVisible() && title->text() == titleText,
                     "returning from Events did not reopen the restored reading subpage");
+            if (deepStack) {
+                checkStack(savedStack);
+                qInfo("PASS appending preserves the deep stack page and scroll, including while Events is in front");
+            }
             qInfo("PASS FuncGraph append: preserved exact %s inspection, detail subpage, task filters, Events, A/B and range",
                   wait ? "wait" : "call");
             window.close();
             return;
         }
         QFile expected(window.lastSessionFile() + QStringLiteral(".expected"));
-        const auto state = QJsonObject{{QStringLiteral("title"), title->text()}, {QStringLiteral("badge"), badge->text()},
+        auto state = QJsonObject{{QStringLiteral("title"), title->text()}, {QStringLiteral("badge"), badge->text()},
             {QStringLiteral("min"), QString::number(histo->min)}, {QStringLiteral("max"), QString::number(histo->max)}};
+        if (deepStack)
+            state.insert(QStringLiteral("stack"), savedStack);
         require(expected.open(QIODevice::WriteOnly) && expected.write(QJsonDocument(state).toJson()) > 0,
                 "could not record the expected session state");
     } else {
@@ -9189,6 +9493,10 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
                 "session did not restore the inspected call or wait and details page");
         require(readingTabs->currentWidget() == readingPage && readingPage->isVisible(),
                 "session did not restore the detail subpage");
+        if (deepStack) {
+            checkStack(state.value(QStringLiteral("stack")).toObject());
+            qInfo("PASS restarting and saving again before indexing preserves the deep stack page and scroll");
+        }
         require(!graph->cpuTracksExpanded() && cpuTracks->isEnabled() && !cpuTracks->isChecked(),
                 "session did not restore the collapsed CPU tracks");
         const int inspectedPid = wait ? 42 : data->rows()[taskRow]->pid;
@@ -9409,14 +9717,14 @@ done
     }
     SmokeApplication app(argc, argv);
 #ifdef KS_HAS_SESSION_EXTENSIONS
-    if (optionArg == "--funcgraph-append" || optionArg == "--funcgraph-wait-append") {
+    if (optionArg == "--funcgraph-append" || optionArg == "--funcgraph-wait-append" || optionArg == "--funcgraph-stack-append") {
         verifyFuncGraphSession(QString::fromLocal8Bit(optionArg), QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[1]));
         return 0;
     }
 #endif
     if (recentChild) {
 #ifdef KS_HAS_SESSION_EXTENSIONS
-        if (optionArg.endsWith("-funcgraph-session") || optionArg.endsWith("-wait-session")) {
+        if (optionArg.endsWith("-funcgraph-session") || optionArg.endsWith("-wait-session") || optionArg.endsWith("-stack-session")) {
             verifyFuncGraphSession(QString::fromLocal8Bit(optionArg.mid(sizeof("--recent-traces=") - 1)),
                                    QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[1]));
             return 0;
@@ -9426,12 +9734,13 @@ done
                            QString::fromLocal8Bit(argv[2]));
         return 0;
     }
-    if (optionArg == "--recent-traces" || optionArg == "--funcgraph-session" || optionArg == "--funcgraph-wait-session") {
-        const QStringList modes = optionArg == "--funcgraph-wait-session"
-            ? QStringList{QStringLiteral("write-wait-session"), QStringLiteral("resave-wait-session"), QStringLiteral("restore-wait-session")}
-            : optionArg == "--funcgraph-session"
-                ? QStringList{QStringLiteral("write-funcgraph-session"), QStringLiteral("resave-funcgraph-session"), QStringLiteral("restore-funcgraph-session")}
-                : QStringList{QStringLiteral("write"),
+    if (optionArg == "--recent-traces" || optionArg == "--funcgraph-session" || optionArg == "--funcgraph-wait-session" ||
+        optionArg == "--funcgraph-stack-session") {
+        const auto suffix = optionArg == "--funcgraph-session" ? QStringLiteral("-funcgraph-session")
+            : QString::fromLatin1(optionArg.mid(sizeof("--funcgraph") - 1));
+        const QStringList modes = optionArg != "--recent-traces"
+            ? QStringList{QStringLiteral("write") + suffix, QStringLiteral("resave") + suffix, QStringLiteral("restore") + suffix}
+            : QStringList{QStringLiteral("write"),
 #ifdef KS_HAS_START_PAGE_SESSION_RESTORE
                           QStringLiteral("blank-exit"), QStringLiteral("restore"), QStringLiteral("open-saved"),
 #endif
@@ -9785,13 +10094,18 @@ done
             window.close();
             return;
         }
+        if (option == QStringLiteral("--deep-stack-revisit")) {
+            verifyStackTaskRevisit(window);
+            window.close();
+            return;
+        }
         if (option == QStringLiteral("--selection-header")) {
             verifySelectionHeader(window);
             window.close();
             return;
         }
-        if (option == QStringLiteral("--direct-calls")) {
-            verifyDirectCalls(window, QString::fromLocal8Bit(argv[2]));
+        if (option == QStringLiteral("--direct-calls") || option == QStringLiteral("--direct-calls=sparse")) {
+            verifyDirectCalls(window, QString::fromLocal8Bit(argv[2]), option.endsWith(QStringLiteral("=sparse")));
             window.close();
             return;
         }
