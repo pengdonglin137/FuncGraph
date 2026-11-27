@@ -73,6 +73,8 @@
 | `0071-expand-trace-details-without-losing-timeline.patch` | 一键临时扩大详情区，保留时间轴及普通分隔比例。 |
 | `0072-share-pointer-and-navigation-row-on-medium-windows.patch` | 中等宽度时指针读数与平移、缩放同排；事件摘要可省略，悬停仍可查看全文。 |
 | `0073-fit-time-ruler-ticks-to-their-displayed-precision.patch` | 按实际显示精度选择不重叠的标尺刻度，平移时保持整刻度基准。 |
+| `0082-defer-unused-interval-end-events.patch` | 原生区间轨道在当前窗口没有匹配起点时，不扫描或排序终点。 |
+| `0083-skip-scheduler-layers-without-task-starts.patch` | 原生调度插件读入时记录有唤醒或抢占起点的任务，绘制时跳过不可能出现的区间；索引达到上限后沿用完整扫描。 |
 
 更新补丁时，在独立开发检出上以锁定提交为基线，用 `git format-patch` 导出，按顺序更新 `series`，再执行：
 

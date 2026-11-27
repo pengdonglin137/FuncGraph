@@ -197,14 +197,14 @@ struct Scan {
 #ifdef KS_HAS_TASK_TRACK_EXTENSION
 const Scan *indexedTaskCalls(KsMainWindow *window, int stream, int pid);
 
-struct StackReading {
+struct PageReading {
     size_t page;
     int scroll;
 };
 
 struct DetailsReading {
     QString page;
-    std::optional<StackReading> stack;
+    std::optional<PageReading> stack, callees;
 };
 
 #ifdef KS_HAS_TRACE_DETAILS
@@ -2049,17 +2049,23 @@ public:
 
     DetailsReading readingPosition(bool wait) const
     {
-        DetailsReading reading{readingPage(wait), {}};
+        DetailsReading reading{readingPage(wait), {}, {}};
         if (wait)
             return reading;
-        if (const auto *call = std::get_if<DeferredCall>(&deferred))
-            reading.stack = call->reading;
-        else if (stackPages) {
+        if (const auto *call = std::get_if<DeferredCall>(&deferred)) {
+            reading.stack = call->reading.stack;
+            reading.callees = call->reading.callees;
+            return reading;
+        }
+        if (stackPages) {
             if (stackPages->reading)
                 reading.stack = stackPages->reading;
             else if (!stackPages->dirty)
-                reading.stack = StackReading{stackPages->position.page, stack->verticalScrollBar()->value()};
+                reading.stack = PageReading{stackPages->position.page, stack->verticalScrollBar()->value()};
         }
+        if (directCalls)
+            reading.callees = directCalls->reading.value_or(PageReading{directCalls->offsets.size() - 1,
+                directCalls->dirty ? 0 : callees->verticalScrollBar()->value()});
         return reading;
     }
 
@@ -2117,7 +2123,7 @@ public:
     }
 
     void inspect(const Scan &scan, ssize_t row, bool fromStack = false, bool activate = true,
-                 std::optional<StackReading> reading = {})
+                 const DetailsReading &reading = {})
     {
 #ifdef KS_HAS_TRACE_DETAILS_RETURN
         window->clearTraceDetailsReturn(this);
@@ -2171,7 +2177,7 @@ protected:
     }
 
 private:
-    struct DeferredCall { const Scan *scan; ssize_t row; std::optional<StackReading> reading; };
+    struct DeferredCall { const Scan *scan; ssize_t row; DetailsReading reading; };
     struct DeferredWait { Wait wait; ssize_t row; QString taskLabel; SwitchOutCall switchOut; };
     struct ArgumentContent {
         QJsonArray names;
@@ -2207,7 +2213,7 @@ private:
         const Scan *scan;
         int selected;
         StackPosition position;
-        std::optional<StackReading> reading;
+        std::optional<PageReading> reading;
         bool dirty = true;
     };
     struct DirectCalls {
@@ -2215,13 +2221,14 @@ private:
         size_t parent;
         std::vector<size_t> offsets;
         std::optional<size_t> next;
-        std::optional<int> restoreScroll;
+        std::optional<PageReading> reading;
         bool dirty = true;
     };
+    static constexpr size_t calleePageSize = 32;
     struct CalleePageBuild {
         size_t position;
-        int displayed = 0;
-        QString content;
+        size_t count = 0;
+        std::array<size_t, calleePageSize> children{};
     };
 
     void resetCalleeBuild()
@@ -2245,7 +2252,7 @@ private:
         clearStackTrail();
     }
 
-    void renderCall(const Scan &scan, ssize_t row, bool fromStack, std::optional<StackReading> reading)
+    void renderCall(const Scan &scan, ssize_t row, bool fromStack, const DetailsReading &reading)
     {
         const auto *call = callAt(scan, row);
         if (!call || call->exit < 0) {
@@ -2340,11 +2347,11 @@ private:
             showPendingContext();
             resetStackPages();
             const int callIndex = call - scan.calls.data();
-            stackPages = StackPages{&scan, callIndex, {}, reading};
+            stackPages = StackPages{&scan, callIndex, {}, reading.stack};
             showStackPage();
             const size_t parentIndex = call - scan.calls.data();
             resetCalleeBuild();
-            directCalls = DirectCalls{&scan, parentIndex, {parentIndex + 1}, {}, {}};
+            directCalls = DirectCalls{&scan, parentIndex, {parentIndex + 1}, {}, reading.callees};
             renderCalleePage();
         }
         locateButton->show();
@@ -2611,16 +2618,14 @@ private:
         if (!directCalls || !directCalls->dirty || calleeTimer.isActive() ||
             overviewTabs->currentWidget() != calleesPage || !callees->isVisible())
             return;
-        constexpr int pageSize = 32;
         constexpr size_t scanBudget = 4096;
         auto &page = *directCalls;
         const auto &calls = page.scan->calls;
         const auto &parent = calls[page.parent];
         auto **rows = window->traceDataStore()->rows();
-        auto *tep = page.scan->streams.value(rows[parent.entry]->stream_id).tep;
         const bool continuing = calleeBuild.has_value();
         if (!continuing)
-            calleeBuild = CalleePageBuild{page.offsets.back(), 0, {}};
+            calleeBuild = CalleePageBuild{page.offsets.back()};
         auto &build = *calleeBuild;
         auto position = calls.cbegin() + build.position;
         const auto last = std::lower_bound(position, calls.cend(), parent.exit,
@@ -2631,13 +2636,16 @@ private:
             const auto &child = *position;
             const bool paired = child.exit > child.entry && child.exit < parent.exit;
             if (child.parent == static_cast<int>(page.parent) && paired && rows[child.exit]->ts >= rows[child.entry]->ts) {
-                if (build.displayed == pageSize) {
-                    page.next = size_t(position - calls.cbegin());
-                    break;
+                const auto childIndex = size_t(position - calls.cbegin());
+                if (build.count == calleePageSize) {
+                    if (!page.reading || page.reading->page < page.offsets.size()) {
+                        page.next = childIndex;
+                        break;
+                    }
+                    page.offsets.push_back(childIndex);
+                    build.count = 0;
                 }
-                build.content += detailRow(traceDuration(rows[child.exit]->ts - rows[child.entry]->ts),
-                    functionName(tep, child.address), true, 25, false, child.entry);
-                ++build.displayed;
+                build.children[build.count++] = childIndex;
             }
             ++position;
             if (paired && position != last && position->entry < child.exit)
@@ -2647,8 +2655,10 @@ private:
         if (position != last && !page.next) {
             build.position = size_t(position - calls.cbegin());
             if (!continuing) {
-                showMessage(callees, QStringLiteral("Direct calls"), QStringLiteral("Looking for complete direct calls…"));
-                previousCallees->setEnabled(page.offsets.size() > 1);
+                showMessage(callees, QStringLiteral("Direct calls"), page.reading && page.reading->page > 0
+                    ? QStringLiteral("Restoring page %1…").arg(page.reading->page + 1)
+                    : QStringLiteral("Looking for complete direct calls…"));
+                previousCallees->setEnabled(!page.reading && page.offsets.size() > 1);
                 nextCallees->setEnabled(false);
                 calleeNavigation->setVisible(previousCallees->isEnabled());
                 calleePageLabel->setText(QStringLiteral("Page %1").arg(page.offsets.size()));
@@ -2657,8 +2667,15 @@ private:
             return;
         }
         page.dirty = false;
-        if (build.displayed) {
-            callees->setHtml(detailTable(sectionTitle(QStringLiteral("Direct calls · elapsed time")) + build.content));
+        if (build.count) {
+            auto *tep = page.scan->streams.value(rows[parent.entry]->stream_id).tep;
+            QString content;
+            for (size_t index = 0; index < build.count; ++index) {
+                const auto &child = calls[build.children[index]];
+                content += detailRow(traceDuration(rows[child.exit]->ts - rows[child.entry]->ts),
+                    functionName(tep, child.address), true, 25, false, child.entry);
+            }
+            callees->setHtml(detailTable(sectionTitle(QStringLiteral("Direct calls · elapsed time")) + content));
             callees->moveCursor(QTextCursor::Start);
         } else {
             showMessage(callees, QStringLiteral("Direct calls"), QStringLiteral("No complete direct calls recorded."));
@@ -2668,8 +2685,8 @@ private:
         previousCallees->setEnabled(page.offsets.size() > 1);
         nextCallees->setEnabled(page.next.has_value());
         calleeNavigation->setVisible(previousCallees->isEnabled() || nextCallees->isEnabled());
-        if (const auto scroll = std::exchange(page.restoreScroll, {}))
-            callees->verticalScrollBar()->setValue(*scroll);
+        if (const auto reading = std::exchange(page.reading, {}))
+            callees->verticalScrollBar()->setValue(reading->scroll);
     }
 
     void changeCalleePage(bool forward)
@@ -2685,7 +2702,7 @@ private:
             return;
         auto *focused = QApplication::focusWidget();
         resetCalleeBuild();
-        page.restoreScroll.reset();
+        page.reading.reset();
         page.dirty = true;
         renderCalleePage();
         if ((focused == previousCallees && !previousCallees->isEnabled()) ||
@@ -2747,7 +2764,7 @@ private:
             directCalls->dirty = true;
         }
         if (previous.pane == callees && directCalls && directCalls->dirty)
-            directCalls->restoreScroll = previous.scroll;
+            directCalls->reading = PageReading{directCalls->offsets.size() - 1, previous.scroll};
         if (overviewTabs->currentWidget() != previous.page)
             overviewTabs->setCurrentWidget(previous.page);
         else
@@ -6328,9 +6345,13 @@ private:
                 QJsonObject saved{{QStringLiteral("event"), event},
                     {QStringLiteral("interval"), interval}, {QStringLiteral("wait"), inspection->wait},
                     {QStringLiteral("visible"), inspection->showDetails}, {QStringLiteral("page"), inspection->reading.page}};
-                if (const auto &stack = inspection->reading.stack)
-                    saved.insert(QStringLiteral("stack"), QJsonObject{{QStringLiteral("page"), int(stack->page)},
-                                                                     {QStringLiteral("scroll"), stack->scroll}});
+                const auto saveReading = [&saved](const QString &key, const std::optional<PageReading> &reading) {
+                    if (reading)
+                        saved.insert(key, QJsonObject{{QStringLiteral("page"), int(reading->page)},
+                                                      {QStringLiteral("scroll"), reading->scroll}});
+                };
+                saveReading(QStringLiteral("stack"), inspection->reading.stack);
+                saveReading(QStringLiteral("callees"), inspection->reading.callees);
                 state.insert(QStringLiteral("inspection"), saved);
             }
         }
@@ -6372,12 +6393,16 @@ private:
         const auto interval = findSessionAnchor(inspection.value(QStringLiteral("interval")).toArray(), streamId);
         if (event >= 0 && interval >= 0) {
             const bool wait = inspection.value(QStringLiteral("wait")).toBool();
-            DetailsReading reading{inspection.value(QStringLiteral("page")).toString(), {}};
-            const auto stack = inspection.value(QStringLiteral("stack")).toObject();
-            const int page = stack.value(QStringLiteral("page")).toInt(-1);
-            const int scroll = stack.value(QStringLiteral("scroll")).toInt(-1);
-            if (!wait && page >= 0 && scroll >= 0)
-                reading.stack = StackReading{size_t(page), scroll};
+            const auto readPosition = [&inspection, wait](const QString &key) -> std::optional<PageReading> {
+                const auto position = inspection.value(key).toObject();
+                const int page = position.value(QStringLiteral("page")).toInt(-1);
+                const int scroll = position.value(QStringLiteral("scroll")).toInt(-1);
+                if (wait || page < 0 || scroll < 0)
+                    return {};
+                return PageReading{size_t(page), scroll};
+            };
+            DetailsReading reading{inspection.value(QStringLiteral("page")).toString(),
+                                   readPosition(QStringLiteral("stack")), readPosition(QStringLiteral("callees"))};
             workspace.inspection = SessionInspection{event, interval, wait,
                                                      inspection.value(QStringLiteral("visible")).toBool(), std::move(reading)};
         }
@@ -6473,7 +6498,7 @@ private:
         if (wait)
             details->inspectWait(*wait, inspection.eventRow, task->currentText(), describeSwitchOut(callAtSwitchOut(wait->out)), false);
         else
-            details->inspect(calls, inspection.intervalRow, false, false, reading.stack);
+            details->inspect(calls, inspection.intervalRow, false, false, reading);
         details->restoreReadingPage(reading.page, inspection.wait);
         updateInspectionFilterHint();
 #endif

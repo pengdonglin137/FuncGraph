@@ -1,0 +1,40 @@
+diff --git a/src/KsPlugins.cpp b/src/KsPlugins.cpp
+--- a/src/KsPlugins.cpp
++++ b/src/KsPlugins.cpp
+@@ -211,15 +211,22 @@ static void intervalPlot(kshark_trace_histo *histo,
+ 
+ 	auto lamGetData = [] (auto it) {return (*it).second;};
+ 
++	if (!dataEvtA->sorted)
++		kshark_data_container_sort(dataEvtA);
++
+ 	bufferA = getLastInBinEvents(histo,
+ 				     dataEvtA,
+ 				     checkFieldA);
++	if (bufferA.empty())
++		return;
+ 
++	if (!dataEvtB->sorted)
++		kshark_data_container_sort(dataEvtB);
+ 	bufferB = getLastInBinEvents(histo,
+ 				     dataEvtB,
+ 				     checkFieldB);
+ 
+-	if (bufferA.empty() || bufferB.empty())
++	if (bufferB.empty())
+ 		return;
+ 
+ 	auto itA = bufferA.cbegin();
+@@ -410,12 +417,6 @@ void eventFieldIntervalPlot(KsCppArgV *argvCpp,
+ 	if (dataEvtA->size == 0 || dataEvtB->size == 0)
+ 		return;
+ 
+-	if (!dataEvtA->sorted)
+-		kshark_data_container_sort(dataEvtA);
+-
+-	if (!dataEvtB->sorted)
+-		kshark_data_container_sort(dataEvtB);
+-
+ 	try {
+ 		intervalPlot(argvCpp->_histo,
+ 			     dataEvtA, checkFieldA,

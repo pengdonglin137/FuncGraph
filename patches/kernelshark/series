@@ -79,3 +79,5 @@
 0079-position-task-timeline-before-first-paint.patch
 0080-submit-task-raster-as-native-texture.patch
 0081-reset-processing-plugins-on-reload.patch
+0082-defer-unused-interval-end-events.patch
+0083-skip-scheduler-layers-without-task-starts.patch

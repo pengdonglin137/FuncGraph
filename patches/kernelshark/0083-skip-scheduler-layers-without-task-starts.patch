@@ -1,0 +1,117 @@
+diff --git a/src/plugins/sched_events.h b/src/plugins/sched_events.h
+--- a/src/plugins/sched_events.h
++++ b/src/plugins/sched_events.h
+@@ -52,6 +52,8 @@
+ 
+ 	/** Data container for sched_waking data. */
+ 	struct kshark_data_container	*sw_data;
++	struct kshark_hash_id	*wake_pids;
++	struct kshark_hash_id	*runnable_pids;
+ };
+ 
+ KS_DECLARE_PLUGIN_CONTEXT_METHODS(struct plugin_sched_context)
+@@ -59,6 +61,11 @@
+ 
+ int plugin_sched_get_prev_state(ks_num_field_t field);
+ 
++static inline bool plugin_sched_runnable(ks_num_field_t field)
++{
++	return !(plugin_sched_get_prev_state(field) & 0x7f);
++}
++
+ void plugin_draw(struct kshark_cpp_argv *argv, int sd, int pid,
+ 		 int draw_action);
+ 
+diff --git a/src/plugins/sched_events.c b/src/plugins/sched_events.c
+--- a/src/plugins/sched_events.c
++++ b/src/plugins/sched_events.c
+@@ -12,6 +12,7 @@
+ // C
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <limits.h>
+ 
+ // trace-cmd
+ #include <trace-cmd.h>
+@@ -50,6 +51,19 @@
+ 
+ 	kshark_free_data_container(plugin_ctx->ss_data);
+ 	kshark_free_data_container(plugin_ctx->sw_data);
++	kshark_hash_id_free(plugin_ctx->wake_pids);
++	kshark_hash_id_free(plugin_ctx->runnable_pids);
++}
++
++static void remember_pid(struct kshark_hash_id **pids, int pid)
++{
++	if (!*pids || pid <= 0)
++		return;
++
++	if ((*pids)->count >= 4096 || kshark_hash_id_add(*pids, pid) < 0) {
++		kshark_hash_id_free(*pids);
++		*pids = NULL;
++	}
+ }
+ 
+ /** A general purpose macro is used to define plugin context. */
+@@ -92,6 +106,8 @@
+ 
+ 	plugin_ctx->ss_data = kshark_init_data_container();
+ 	plugin_ctx->sw_data = kshark_init_data_container();
++	plugin_ctx->wake_pids = kshark_hash_id_alloc(12);
++	plugin_ctx->runnable_pids = kshark_hash_id_alloc(12);
+ 	if (!plugin_ctx->ss_data ||
+ 	    !plugin_ctx->sw_data)
+ 		return false;
+@@ -124,6 +140,8 @@
+ 		if (ret == 0)
+ 			plugin_sched_set_prev_state(&ks_field, prev_state);
+ 
++		if (plugin_sched_runnable(ks_field))
++			remember_pid(&plugin_ctx->runnable_pids, plugin_sched_get_pid(ks_field));
+ 		kshark_data_container_append(plugin_ctx->ss_data, entry, ks_field);
+ 		entry->pid = next_pid;
+ 	}
+@@ -144,8 +162,11 @@
+ 	ret = tep_read_number_field(plugin_ctx->sched_waking_pid_field,
+ 				    record->data, &val);
+ 
+-	if (ret == 0)
++	if (ret == 0) {
++		if (val <= INT_MAX)
++			remember_pid(&plugin_ctx->wake_pids, val);
+ 		kshark_data_container_append(plugin_ctx->sw_data, entry, val);
++	}
+ }
+ 
+ /** Load this plugin. */
+diff --git a/src/plugins/SchedEvents.cpp b/src/plugins/SchedEvents.cpp
+--- a/src/plugins/SchedEvents.cpp
++++ b/src/plugins/SchedEvents.cpp
+@@ -128,7 +128,7 @@
+ 
+ 	IsApplicableFunc checkFieldSS = [=] (kshark_data_container *d,
+ 					     ssize_t i) {
+-		return !(plugin_sched_get_prev_state(d->data[i]->field) & 0x7f) &&
++		return plugin_sched_runnable(d->data[i]->field) &&
+ 		       plugin_sched_get_pid(d->data[i]->field) == pid;
+ 	};
+ 
+@@ -137,14 +137,16 @@
+ 		return d->data[i]->entry->pid == pid;
+ 	};
+ 
+-	eventFieldIntervalPlot(argvCpp,
++	if (pid < 0 || !plugin_ctx->wake_pids || kshark_hash_id_find(plugin_ctx->wake_pids, pid))
++		eventFieldIntervalPlot(argvCpp,
+ 			       plugin_ctx->sw_data, checkFieldSW,
+ 			       plugin_ctx->ss_data, checkEntryPid,
+ 			       makeLatencyBox<SchedLatencyBox>,
+ 			       {0, 255, 0}, // Green
+ 			       -1);         // Default size
+ 
+-	eventFieldIntervalPlot(argvCpp,
++	if (pid < 0 || !plugin_ctx->runnable_pids || kshark_hash_id_find(plugin_ctx->runnable_pids, pid))
++		eventFieldIntervalPlot(argvCpp,
+ 			       plugin_ctx->ss_data, checkFieldSS,
+ 			       plugin_ctx->ss_data, checkEntryPid,
+ 			       makeLatencyBox<SchedLatencyBox>,

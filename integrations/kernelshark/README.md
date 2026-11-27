@@ -76,9 +76,9 @@ Setup only affects your account. It recognizes trace-cmd recordings by their fil
 
 有已保存的会话时，启动页会显示 **Restore Last Session**。点击后恢复上次的记录、时间范围、A/B 标记和 Events 视图，不会自动读取。关闭空窗口不会覆盖上次会话。也可以用 **File → Sessions → Restore Last Session**。
 
-The session also remembers whether CPU tracks were collapsed, the expanded **FuncGraph Timeline** task, its CPU and call depth filters, the inspected call or wait, and the active details tab. **Call Stack** resumes on the same page and at the same scroll position. Restoring the inspection does not replace the saved Events selection or change the time range. You can close the window before FuncGraph finishes indexing without losing the saved inspection. Older sessions without FuncGraph state restore only the native workspace.
+The session also remembers whether CPU tracks were collapsed, the expanded **FuncGraph Timeline** task, its CPU and call depth filters, the inspected call or wait, and the active details tab. **Call Stack** and **Direct Calls** resume on the same page and at the same scroll position. Restoring the inspection does not replace the saved Events selection or change the time range. You can close the window before FuncGraph finishes indexing without losing the saved inspection. Older sessions without FuncGraph state restore only the native workspace.
 
-会话也会记住 CPU 轨道是否已折叠、展开的 **FuncGraph Timeline** 任务、CPU 和调用深度筛选、正在检查的调用或等待，以及当时打开的详情子页。**Call Stack** 会回到上次的页码和滚动位置。恢复详情不会改变原来的 Events 选中行或时间范围。即使 FuncGraph 尚未完成索引就关闭窗口，也不会丢失已经保存的详情。没有 FuncGraph 状态的旧会话仍可恢复原生工作区。
+会话也会记住 CPU 轨道是否已折叠、展开的 **FuncGraph Timeline** 任务、CPU 和调用深度筛选、正在检查的调用或等待，以及当时打开的详情子页。**Call Stack** 和 **Direct Calls** 会回到上次的页码和滚动位置。恢复详情不会改变原来的 Events 选中行或时间范围。即使 FuncGraph 尚未完成索引就关闭窗口，也不会丢失已经保存的详情。没有 FuncGraph 状态的旧会话仍可恢复原生工作区。
 
 Use **File → Open Recent** to reopen a recording without restoring analysis state. It remembers up to eight successfully opened paths. Missing files are removed when selected; **Clear Recent Traces** clears the list without deleting recordings or the saved session.
 
@@ -92,7 +92,7 @@ Opening, appending, and restoring a session read in the background. Fast reads s
 
 If a new recording cannot be read or has no events, the current workspace stays open. Appending keeps the current timeline range, Events filters, and original selections even when timestamps coincide across files. **File → Sessions** also saves and restores the exact A/B events and Events reading position, along with the CPU and event-type filters.
 
-After appending, **FuncGraph Timeline** reindexes the selected task and restores its CPU and call depth filters, inspected call or wait, details tab, and **Call Stack** reading position. If **Events** was in front, it stays there. **Original events** and the links under **Related events** still point to the original recording.
+After appending, **FuncGraph Timeline** reindexes the selected task and restores its CPU and call depth filters, inspected call or wait, details tab, and **Call Stack** and **Direct Calls** reading positions. If **Events** was in front, it stays there. **Original events** and the links under **Related events** still point to the original recording.
 
 A session references recordings on disk; it does not contain their data. If a referenced file is missing, unreadable, or has a different modification time, KernelShark identifies the file and keeps the current workspace open.
 
@@ -102,7 +102,7 @@ A session references recordings on disk; it does not contain their data. If a re
 
 追加记录时也保留这些状态和选中的原事件。若多份记录有相同时间戳，A/B 和选中行仍指向原记录中的事件；追加失败不会重建当前视图。
 
-追加后，**FuncGraph Timeline** 重新索引当前任务，恢复其 CPU 和调用深度筛选、正在查看的调用或等待、详情子页，以及 **Call Stack** 的阅读位置。如果当时在查看 **Events**，不会切走。**Original events** 和 **Related events** 中的链接仍指向原记录。
+追加后，**FuncGraph Timeline** 重新索引当前任务，恢复其 CPU 和调用深度筛选、正在查看的调用或等待、详情子页，以及 **Call Stack** 和 **Direct Calls** 的阅读位置。如果当时在查看 **Events**，不会切走。**Original events** 和 **Related events** 中的链接仍指向原记录。
 
 通过 **File → Sessions** 保存和恢复会话时，会保留 A/B 所指的原始事件、Events 的选中项和滚动位置，以及 CPU 和事件类型筛选。
 
@@ -363,9 +363,9 @@ Click a linked parent or frame in **Context & Timing** or **Call Stack** to insp
 
 **Call Stack** 每页最多显示 64 帧，打开时先显示选中的调用。可用 **Older frames** 和 **Newer frames** 逐页浏览，也可打开 **Frames … of …** 菜单，直接跳到最外层已记录帧或返回选中的帧。帧范围按钮获得焦点后，按 `Space` 可打开菜单。翻页不会改变选中的调用。若记录从调用中途开始，会提示更早的帧不可用，且只计入实际记录的帧。
 
-**Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page and scroll position. Incomplete calls and deeper descendants do not create blank pages. Long scans run in batches and pause while the tab is hidden. The detail links leave A/B and the timeline filters unchanged.
+**Direct Calls** lists the selected function's complete immediate child calls in trace order, with elapsed time. Click a child to inspect that exact invocation, or use the back arrow to return to the parent's page and scroll position. Returning to a task also resumes its reading position. Incomplete calls and deeper descendants do not create blank pages. Long scans run in batches and pause while the tab is hidden. The detail links leave A/B and the timeline filters unchanged.
 
-**Direct Calls** 按记录顺序列出已完整记录的直接子调用和经过时间。点函数名查看该次调用，点标题旁的返回箭头回到父调用的页码和滚动位置，不改变 A/B 标记或时间轴筛选。更深层或不完整的调用不会产生空页；扫描较长时分批进行，隐藏标签页时暂停。
+**Direct Calls** 按记录顺序列出已完整记录的直接子调用和经过时间。点函数名查看该次调用，点标题旁的返回箭头回到父调用的页码和滚动位置，不改变 A/B 标记或时间轴筛选。切回任务时也会恢复阅读位置。更深层或不完整的调用不会产生空页；扫描较长时分批进行，隐藏标签页时暂停。
 
 选中等待段后，**Wait summary** 显示总离 CPU 时长、已记录的阻塞位置及 I/O wait。有唤醒记录时，比例条沿用时间轴配色，旁边的按钮显示「切出到唤醒」「唤醒到切入」各自的时长。单击按钮或聚焦后按 `Space` 切换检查阶段，不移动视口、原始事件选中项或 A/B；要定位所选阶段，再用 **Locate** 或 `F`。**Related events** 按事件、时间和 CPU 分列，点击事件名可跳到原始记录。宽屏可拖动分隔线调整两栏，窄屏切换全宽标签。缺失的事件标为未记录，不推测原因或阶段。
 
@@ -486,6 +486,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 用 `container(tied_child_calls=35, nested_tied_child=True, args=False)` 生成样本，并将第二份记录参数换成 `--direct-calls`，验证同时间戳子调用的分页、精确跳转和返回。
 给同一样本加 `incomplete_child_gap=9000` 并用 `--direct-calls=sparse`，验证稀疏子调用跨批次分页、隐藏时暂停和重载时清理。
 
+用 `container(tied_child_calls=68, nested_tied_child=True, incomplete_child_gap=9000, args=False, extra_graph_tasks=1)` 和 `--funcgraph-callees-session` / `--funcgraph-callees-append`，验证切换任务、恢复会话或追加记录后仍回到同一页和滚动位置，且链接仍指向原始调用。 Use these modes with this fixture to verify that paging, scroll, and exact call links survive task switches, session reopen, and trace append.
+
 同一样本用 `--host-filters` 验证原生筛选保留 FuncGraph 状态、可见的选中行和手调列宽，搜索结果随可见行刷新；实际重载则重建索引。
 
 同一样本用 `--filtered-original-event` 验证通过 **Original events** 预览被筛选的返回事件，可返回原详情；也检查窄窗下 A/B 操作换行而不遮挡详情页签，以及取消筛选、关闭预览和重载时的行为。
@@ -509,6 +511,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 验证等待阶段共用像素时不会误跳转：生成 `container(sched=True, sched_only=True, blocked_reason=True)`，使用 `--wait-pixel`。再用 `wake_at_switch_out=True` 生成同时间戳样本，用同一选项验证缩放上限处的阶段菜单。
 
 验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮。它分别报告任务展开至首帧的耗时、UI 定时器回调的最长间隔、原生轨道准备耗时和 Off-CPU 栅格绘制耗时。 `--dense-waits` verifies phase counts, CPU filtering and selection. It reports first-frame latency, the longest UI timer gap, native track preparation, and separate Off-CPU raster timings.
+
+用 `container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, wait_search=True)` 和 `--native-scheduling`，验证原生唤醒和抢占区间在追加、重载后仍指向原记录中的准确端点。 Use `--native-scheduling` with this fixture to verify exact native wakeup and runnable intervals after append and reload.
 
 `"$ks/plugin/calltree-smoke" --native-intervals` 不需要图形界面，可检查原生调度叠层在稀疏和密集像素下的区间端点是否一致，包括时间相同的事件和可见窗口的右边界。 Run this check without a display to verify native scheduling intervals retain the exact events at tied timestamps and the viewport's right edge without rescanning dense pixels.
 

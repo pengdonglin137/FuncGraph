@@ -2,6 +2,7 @@
 #include <array>
 #include <functional>
 #include <limits>
+#include <tuple>
 #include <vector>
 
 #include <QAbstractProxyModel>
@@ -410,8 +411,17 @@ void verifyNativeIntervals()
                                                         {starts.rows[2 * count - 1], ends.rows[2 * count + 1]}},
                 "native interval bins changed the last matching event, tied endpoint, or right boundary");
         require(checks < 64, "native interval plotting scanned redundant events after finding the last match in a bin");
+
+        const auto noStart = [](kshark_data_container *, ssize_t) { return false; };
+        std::reverse(ends.rows.begin(), ends.rows.end());
+        endData.sorted = false;
+        checks = 0;
+        intervals.clear();
+        eventFieldIntervalPlot(&args, &startData, noStart, &endData, isApplicable, record, {0, 255, 0}, -1);
+        require(!endData.sorted && checks == 0 && intervals.empty(),
+                "native interval plotting sorted or scanned end events without a matching start");
     }
-    qInfo("PASS native intervals: sparse and dense bins, exact tied endpoints, clipped window and bounded predicate calls");
+    qInfo("PASS native intervals: exact endpoints, clipped window, bounded bin scans and no work on unused end events");
 }
 
 struct IndexTiming { double firstFrameMs, longestGapMs; };
@@ -558,6 +568,63 @@ void verifyDenseWaits(KsMainWindow &window)
     require(outline(-1) == Qt::black && outline(0) == Qt::black && outline(1) == QColor("#737373"),
             "a grouped wait lost its selection or highlighted the wrong CPU");
     qInfo("PASS dense waits: exact counts and CPU filtering on %lld records", static_cast<long long>(data->size()));
+}
+
+void verifyNativeScheduling(KsMainWindow &window, const QString &file)
+{
+    auto *store = window.findChild<KsDataStore *>();
+    kshark_context *context = nullptr;
+    require(store && store->size() == 8 && kshark_instance(&context), "expected the eight-event wait search fixture");
+    const auto verifyStream = [&](int streamId) {
+        auto *stream = kshark_get_data_stream(context, streamId);
+        require(stream && stream->draw_handlers, "scheduling draw handlers are missing");
+        std::vector<const kshark_entry *> rows;
+        for (ssize_t row = 0; row < store->size(); ++row)
+            if (store->rows()[row]->stream_id == streamId)
+                rows.push_back(store->rows()[row]);
+        require(rows.size() == 8, "scheduling fixture lost stream rows");
+        kshark_trace_histo histo{};
+        ksmodel_init(&histo);
+        const auto startTime = rows.front()->ts - 4000;
+        ksmodel_set_bining(&histo, 256, startTime, startTime + 256 * 4000);
+        ksmodel_fill(&histo, store->rows(), store->size());
+        KsPlot::Graph task;
+        task.setModelPtr(&histo);
+        task.setHeight(32);
+        using Interval = std::tuple<int, int, int>;
+        const auto check = [&](int pid, std::vector<Interval> expected) {
+            KsPlot::PlotObjList shapes;
+            KsCppArgV args{&histo, &task, &shapes};
+            for (auto *handler = stream->draw_handlers; handler; handler = handler->next)
+                handler->draw_func(args.toC(), streamId, pid, KSHARK_TASK_DRAW);
+            std::vector<Interval> actual;
+            for (auto *shape : shapes) {
+                const std::unique_ptr<KsPlot::PlotObject> owned(shape);
+                const auto *box = dynamic_cast<LatencyBox *>(shape);
+                require(box && box->_data.size() == 2, "expected a scheduling latency box");
+                const auto start = std::find(rows.cbegin(), rows.cend(), box->_data[0]->entry);
+                const auto end = std::find(rows.cbegin(), rows.cend(), box->_data[1]->entry);
+                require(start != rows.cend() && end != rows.cend(), "scheduler interval used another stream's event");
+                actual.emplace_back(int(start - rows.cbegin()), int(end - rows.cbegin()), box->_color.g() ? 1 : 0);
+            }
+            std::sort(actual.begin(), actual.end());
+            require(actual == expected, "native scheduler drew the wrong wakeup or runnable intervals");
+        };
+        check(42, {{2, 3, 1}, {4, 5, 0}, {6, 7, 0}});
+        check(43, {{3, 4, 0}, {5, 6, 0}});
+        check(99, {});
+        ksmodel_clear(&histo);
+    };
+    verifyStream(store->rows()[0]->stream_id);
+    window.appendDataFile(file);
+    require(store->size() == 16, "could not append the scheduling fixture");
+    for (int streamId : KsUtils::getStreamIdList(context))
+        verifyStream(streamId);
+    store->reload();
+    require(store->size() == 16, "could not reload the scheduling fixture");
+    for (int streamId : KsUtils::getStreamIdList(context))
+        verifyStream(streamId);
+    qInfo("PASS native scheduling intervals: original wake/runnable endpoints and stream identity after append and reload");
 }
 
 #ifdef KS_HAS_TRACE_DETAILS
@@ -9333,6 +9400,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     const bool append = mode.endsWith(QStringLiteral("-append"));
     const bool wait = mode.endsWith(QStringLiteral("-wait-session")) || mode.endsWith(QStringLiteral("-wait-append"));
     const bool deepStack = mode.contains(QStringLiteral("-stack-"));
+    const bool directCalls = mode.contains(QStringLiteral("-callees-"));
     const auto presetCase = qEnvironmentVariable("FG_TEST_SESSION_PRESET");
     const bool testSessionPreset = !wait && !append && !presetCase.isEmpty();
     auto *preset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
@@ -9342,7 +9410,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
     auto *readingTabs = window.findChild<QTabWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-summary-tabs"
                                                                              : "funcgraph-function-details-overview-tabs"));
     auto *readingPage = window.findChild<QWidget *>(QString::fromLatin1(wait ? "funcgraph-wait-details-events"
-        : append || deepStack ? "funcgraph-call-stack-page" : "funcgraph-function-details-source-page"));
+        : directCalls ? "funcgraph-direct-calls-page" : append || deepStack ? "funcgraph-call-stack-page" : "funcgraph-function-details-source-page"));
     require(readingTabs && readingPage, "missing the compact inspection reading pane");
     auto *stack = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-stack"));
     auto *stackRange = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-range"));
@@ -9357,8 +9425,37 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
         require(stack->isVisible() && older->isEnabled() && newer->isEnabled() && stackPosition() == position,
                 "workspace did not resume the original stack page and scroll position");
     };
-    const ssize_t inspectionRow = deepStack ? 1023 : wait ? 2 : 71, taskRow = wait ? 0 : inspectionRow;
-    const ssize_t eventRow = 0, finalRow = deepStack ? 2047 : wait ? 3 : 74;
+    auto *callees = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-direct-calls"));
+    auto *previousCallees = window.findChild<QPushButton *>(QStringLiteral("funcgraph-direct-calls-previous"));
+    auto *nextCallees = window.findChild<QPushButton *>(QStringLiteral("funcgraph-direct-calls-next"));
+    auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+    require(!directCalls || (callees && previousCallees && nextCallees && details), "missing Direct Calls workspace controls");
+    const auto calleeOffsets = [&] {
+        QJsonArray offsets;
+        for (auto block = callees->document()->begin(); block.isValid(); block = block.next()) {
+            for (auto item = block.begin(); !item.atEnd(); ++item) {
+                const auto href = item.fragment().charFormat().anchorHref();
+                if (href.isEmpty())
+                    continue;
+                bool ok = false;
+                const auto row = href.mid(sizeof("trace-call:") - 1).toLongLong(&ok);
+                require(href.startsWith(QStringLiteral("trace-call:")) && ok && row >= 0 && row < data->size() &&
+                        data->rows()[row]->stream_id == data->rows()[markers->markerAPos()]->stream_id && data->rows()[row]->pid == 42,
+                        "Direct Calls linked to the wrong recording or task");
+                offsets.append(QString::number(data->rows()[row]->offset));
+            }
+        }
+        return offsets;
+    };
+    const auto checkCallees = [&](const QJsonObject &position) {
+        waitFor([&] { return callees->isVisible() && calleeOffsets() == position.value(QStringLiteral("offsets")).toArray(); },
+                "workspace did not resume the exact Direct Calls page");
+        require(previousCallees->isEnabled() && nextCallees->isEnabled() &&
+                callees->verticalScrollBar()->value() == position.value(QStringLiteral("scroll")).toInt(),
+                "workspace lost the Direct Calls scroll or paging controls");
+    };
+    const ssize_t inspectionRow = directCalls ? 0 : deepStack ? 1023 : wait ? 2 : 71, taskRow = wait ? 0 : inspectionRow;
+    const ssize_t eventRow = directCalls ? 9001 : 0, finalRow = directCalls ? 27142 : deepStack ? 2047 : wait ? 3 : 74;
     const int depthLimit = wait ? 0 : 1;
     if (append || mode.startsWith(QStringLiteral("write-"))) {
         window.loadDataFile(trace);
@@ -9380,7 +9477,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
         waitFor([&] { return readingTabs->indexOf(readingPage) >= 0; }, "inspection did not enter the compact layout");
         readingTabs->setCurrentWidget(readingPage);
         require(readingPage->isVisible(), "failed to select a detail subpage before saving");
-        QJsonObject savedStack;
+        QJsonObject savedStack, savedCallees;
         if (deepStack) {
             for (int step = 0; step < 3; ++step) {
                 require(older->isEnabled(), "not enough recorded stack pages");
@@ -9391,6 +9488,46 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             waitFor([&] { return scroll->maximum() > 2; }, "the saved stack page could not scroll");
             scroll->setValue(scroll->maximum() / 3);
             savedStack = stackPosition();
+        }
+        if (directCalls) {
+            waitFor([&] { return nextCallees->isEnabled(); }, "could not find the first complete Direct Calls page");
+            nextCallees->click();
+            QJsonArray offsets;
+            for (ssize_t index = 32; index < 64; ++index)
+                offsets.append(QString::number(data->rows()[2 * index + 18003]->offset));
+            waitFor([&] { return calleeOffsets() == offsets && nextCallees->isEnabled(); }, "could not find the tied calls on page two");
+            auto *scroll = callees->verticalScrollBar();
+            waitFor([&] { return scroll->maximum() > 2; }, "page two could not scroll");
+            scroll->setValue(scroll->maximum() / 3);
+            savedCallees = {{QStringLiteral("offsets"), offsets}, {QStringLiteral("scroll"), scroll->value()}};
+            if (!append) {
+                auto *tabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
+                require(tabs && tabs->currentIndex() != 0, "the inspection tab is not active");
+                tabs->setCurrentIndex(0);
+                const auto originalTask = task->currentData();
+                const auto originalRange = std::make_pair(histo->min, histo->max);
+                const auto peer = task->findData(QVariantList{data->rows()[0]->stream_id, 51});
+                require(peer >= 0, "missing peer task");
+                const auto switchBack = [&] {
+                    task->setCurrentIndex(peer);
+                    waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "peer task did not index");
+                    task->setCurrentIndex(task->findData(originalTask));
+                    waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "original task did not return");
+                    require(view->isVisible() && !details->isVisible() && callees->document()->isEmpty(), "task switch rendered hidden Direct Calls");
+                    window.showTraceDetailsTab(details);
+                };
+                switchBack();
+                const auto pending = callees->toPlainText();
+                require(pending.contains(QStringLiteral("Restoring page 2")), "sparse restoration did not yield with the intended page");
+                tabs->setCurrentIndex(0);
+                QTest::qWait(25);
+                require(callees->toPlainText() == pending, "hidden restoration finished in the background");
+                switchBack();
+                checkCallees(savedCallees);
+                require(view->selectedRow() == eventRow && markers->markerAPos() == eventRow && markers->markerBPos() == finalRow &&
+                        originalRange == std::make_pair(histo->min, histo->max), "task switch moved Events, A/B, or the timeline range");
+                tabs->setCurrentIndex(0);
+            }
         }
         if (testSessionPreset) {
             waitFor([&] { return preset->findData(QStringLiteral("beta")) >= 0; }, "preset list did not load before saving");
@@ -9411,7 +9548,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             const auto range = std::make_pair(histo->min, histo->max);
             const auto filters = view->localFilters();
             window.appendDataFile(trace);
-            require(data->size() == 2 * (finalRow + 1) && data->rowOf(inspected) > inspectionRow,
+            require(data->size() == 2 * (finalRow + 1) && (directCalls ? data->rowOf(event) > eventRow : data->rowOf(inspected) > inspectionRow),
                     "appended trace must interleave original rows and keep their identities");
             waitFor([&] { return title->isVisible() && title->text() == titleText && badge->text() == badgeText &&
                                  task->currentData() == chosenTask; },
@@ -9420,6 +9557,8 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
                     "append switched the reading subpage");
             if (deepStack)
                 checkStack(savedStack);
+            if (directCalls)
+                checkCallees(savedCallees);
             require(cpu->currentData() == chosenCpu &&
                     depth->currentData().toInt() == depthLimit && !graph->cpuTracksExpanded(),
                     "append changed the FuncGraph filters or expanded CPU tracks");
@@ -9439,7 +9578,6 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
                 entryAction->trigger();
             }
             require(view->selectedRow() == data->rowOf(inspected), "details opened the wrong event after append");
-            auto *details = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
             require(details && view->isVisible() && !details->isVisible(), "original event did not leave Events in front");
             window.appendDataFile(trace);
             require(data->size() == 3 * (finalRow + 1), "could not append while reading Events");
@@ -9448,6 +9586,8 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
                     "restoring a hidden inspection switched away from Events");
             if (deepStack)
                 require(stack->document()->isEmpty(), "append rendered a hidden stack");
+            if (directCalls)
+                require(callees->document()->isEmpty(), "append rendered hidden Direct Calls");
             window.showTraceDetailsTab(details);
             require(readingTabs->currentWidget() == readingPage && readingPage->isVisible() && title->text() == titleText,
                     "returning from Events did not reopen the restored reading subpage");
@@ -9455,6 +9595,8 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
                 checkStack(savedStack);
                 qInfo("PASS appending preserves the deep stack page and scroll, including while Events is in front");
             }
+            if (directCalls)
+                checkCallees(savedCallees);
             qInfo("PASS FuncGraph append: preserved exact %s inspection, detail subpage, task filters, Events, A/B and range",
                   wait ? "wait" : "call");
             window.close();
@@ -9465,6 +9607,8 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             {QStringLiteral("min"), QString::number(histo->min)}, {QStringLiteral("max"), QString::number(histo->max)}};
         if (deepStack)
             state.insert(QStringLiteral("stack"), savedStack);
+        if (directCalls)
+            state.insert(QStringLiteral("callees"), savedCallees);
         require(expected.open(QIODevice::WriteOnly) && expected.write(QJsonDocument(state).toJson()) > 0,
                 "could not record the expected session state");
     } else {
@@ -9488,6 +9632,11 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             return;
         }
         const auto nativeRange = QString::number(histo->min) + QStringLiteral("–") + QString::number(histo->max);
+        if (directCalls) {
+            waitFor([&] { return !graph->taskExtensionRect().isEmpty(); }, "restored task did not index");
+            require(view->isVisible() && !details->isVisible() && callees->document()->isEmpty(), "session rendered hidden Direct Calls");
+            window.showTraceDetailsTab(details);
+        }
         waitFor([&] { return title->isVisible() && title->text() == state.value(QStringLiteral("title")).toString() &&
                              badge->text() == state.value(QStringLiteral("badge")).toString(); },
                 "session did not restore the inspected call or wait and details page");
@@ -9497,6 +9646,8 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             checkStack(state.value(QStringLiteral("stack")).toObject());
             qInfo("PASS restarting and saving again before indexing preserves the deep stack page and scroll");
         }
+        if (directCalls)
+            checkCallees(state.value(QStringLiteral("callees")).toObject());
         require(!graph->cpuTracksExpanded() && cpuTracks->isEnabled() && !cpuTracks->isChecked(),
                 "session did not restore the collapsed CPU tracks");
         const int inspectedPid = wait ? 42 : data->rows()[taskRow]->pid;
@@ -9717,14 +9868,16 @@ done
     }
     SmokeApplication app(argc, argv);
 #ifdef KS_HAS_SESSION_EXTENSIONS
-    if (optionArg == "--funcgraph-append" || optionArg == "--funcgraph-wait-append" || optionArg == "--funcgraph-stack-append") {
+    if (optionArg == "--funcgraph-append" || optionArg == "--funcgraph-wait-append" || optionArg == "--funcgraph-stack-append" ||
+        optionArg == "--funcgraph-callees-append") {
         verifyFuncGraphSession(QString::fromLocal8Bit(optionArg), QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[1]));
         return 0;
     }
 #endif
     if (recentChild) {
 #ifdef KS_HAS_SESSION_EXTENSIONS
-        if (optionArg.endsWith("-funcgraph-session") || optionArg.endsWith("-wait-session") || optionArg.endsWith("-stack-session")) {
+        if (optionArg.endsWith("-funcgraph-session") || optionArg.endsWith("-wait-session") || optionArg.endsWith("-stack-session") ||
+            optionArg.endsWith("-callees-session")) {
             verifyFuncGraphSession(QString::fromLocal8Bit(optionArg.mid(sizeof("--recent-traces=") - 1)),
                                    QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[1]));
             return 0;
@@ -9735,7 +9888,7 @@ done
         return 0;
     }
     if (optionArg == "--recent-traces" || optionArg == "--funcgraph-session" || optionArg == "--funcgraph-wait-session" ||
-        optionArg == "--funcgraph-stack-session") {
+        optionArg == "--funcgraph-stack-session" || optionArg == "--funcgraph-callees-session") {
         const auto suffix = optionArg == "--funcgraph-session" ? QStringLiteral("-funcgraph-session")
             : QString::fromLatin1(optionArg.mid(sizeof("--funcgraph") - 1));
         const QStringList modes = optionArg != "--recent-traces"
@@ -9884,6 +10037,11 @@ done
         }
         if (option == QStringLiteral("--dense-waits")) {
             verifyDenseWaits(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--native-scheduling")) {
+            verifyNativeScheduling(window, QString::fromLocal8Bit(argv[2]));
             window.close();
             return;
         }
