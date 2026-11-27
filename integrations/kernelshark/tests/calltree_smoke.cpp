@@ -60,6 +60,7 @@
 #include <QUrl>
 
 #include "KsMainWindow.hpp"
+#include "KsPlugins.hpp"
 #include "../preset.hpp"
 
 class SourceUrlReceiver : public QObject {
@@ -338,7 +339,100 @@ void expandTask(KsMainWindow &window, const kshark_entry *entry, int timeoutMs =
     expandTask(window, entry->stream_id, entry->pid, timeoutMs);
 }
 
+void verifyNativeIntervals()
+{
+    kshark_trace_histo histo{};
+    histo.n_bins = 16;
+    histo.bin_size = 1000;
+    histo.min = 1000;
+    histo.max = 17000;
+
+    for (const int count : {2, 512}) {
+        struct Events {
+            std::vector<kshark_entry> entries;
+            std::vector<kshark_data_field_int64> fields;
+            std::vector<kshark_data_field_int64 *> rows;
+
+            explicit Events(int count) : entries(2 * count + 3), fields(entries.size()), rows(entries.size())
+            {
+                for (size_t index = 0; index < rows.size(); ++index) {
+                    fields[index].entry = &entries[index];
+                    rows[index] = &fields[index];
+                }
+            }
+
+            void fill(int count, int64_t first, int64_t second, int64_t edge, bool selectEdge)
+            {
+                entries.front().ts = 900;
+                fields.front().field = 1;
+                for (int offset = 0; offset < count; ++offset) {
+                    entries[1 + offset].ts = first;
+                    entries[1 + count + offset].ts = second;
+                    fields[1 + offset].field = fields[1 + count + offset].field = (offset % 2 == 0);
+                }
+                entries[1 + 2 * count].ts = edge;
+                fields[1 + 2 * count].field = selectEdge;
+                entries.back().ts = 17100;
+                fields.back().field = 1;
+            }
+
+            kshark_data_container container()
+            {
+                const auto size = ssize_t(rows.size());
+                return {rows.data(), size, size, true};
+            }
+        } starts(count), ends(count);
+        starts.fill(count, 1100, 8100, 8190, false);
+        ends.fill(count, 5100, 16900, histo.max, true);
+        auto startData = starts.container();
+        auto endData = ends.container();
+        KsPlot::PlotObjList shapes;
+        KsCppArgV args{&histo, nullptr, &shapes};
+        int checks = 0;
+        const auto isApplicable = [&](kshark_data_container *events, ssize_t row) {
+            ++checks;
+            return events->data[row]->field != 0;
+        };
+        using Endpoints = std::pair<kshark_data_field_int64 *, kshark_data_field_int64 *>;
+        std::vector<Endpoints> intervals;
+        std::vector<std::vector<int>> bins;
+        const auto record = [&](auto, auto positions, auto data, auto, auto) -> KsPlot::PlotObject * {
+            intervals.emplace_back(data.at(0), data.at(1));
+            bins.push_back(std::move(positions));
+            return nullptr;
+        };
+        eventFieldIntervalPlot(&args, &startData, isApplicable, &endData, isApplicable, record, {0, 255, 0}, -1);
+        require(bins == std::vector<std::vector<int>>{{0, 4}, {7, 15}} &&
+                    intervals == std::vector<Endpoints>{{starts.rows[count - 1], ends.rows[count - 1]},
+                                                        {starts.rows[2 * count - 1], ends.rows[2 * count + 1]}},
+                "native interval bins changed the last matching event, tied endpoint, or right boundary");
+        require(checks < 64, "native interval plotting scanned redundant events after finding the last match in a bin");
+    }
+    qInfo("PASS native intervals: sparse and dense bins, exact tied endpoints, clipped window and bounded predicate calls");
+}
+
 struct IndexTiming { double firstFrameMs, longestGapMs; };
+
+#ifdef KS_HAS_TASK_TIMELINE_POSITIONED_LAYOUT
+class IndexPaintProbe : public QObject {
+public:
+    bool paintedOffscreen = false;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Paint) {
+            auto *graph = static_cast<KsGLWidget *>(watched);
+            const int top = graph->taskExtensionTop();
+            const int relativeTop = top - graph->y();
+            if (top >= 0 && (relativeTop >= graph->QWidget::height() ||
+                    relativeTop + graph->taskExtensionHeight() <= 0))
+                paintedOffscreen = true;
+        }
+        return false;
+    }
+};
+#endif
 
 IndexTiming measureTaskExpansion(KsMainWindow &window, int stream, int pid)
 {
@@ -370,6 +464,10 @@ IndexTiming measureTaskExpansion(KsMainWindow &window, int stream, int pid)
     });
     auto *application = static_cast<SmokeApplication *>(qApp);
     application->profileNotifications = qEnvironmentVariableIsSet("FG_TEST_INDEX_NOTIFICATIONS");
+#ifdef KS_HAS_TASK_TIMELINE_POSITIONED_LAYOUT
+    IndexPaintProbe indexPaint;
+    graph->installEventFilter(&indexPaint);
+#endif
     indexing.start();
     heartbeat.start();
     expandTask(window, stream, pid, 60000);
@@ -377,6 +475,9 @@ IndexTiming measureTaskExpansion(KsMainWindow &window, int stream, int pid)
     QObject::disconnect(swap);
     QObject::disconnect(firstPaint);
     application->profileNotifications = false;
+#ifdef KS_HAS_TASK_TIMELINE_POSITIONED_LAYOUT
+    require(!indexPaint.paintedOffscreen, "first task expansion painted the lanes' offscreen layout before scrolling to them");
+#endif
     return {firstFrame / 1.e6, longestGap / 1.e6};
 }
 
@@ -395,6 +496,17 @@ void verifyDenseWaits(KsMainWindow &window)
     const auto span = rows[data->size() - 1]->ts - start;
     const int64_t nsPerBin = std::max<int64_t>(128, ((span + bins * 128 - 1) / (bins * 128)) * 128);
     showRange(graph, start, start + bins * nsPerBin);
+    constexpr int samples = 21;
+    std::array<qint64, samples> nativeTimings;
+    for (auto &sample : nativeTimings) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        graph->render();
+        sample = elapsed.nsecsElapsed();
+    }
+    std::sort(nativeTimings.begin(), nativeTimings.end());
+    qInfo("Dense native track preparation: p50 %.3f ms, p90 %.3f ms",
+          nativeTimings[samples / 2] / 1e6, nativeTimings[samples * 9 / 10] / 1e6);
     const auto plot = graph->taskExtensionRect();
     require(histo->bin_size == nsPerBin && span >= nsPerBin * 2, "fixture is too short for the benchmark");
     auto *cpus = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
@@ -416,7 +528,6 @@ void verifyDenseWaits(KsMainWindow &window)
     QImage frame(plot.right() + 1, plot.bottom() + 1, QImage::Format_ARGB32_Premultiplied);
     for (int cpuFilter : {-1, 0, 1}) {
         verifyCounts(cpuFilter);
-        constexpr int samples = 21;
         std::array<qint64, samples> timings;
         for (auto &sample : timings) {
             QPainter painter(&frame);
@@ -8487,6 +8598,10 @@ void verifyTraceDrop(KsMainWindow &window, const QString &trace)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && QByteArray(argv[1]) == "--native-intervals") {
+        verifyNativeIntervals();
+        return 0;
+    }
     require(argc == 4, "usage: calltree-smoke PLUGIN TRACE.dat SCHED-ONLY.dat|--event-table-keys|--inspect-event|--inspect-wait|--inspect-tree|--find-calls|--compact-toolbar|--dense-search|--dense-tree|--task-picker|--large-catalog|--task-first-switch=PID|--task-revisit[=PID]|--task-revisit-baseline=PID|--task-revisit-oversized=PID|--time-ruler|--cursor-time|--zoom-precision|--clone-label|--cramped-labels|--tied-calls|--dense-calls|--dense-waits|--deep-paint|--pointer-hover|--all-levels=N|--stack-reading|--direct-calls|--late-task|--latest-args|--details-sizing|--function-details=recorded|missing|preset|scheduling|no-scheduling|--reschedule-markers=recorded|unmarked|grouped|--wait-pixel|--wait-details=recorded|missing");
     QTemporaryDir settings;
     require(settings.isValid(), "failed to create temporary settings directory");
@@ -8722,6 +8837,25 @@ done
         }
         if (option == QStringLiteral("--dense-waits")) {
             verifyDenseWaits(window);
+            window.close();
+            return;
+        }
+        if (option.startsWith(QStringLiteral("--measure-task-expansion="))) {
+            const auto *data = window.traceDataStore();
+            const int pid = option.section(QLatin1Char('='), 1).toInt();
+            require(data->size() > 0 && pid > 0, "expected a recording and a positive PID");
+            const auto timing = measureTaskExpansion(window, data->rows()[0]->stream_id, pid);
+            qInfo("PASS task expansion PID %d in %zd records: first frame %.1f ms, longest UI heartbeat gap %.1f ms",
+                  pid, data->size(), timing.firstFrameMs, timing.longestGapMs);
+            if (const auto path = qEnvironmentVariable("FG_TEST_EXPANSION_FRAME"); !path.isEmpty()) {
+                auto *graph = window.graphPtr()->glPtr();
+                const auto frame = graph->grabFramebuffer();
+                const auto plot = graph->taskExtensionRect();
+                const auto ratio = graph->devicePixelRatioF();
+                const auto region = QRectF(plot.topLeft() * ratio, QSizeF(plot.size()) * ratio).toAlignedRect();
+                require(!region.isEmpty() && frame.copy(region.intersected(frame.rect())).save(path),
+                        "could not save the expanded task lanes");
+            }
             window.close();
             return;
         }

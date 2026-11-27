@@ -5980,10 +5980,11 @@ private:
             const bool ready = indexed && (!lanes.empty() || !waits.spans.empty());
             findAction->setEnabled(ready);
             reportAction->setEnabled(ready);
-            applyLayout();
             if (indexed) {
                 const auto view = taskViews.constFind(qMakePair(stream, pid));
-                revealTaskLanes(view == taskViews.cend() ? nullptr : &*view);
+                applyLayout([&] { revealTaskLanes(view == taskViews.cend() ? nullptr : &*view); });
+            } else {
+                applyLayout();
             }
             return;
         }
@@ -6181,8 +6182,7 @@ private:
         if (!graph->_streamPlots.value(stream)._taskList.contains(pid))
             traceGraph->addTaskPlot(stream, pid);
 #endif
-        applyLayout();
-        revealTaskLanes(view);
+        applyLayout([&] { revealTaskLanes(view); });
 #ifdef KS_HAS_SESSION_EXTENSIONS
         finishSessionInspection();
 #endif
@@ -6204,7 +6204,7 @@ private:
         return requested == allLevels ? available : std::min(available, requested);
     }
 
-    void applyLayout()
+    void applyLayout(const std::function<void()> &positionScroll = {})
     {
         invalidateHits();
         const bool showTracks = enabled && indexed && !loading && (!lanes.empty() || !waits.spans.empty());
@@ -6214,7 +6214,13 @@ private:
 #ifdef KS_HAS_STABLE_TASK_TIMELINE_SURFACE
         host->setTaskTimelineSurface(enabled);
 #endif
+#ifdef KS_HAS_TASK_TIMELINE_POSITIONED_LAYOUT
+        host->updateGeomAndPosition(positionScroll);
+#else
         host->updateGeom();
+        if (positionScroll)
+            positionScroll();
+#endif
         graph->QWidget::update();
 #ifdef KS_HAS_TRACE_DETAILS
         updateInspectionFilterHint();
@@ -6308,9 +6314,17 @@ private:
 
         const auto deviceTop = plot.top() * ratio;
         const auto phase = deviceTop - std::floor(deviceTop);
+        const auto drawRaster = [&](const RasterFrame &frame) {
+            const QPointF origin(0, plot.top() + frame.top);
+#ifdef KS_HAS_NATIVE_TASK_RASTER
+            if (graph->drawTaskRaster(painter, origin, frame.image))
+                return;
+#endif
+            painter->drawImage(origin, frame.image);
+        };
         for (const auto &frame : qAsConst(rasterFrames)) {
             if (frame.phase == phase) {
-                painter->drawImage(QPointF(0, plot.top() + frame.top), frame.image);
+                drawRaster(frame);
                 return;
             }
         }
@@ -6349,7 +6363,7 @@ private:
         raster.end();
         rasterPixels += pixels;
         rasterFrames.push_back({std::move(layer), top, phase});
-        painter->drawImage(QPointF(0, plot.top() + top), rasterFrames.back().image);
+        drawRaster(rasterFrames.back());
     }
 
     void paintSlices(QPainter *painter, const QRect &plot, int firstLane, int endLane)

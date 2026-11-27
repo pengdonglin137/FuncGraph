@@ -74,3 +74,7 @@
 0074-focus-start-page-recent-recordings.patch
 0075-add-timeline-toolbar-action-extension.patch
 0076-share-pointer-and-delta-on-narrow-timelines.patch
+0077-skip-redundant-native-interval-events.patch
+0078-merge-sorted-runs-in-plugin-data.patch
+0079-position-task-timeline-before-first-paint.patch
+0080-submit-task-raster-as-native-texture.patch

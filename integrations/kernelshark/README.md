@@ -469,7 +469,13 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/plugin/
 
 验证等待阶段共用像素时不会误跳转：生成 `container(sched=True, sched_only=True, blocked_reason=True)`，使用 `--wait-pixel`。再用 `wake_at_switch_out=True` 生成同时间戳样本，用同一选项验证缩放上限处的阶段菜单。
 
-验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮。它分别报告任务展开至首帧的耗时、这段时间内 UI 定时器回调的最长间隔，以及仅 Off-CPU 栅格绘制的 p50 和 p90。 `--dense-waits` verifies phase counts, CPU filtering and selection, and reports first-frame latency, the longest UI timer gap and separate raster-only timings.
+验证密集 Off-CPU 轨道：生成 `container(sched=True, sched_only=True, dense_wait_pages=12000)` 并使用 `--dense-waits`。样本含 120 万条调度事件，测试验证缩放后的阶段计数、CPU 筛选和选中高亮。它分别报告任务展开至首帧的耗时、UI 定时器回调的最长间隔、原生轨道准备耗时和 Off-CPU 栅格绘制耗时。 `--dense-waits` verifies phase counts, CPU filtering and selection. It reports first-frame latency, the longest UI timer gap, native track preparation, and separate Off-CPU raster timings.
+
+`"$ks/plugin/calltree-smoke" --native-intervals` 不需要图形界面，可检查原生调度叠层在稀疏和密集像素下的区间端点是否一致，包括时间相同的事件和可见窗口的右边界。 Run this check without a display to verify native scheduling intervals retain the exact events at tied timestamps and the viewport's right edge without rescanning dense pixels.
+
+用 `--measure-task-expansion=PID` 可以对其他追踪测量首次展开和 UI 最长停顿，并检查首帧绘制前已滚动到任务轨道；任务需来自第一条记录且有完整调用或等待区间。 `--measure-task-expansion=PID` measures the cold first frame and longest UI timer gap and checks that scrolling reaches the task lanes before painting. Pick a task from the first stream with complete calls or waits.
+
+设置 `FG_TEST_EXPANSION_FRAME=/path/to/lanes.png` 可保存可见的任务轨道，便于对照不同 DPI 或渲染器的像素。 Set this variable to capture the visible task lanes when comparing scale factors or renderers.
 
 同一密集样本用 `--dense-event-filters` 测量原生筛选，用 `--dense-local-event-filters` 测量 Events 的 CPU、类型及叠加筛选。本地测试分开报告打开记录的用时、首次应用筛选的用时和重复切换的 p50；筛选计时包含 Qt 视图刷新，并检查原始行、阅读位置、时间轴和 A/B。
 
