@@ -2411,6 +2411,7 @@ function openDetail(html, fillContent, sliceIndex = null, dense = null, initialS
 }
 function hideDetail() {
     AN.waitPhase = null;
+    AN.locatedWait = null;
     childListReturn = null;
     rangeJob = null;
     rangeCsvJob = null;
@@ -4035,7 +4036,7 @@ if (noteCount) {
 }
 else elNotesButton.hidden = true;
 syncToolbar();
-if (!WAKES.length) tlRoot.querySelector('[data-ov=wk]').classList.add('na');
+if (!WAKES.length && !READY.length) tlRoot.querySelector('[data-ov=wk]').classList.add('na');
 if (!D.caps.retval && !USER_ERRORS.size) tlRoot.querySelector('[data-ov=err]').classList.add('na');
 new MutationObserver(() => { palette(); draw(); scheduleDistHistogram(); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -4125,12 +4126,7 @@ return { resize: () => {
             showWaitChain(off, 0, phase);
             if (!ov.off || !displayWait(off) || track.hidden) {
                 toast('The selected wait is hidden by the Timeline display settings.');
-            } else {
-                if (track.collapsed) { track.collapsed = false; layout(); }
-                const top = track.y + HDR + offRow(off) * ROW;
-                if (top < elScroll.scrollTop || top + ROW > elScroll.scrollTop + H)
-                    elScroll.scrollTop = Math.max(0, top - H / 3);
-            }
+            } else revealWaitRow(off);
             draw();
         } else if (!document.getElementById('fgSelectionNotice')) toast('The selected wait is not present in this report.');
     }

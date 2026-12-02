@@ -85,10 +85,11 @@ class BrowserSmokeTest(unittest.TestCase):
         model = re.search(r'<script type="application/json" id="tlData">(.*?)</script>', template, re.S)
         data = json.loads(model[1])
         wait = data['offcpu'][0]
-        track, start, end = wait[:3]
-        wake_time = start + (end - start) // 2
+        track, start = wait[:2]
+        wake_time, end = start + 2000, start + 6000
+        wait[2] = end
         data.update(initial_range=[start, end], offcpu=[wait, [*wait[:1], end, end + 1000, *wait[3:]]],
-                    wakeups=[[track, wake_time, track, 0, -1, 0]])
+                    wakeups=[[track, start, track, 0, -1, 0]], wake_ready=[[wake_time, track, 0]])
         baseline = None
         for case, (selection, label) in enumerate(((None, None), ([0, 'off-cpu'], 'Switch-out → wakeup'),
                                                     ([0, 'runnable'], 'Wakeup → resume'), ([-1, 'runnable'], None))):
@@ -104,7 +105,8 @@ class BrowserSmokeTest(unittest.TestCase):
                 self.assertEqual(view, baseline)
                 phase = self.page.locator('.an-wait-phase')
                 if label:
-                    self.assertTrue(phase.inner_text().startswith(label + ' · '))
+                    expected = '2.000 us' if selection[1] == 'off-cpu' else '4.000 us'
+                    self.assertEqual(phase.inner_text(), label + ' · ' + expected)
                     self.page.locator('.an-wait-head .tl-close').click()
                     self.page.evaluate("async () => { await fgSwitchView('text'); await fgSwitchView('timeline'); }")
                 self.assertEqual(phase.count(), 0)
@@ -2725,7 +2727,7 @@ class BrowserSmokeTest(unittest.TestCase):
         durations = durations if durations is not None else [1000] * count
         data.update(n=count, mode=mode, strings=strings,
                     tasks=[dict(pid=1, comm='range-test', kind=0, cpu=0)],
-                    errs=[], chains=[], offcpu=[], resched=[], wakeups=[], irqoff=[],
+                    errs=[], chains=[], offcpu=[], resched=[], wakeups=[], wake_ready=[], irqoff=[],
                     sections=[], atomic=[], inline={}, sources={}, overhead=None)
         data['cols'] = dict(task=[0] * count, depth=[0] * count,
                             start=[start - (starts[index - 1] if index else 0)
@@ -3659,7 +3661,8 @@ class BrowserSmokeTest(unittest.TestCase):
         self.ev("fgNotifyFilter('', null)")
         self.assertTrue(self.page.locator('.tl-detail-title').inner_text().startswith('Wait chain'))
 
-    def open_wait_data(self, count=125, mode='abs', offcpu=None, wakeups=None, caps=None, task_names=None, task_kinds=None):
+    def open_wait_data(self, count=125, mode='abs', offcpu=None, wakeups=None, caps=None, task_names=None, task_kinds=None,
+                       wake_ready=None):
         self.ev("fgSwitchView('text')")
         self.page.reload()
         names = task_names or ['waiter', '<b>source</b>']
@@ -3671,13 +3674,83 @@ class BrowserSmokeTest(unittest.TestCase):
         wakes = wakeups if wakeups is not None else [
             [(index + 1) % len(tasks), record[2] - 100, record[0], 0, -1, index]
             for index, record in enumerate(records[:-1])]
-        extra = dict(tasks=tasks, offcpu=records, wakeups=wakes)
+        extra = dict(tasks=tasks, offcpu=records, wakeups=wakes, wake_ready=wake_ready or [])
         if caps is not None:
             extra['caps'] = caps
         self.open_range_data(['waiting_function'] * len(tasks), mode=mode,
                              durations=[max(count * 4000, 1000000)] * len(tasks),
                              columns={'task': list(range(len(tasks)))}, extra=extra)
         self.ev("() => { const probe = fgView('timeline').probe(); probe.wait(probe.TRACKS[0].off[0]); }")
+
+    def wait_point_at(self, timestamp):
+        return self.ev('''timestamp => {
+            const probe = fgView('timeline').probe(), wait = probe.TRACKS[0].off[0];
+            return probe.offXY([wait[0], timestamp, timestamp, ...wait.slice(3)]);
+        }''', timestamp)
+
+    def test_wait_chain_selects_measured_phase_and_exports_readiness_separately(self):
+        for requests, readiness, waker, latency in (
+                ([[1, 130000, 0, 0, -1, 0]], [[180000, 0, 0]], '2', '120000'),
+                ([], [[180000, 0, 0]], '', '120000'),
+                ([[1, 130000, 0, 0, -1, 0]], [], '2', '')):
+            with self.subTest(requests=bool(requests), readiness=bool(readiness)):
+                records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1 if requests else -1]]
+                self.open_wait_data(offcpu=records, wakeups=requests, wake_ready=readiness)
+                row = self.download_csv('[data-act=wait-csv]')[0]
+                self.assertEqual(row['waker_pid'], waker)
+                self.assertEqual(row['wake_time_ns'], '130000' if requests else '')
+                self.assertEqual(row['ready_time_ns'], '180000' if readiness else '')
+                self.assertEqual(row['wake_latency_ns'], latency)
+                self.page.locator('.an-wait-head .tl-close').click()
+                points = ((self.wait_point_at(140000), 'Switch-out → wakeup', '80.00 us'),
+                          (self.wait_point_at(240000), 'Wakeup → resume', '120.0 us'))
+                view = self.ev("fgView('timeline').probe().view()")
+                tip = self.page.locator('.tl-tip')
+                for point, label, duration in points:
+                    self.page.mouse.move(*point)
+                    tip.locator('.t-name').filter(has_text=label if readiness else 'Off-CPU (blocked)').wait_for(timeout=1500)
+                    self.assertEqual(tip.locator('.t-dur').inner_text(), duration if readiness else '200.0 us')
+                    total = tip.locator('.t-row').filter(has=self.page.get_by_text('whole wait', exact=True))
+                    if readiness:
+                        self.assertEqual(total.locator('.t-v').inner_text(), '200.0 us')
+                    else:
+                        self.assertEqual(total.count(), 0)
+                    source = tip.locator('.t-row').filter(has=self.page.get_by_text('wake request from', exact=True))
+                    if requests:
+                        self.assertIn('<b>source</b>', source.locator('.t-v').inner_text())
+                    else:
+                        self.assertEqual(source.count(), 0)
+                    self.assertFalse(self.page.locator('.tl-detail').is_visible())
+                self.assertEqual(self.ev("fgView('timeline').probe().view()"), view)
+                for point, label, duration in points:
+                    self.page.mouse.click(*point)
+                    phase = self.page.locator('.an-wait-phase')
+                    if readiness:
+                        self.assertEqual(phase.inner_text(timeout=1500), label + ' · ' + duration)
+                    else:
+                        self.assertEqual(phase.count(), 0)
+
+    def test_open_wait_shows_a_runnable_lower_bound_without_claiming_resume(self):
+        self.open_wait_data(offcpu=[[0, 100000, None, 1, 0, -1, 0, -1, 0, -1]],
+                            wakeups=[], wake_ready=[[180000, 0, 0]])
+        self.page.locator('.an-wait-head .tl-close').click()
+        tip = self.page.locator('.tl-tip')
+        self.page.mouse.move(*self.wait_point_at(140000))
+        tip.locator('.t-name').filter(has_text='Switch-out → wakeup').wait_for(timeout=1500)
+        self.assertEqual(tip.locator('.t-dur').inner_text(), '80.00 us')
+        point = self.wait_point_at(240000)
+        self.page.mouse.move(*point)
+        label = 'Wakeup → trace end'
+        tip.locator('.t-name').filter(has_text=label).wait_for(timeout=1500)
+        duration = tip.locator('.t-dur').inner_text()
+        self.assertRegex(duration, r'^≥ [0-9]')
+        self.assertIn('resume not recorded', tip.inner_text())
+        self.page.mouse.click(*point)
+        self.assertEqual(self.page.locator('.an-wait-phase').inner_text(), label + ' · ' + duration)
+        row = self.download_csv('[data-act=wait-csv]')[0]
+        self.assertEqual(row['end_status'], 'trace_end_lower_bound')
+        self.assertEqual(row['ready_time_ns'], '180000')
+        self.assertEqual(row['wake_latency_ns'], '')
 
     def test_wait_chain_escapes_task_names_and_keeps_observed_root_without_sched(self):
         self.open_wait_data(count=2, caps={'sched_events': False})
@@ -3895,17 +3968,105 @@ class BrowserSmokeTest(unittest.TestCase):
         self.page.locator('tr[data-wait="2"] button').press('Space')
         self.assertTrue(self.page.locator('.tl-detail.show').is_visible())
 
+    def test_wait_chain_jump_reveals_deep_row_and_keeps_its_outline(self):
+        records = [[0, 100000, 120000, 0, 0, -1, 0, 0, 0, 1],
+                   [1, 80000, 90000, 120, 0, -1, 1, 1, 0, -1]]
+        self.open_wait_data(offcpu=records, wakeups=[[1, 110000, 0, 0, -1, 0]])
+        target = self.page.locator('tr[data-wait="1"] button')
+        target.press('Enter')
+        point = self.ev("""() => {
+            const probe = fgView('timeline').probe();
+            return probe.offXY(probe.TRACKS[1].off[0]);
+        }""")
+        canvas = self.page.locator('.tl-canvas')
+        box = canvas.bounding_box()
+        self.assertGreater(point[1], box['y'])
+        self.assertLess(point[1], box['y'] + box['height'])
+        self.assertEqual(target.get_attribute('aria-current'), 'location')
+        self.assertTrue(target.evaluate('node => node === document.activeElement'))
+        self.page.mouse.move(*point)
+        self.page.mouse.move(1, 1)
+        paints_outline = '''async () => {
+            const api = fgView('timeline'), probe = api.probe();
+            const canvas = document.querySelector('.tl-canvas'), box = canvas.getBoundingClientRect();
+            const [clientX, clientY] = probe.offXY(probe.TRACKS[1].off[0]);
+            const localX = clientX - box.left, localY = clientY - box.top;
+            const ctx = canvas.getContext('2d'), stroke = ctx.strokeRect;
+            let outlined = false;
+            ctx.strokeRect = function (left, top, width, height) {
+                if (this.lineWidth === 2 && left <= localX && localX <= left + width && top <= localY && localY <= top + height)
+                    outlined = true;
+                return stroke.call(this, left, top, width, height);
+            };
+            try {
+                api.draw();
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                return outlined;
+            } finally { ctx.strokeRect = stroke; }
+        }'''
+        self.assertTrue(self.ev(paints_outline))
+        self.page.locator('.an-wait-head .tl-close').click()
+        self.assertFalse(self.ev(paints_outline))
+
+    def test_wait_chain_jump_explains_hidden_wait_without_changing_view(self):
+        records = [[0, 100000, 120000, 1, 0, -1, 1, 1, 0, 1],
+                   [1, 80000, 90000, 1, 0, -1, 0, 0, 0, -1]]
+        self.open_wait_data(offcpu=records, wakeups=[[1, 110000, 0, 0, -1, 0]])
+        target = self.page.locator('tr[data-wait="1"] button')
+        view = self.ev("fgView('timeline').probe().view()")
+        helpers.click_timeline_tool(self.page, '[data-ov=off]')
+        target.press('Enter')
+        self.page.locator('.tl-toast').filter(has_text='Turn on Off-CPU').wait_for(timeout=1500)
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), view)
+        self.assertIsNone(target.get_attribute('aria-current'))
+        helpers.click_timeline_tool(self.page, '[data-ov=off]')
+        helpers.open_timeline_tools(self.page)
+        self.page.locator('#tlDisplayCpu').select_option('1', timeout=1500)
+        self.page.locator('[data-act=options]').click()
+        target.press('Enter')
+        self.page.locator('.tl-toast').filter(has_text='All CPUs').wait_for(timeout=1500)
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), view)
+        self.assertEqual(self.page.locator('#tlDisplayCpu').input_value(), '1')
+        self.assertIsNone(target.get_attribute('aria-current'))
+
+    def test_wait_chain_jump_marks_the_same_row_after_paging_away_and_back(self):
+        self.open_wait_data(count=125)
+        next_page = self.page.get_by_role('button', name='Next page of waits')
+        previous = self.page.get_by_role('button', name='Previous page of waits')
+        current = self.page.locator('.an-wait-table [aria-current=location]')
+        next_page.press('Enter')
+        target = self.page.locator('tr[data-wait="124"] button')
+        target.press('Enter')
+        self.assertEqual(target.get_attribute('aria-current'), 'location')
+        view = self.ev("fgView('timeline').probe().view()")
+        previous.press('Enter')
+        self.assertEqual(current.count(), 0)
+        next_page.press('Enter')
+        self.assertEqual(current.count(), 1)
+        self.assertEqual(target.get_attribute('aria-current'), 'location')
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), view)
+
     def test_short_wait_chain_can_page_at_the_far_horizontal_edge(self):
         self.page.set_viewport_size({'width': 390, 'height': 844})
-        self.open_wait_data(count=125, task_names=['waiter_' * 64, 'waker_' * 64])
+        long_waker = 'waker_' * 64
+        self.open_wait_data(count=125, task_names=['waiter', long_waker])
         self.page.get_by_role('button', name='All columns').press('Enter')
-        scroll_left = self.assert_short_pane_controls_reachable(['[data-act=wait-next]'])
+        pane = self.page.locator('.tl-detail')
+        table = self.page.get_by_role('table', name='Wait chain')
+        geometry = '''element => ({left: element.scrollLeft, right: element.scrollWidth - element.clientWidth,
+            columns: [...element.querySelectorAll('.an-wait-table th')].map(col => col.getBoundingClientRect().width)})'''
+        self.assert_short_pane_controls_reachable(['[data-act=wait-next]'])
+        before = pane.evaluate(geometry)
+        self.assertEqual(before['left'], before['right'])
+        waker_cell = table.locator('tbody tr').first.locator('td').nth(3)
+        self.assertIn(long_waker, waker_cell.inner_text())
+        self.assertTrue(waker_cell.evaluate('cell => cell.scrollWidth <= cell.clientWidth + 1'))
         next_page = self.page.locator('[data-act=wait-next]')
         bounds = next_page.bounding_box()
         self.page.mouse.click(bounds['x'] + bounds['width'] / 2, bounds['y'] + bounds['height'] / 2)
         self.assertIn('101–125 of 125', self.page.locator('.an-wait-pager').inner_text())
         self.assertEqual(self.page.locator('tr[data-wait]').count(), 25)
-        self.assertEqual(self.ev("document.querySelector('.tl-detail').scrollLeft"), scroll_left)
+        self.assertEqual(pane.evaluate(geometry), before)
         previous = self.page.locator('[data-act=wait-prev]')
         self.assertTrue(previous.evaluate('''control => {
             const bounds = control.getBoundingClientRect();
@@ -3914,6 +4075,35 @@ class BrowserSmokeTest(unittest.TestCase):
         previous.press('Space')
         self.assertIn('1–100 of 125', self.page.locator('.an-wait-pager').inner_text())
         self.assertTrue(next_page.evaluate('node => node === document.activeElement'))
+        self.assertEqual(pane.evaluate(geometry), before)
+
+        pane.evaluate('element => { element.scrollLeft /= 2; }')
+        middle = pane.evaluate(geometry)
+        self.assertGreater(middle['left'], 0)
+        self.assertLess(middle['left'], middle['right'])
+        next_page.press('Enter')
+        self.assertEqual(pane.evaluate(geometry), middle)
+        self.assertTrue(previous.evaluate('node => node === document.activeElement'))
+
+    def test_wait_chain_keeps_horizontal_position_when_the_last_page_fits(self):
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.open_wait_data(count=101)
+        self.page.get_by_role('button', name='All columns').press('Enter')
+        pane = self.page.locator('.tl-detail')
+        position = 'element => [element.scrollLeft, element.clientWidth]'
+        pane.evaluate('element => { element.scrollLeft = element.scrollWidth; }')
+        before = pane.evaluate(position)
+        self.assertGreater(before[0], 0)
+        self.assertTrue(pane.evaluate('element => element.scrollHeight > element.clientHeight'))
+
+        self.page.get_by_role('button', name='Next page of waits').press('Enter')
+        self.assertEqual(self.page.locator('tr[data-wait]').count(), 1)
+        self.assertEqual(pane.evaluate(position), before)
+        self.assertFalse(pane.evaluate('element => element.scrollHeight > element.clientHeight'))
+
+        self.page.get_by_role('button', name='Previous page of waits').press('Enter')
+        self.assertEqual(self.page.locator('tr[data-wait]').count(), 100)
+        self.assertEqual(pane.evaluate(position), before)
 
     def test_wait_chain_reports_all_termination_reasons_and_gap_boundary(self):
         root = [0, 70000000, 80000000, 0, 0, -1, 0, 1, 0, -1]

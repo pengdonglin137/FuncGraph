@@ -372,7 +372,7 @@ class NativeRawTest(unittest.TestCase):
                     project = selection.raw_pid_selection(raw.FOCUS_MARKER, select_wait=True)
                     expected_rows = list(rows)
                     expected_records = raw.extract_wait_records(expected_rows)
-                    expected, stats = prefilter.apply(expected_rows, selection, wake_context=expected_records[3])
+                    expected, stats = prefilter.apply(expected_rows, selection)
                     actual = project(iter(rows))
                     self.assertEqual(actual, expected)
                     self.assertEqual(project.stats, stats)
@@ -529,7 +529,8 @@ class NativeRawTest(unittest.TestCase):
                 self.assertEqual('id="fgSelectionNotice"' in html, expected < 0)
                 if expected == 0:
                     self.assertEqual(data['offcpu'][expected][6:8], [0, 1])
-                    self.assertEqual(data['wakeups'][0][1], data['offcpu'][expected][1])
+                    self.assertEqual(data['wake_ready'][0], [data['offcpu'][expected][1], data['offcpu'][expected][0], expected])
+                    self.assertEqual(data['wakeups'], [])
                 if expected == 1:
                     self.assertFalse(any(wake[-1] == expected for wake in data['wakeups']))
 
@@ -748,8 +749,9 @@ class NativeRawTest(unittest.TestCase):
                 self.assertTrue(data['caps']['sched_events'])
                 self.assertEqual(data['n'], 2)
                 self.assertTrue(any(record[1:3] == [200, 250] for record in data['offcpu']))
-                self.assertEqual(len(data['wakeups']), 1)
-                self.assertEqual(data['wakeups'][0][1], 225)
+                self.assertEqual(data['wakeups'], [])
+                self.assertEqual(len(data['wake_ready']), 1)
+                self.assertEqual(data['wake_ready'][0][0], 225)
                 self.assertIn('D', data['strings'])
 
     def test_kvm_only_and_mixed_raw_keep_exact_events_and_separate_windows(self):

@@ -275,7 +275,7 @@ class SyntheticTest(unittest.TestCase):
         d = build(SYNTH_WAKE)
         self.check(d, 'abs')
         self.assertTrue(d['caps']['sched_waking'])
-        self.assertEqual(len(d['wakeups']), 1)                  # sched_wakeup from the IPI is ignored
+        self.assertEqual(len(d['wakeups']), 1)
         waker, ts, target, ctx, slc, off = d['wakeups'][0]
         self.assertEqual((d['tasks'][waker]['pid'], d['tasks'][target]['pid'], ctx), (21, 20, 0))
         self.assertEqual(self.name(d, slc), 'try_to_wake_up')
@@ -283,6 +283,21 @@ class SyntheticTest(unittest.TestCase):
         self.assertEqual(d['strings'][r[4]], 'anon_pipe_read')  # what cat was waiting in
         self.assertEqual(d['strings'][r[5]], 'S')
         self.assertEqual(r[9], waker)
+        self.assertEqual(d['wake_ready'], [[ts + 4000, target, off]])
+
+    def test_wakeup_only_is_not_attributed_to_the_recording_cpu(self):
+        data = build('\n'.join(line for line in SYNTH_WAKE.splitlines() if 'sched_waking:' not in line))
+        self.assertEqual(data['wakeups'], [])
+        self.assertEqual(len(data['wake_ready']), 1)
+        ready, target, index = data['wake_ready'][0]
+        self.assertEqual(data['tasks'][target]['pid'], 20)
+        self.assertEqual(data['offcpu'][index][9], -1)
+        self.assertEqual(data['offcpu'][index][2] - ready, 94000)
+
+    def test_request_without_wakeup_does_not_establish_readiness(self):
+        data = build('\n'.join(line for line in SYNTH_WAKE.splitlines() if 'sched_wakeup:' not in line))
+        self.assertEqual(len(data['wakeups']), 1)
+        self.assertEqual(data['wake_ready'], [])
 
     def test_overhead_correction(self):
         d = timeline.build_timeline(SYNTH_FULL.split('\n'), overhead=(1000, 100)).to_data()

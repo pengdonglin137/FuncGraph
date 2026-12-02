@@ -1,6 +1,6 @@
 /* FuncGraph Timeline: analysis panels (error summary, duration distribution, scheduling latency).
  * Shares the __tlBoot() scope; rendered into the detail area via openDetail(). */
-const AN = { kind: null, func: -1, off: null, errSort: 'count', latSort: 'dur' };
+const AN = { kind: null, func: -1, off: null, locatedWait: null, errSort: 'count', latSort: 'dur' };
 
 function matchOk(i) { return !textHits || textHits[i]; }
 const TASK_PAGE = 100;
@@ -60,6 +60,7 @@ function taskData() {
         for (const records of [D.resched, D.irqoff]) for (const record of records) observe(record[0], record[1], record[2], null);
         for (const section of D.sections || []) observe(section[0], section[2], section[3], null);
         for (const wake of WAKES) { observe(wake[0], wake[1], wake[1], null); observe(wake[2], wake[1], wake[1], null); }
+        for (const [time, target] of READY) observe(target, time, time, null);
         for (const chain of CHAINS) if (chain[0] >= 0 && chain[0] < N) taskFacts[sTask[chain[0]]].errors++;
     }
     if (!taskMatches || taskMatchBasis !== textHits) {
@@ -1607,7 +1608,7 @@ function* extendWaitChain(data, limit) {
         data.seen.add(index);
         data.next = null;
         if (!TIMED) { data.stop = ['no-timestamps', 'Timestamps are unavailable; temporal links cannot be inferred.']; break; }
-        if (!wake) { data.stop = ['wakeup-not-recorded', 'Wakeup not recorded for the last wait.']; break; }
+        if (!wake) { data.stop = ['wakeup-not-recorded', 'No wake request with a recorded source for the last wait.']; break; }
         if (wake[3] !== 0) { data.stop = ['interrupt-context', 'The last wakeup came from interrupt context.']; break; }
         if (waker.kind !== 0) { data.stop = ['non-task-context', 'The last waker was idle or a CPU-only track.']; break; }
         if (previous === undefined) previous = offBefore(waker, wake[1]);
@@ -1625,8 +1626,10 @@ function waitRows(data, start, end) {
         const step = data.steps[index], record = step.off, wake = step.wake;
         const open = OPEN_OFF.has(record), label = trackLabel(TRACKS[record[0]]);
         const who = wake ? esc(trackLabel(TRACKS[wake[0]])) + (wake[3] ? ' <span class="tl-pill ctx' + wake[3] + '">' + CTX_NAMES[wake[3]] + '</span>' : '') : '<span class="d">not recorded</span>';
-        const latency = wake && !open ? record[2] - wake[1] : null;
-        html += '<tr data-wait="' + OFF_IDX.get(record) + '"><td><button class="an-site-btn" title="' + esc(label) + '" aria-label="Show wait ' + (index + 1) + ': ' + esc(label) + '">' +
+        const ready = READY_OF_OFF.get(record);
+        const latency = ready != null && !open ? record[2] - ready : null;
+        const current = AN.locatedWait === record ? ' aria-current="location"' : '';
+        html += '<tr data-wait="' + OFF_IDX.get(record) + '"><td><button class="an-site-btn" title="' + esc(label) + '" aria-label="Show wait ' + (index + 1) + ': ' + esc(label) + '"' + current + '>' +
             (index + 1) + '. ' + esc(label) + '</button></td><td>' + (open ? '≥ ' : '') + fmtDur(record[2] - record[1]) + '</td><td>' +
             (record[4] >= 0 ? esc(S[record[4]]) : '') + (record[5] >= 0 ? ' <span class="d">[' + esc(S[record[5]]) + ']</span>' : '') +
             (record[10] >= 0 ? '<br><span class="d">Recorded: </span>' + esc(S[record[10]]) : '') +
@@ -1663,11 +1666,40 @@ function updateWaitPager(data) {
     else if (focused === previous && previous.disabled) next.focus({ preventScroll: true });
 }
 let waitAllColumns = false;
+function waitPhaseAt(off, time) {
+    const ready = READY_OF_OFF.get(off);
+    if (ready == null) return null;
+    return time >= ready && ready < off[2] ? 'runnable' : 'off-cpu';
+}
 function waitPhaseBounds(off, phase) {
     if (!phase) return null;
-    const wake = WAKE_OF_OFF.get(OFF_IDX.get(off))?.[1];
-    if (phase === 'runnable') return wake == null ? null : [wake, off[2], 'Wakeup → resume'];
-    return wake == null ? [off[1], off[2], 'Switch-out → resume'] : [off[1], wake, 'Switch-out → wakeup'];
+    const ready = READY_OF_OFF.get(off), open = OPEN_OFF.has(off);
+    if (phase === 'runnable') return ready == null ? null : {
+        start: ready, end: off[2], label: open ? 'Wakeup → trace end' : 'Wakeup → resume', lowerBound: open
+    };
+    return ready == null ? {
+        start: off[1], end: off[2], label: open ? 'Switch-out → trace end' : 'Switch-out → resume', lowerBound: open
+    } : {start: off[1], end: ready, label: 'Switch-out → wakeup', lowerBound: false};
+}
+function formatWaitDuration(start, end, lowerBound) {
+    return (lowerBound ? '≥ ' : '') + fmtDur(end - start);
+}
+function setLocatedWait(record, button = null) {
+    if (AN.locatedWait === record) return;
+    elDetail.querySelector('.an-wait-table [aria-current=location]')?.removeAttribute('aria-current');
+    AN.locatedWait = record;
+    button?.setAttribute('aria-current', 'location');
+}
+function revealWaitRow(record, wake = null) {
+    const track = TRACKS[record[0]], source = wake ? TRACKS[wake[0]] : null;
+    if (track.hidden || track.collapsed || source?.hidden || source?.collapsed) {
+        track.hidden = track.collapsed = false;
+        if (source) source.hidden = source.collapsed = false;
+        layout();
+    }
+    const top = track.y + HDR + offRow(record) * ROW;
+    if (top < elScroll.scrollTop || top + ROW > elScroll.scrollTop + H)
+        elScroll.scrollTop = Math.max(0, top - H / 3);
 }
 function showWaitChain(off, denseOff = 0, phase = null) {
     const sameWait = waitCache?.off === off;
@@ -1676,14 +1708,16 @@ function showWaitChain(off, denseOff = 0, phase = null) {
     AN.off = off;
     AN.denseOff = denseOff;
     AN.waitPhase = phase;
+    AN.locatedWait = null;
     if (!sameWait) waitCache = { off: off, steps: [], next: off, gap: null, seen: new Set(), page: 0, stop: null };
     const data = waitCache, label = trackLabel(TRACKS[off[0]]);
     const work = extendWaitChain(data, (data.page + 1) * WAIT_PAGE), busy = !work.next().done;
     const bounds = waitPhaseBounds(off, phase);
+    const waitLabel = off[8] ? 'preempted' : READY_OF_OFF.has(off) ? 'off-CPU' : 'blocked';
     let html = '<div class="tl-detail-head an-wait-head"><span class="tl-detail-title" title="' + esc(label) + '">Wait chain · ' + esc(label) + '</span>' +
         '<span class="an-wait-context">' +
-        (bounds ? pill('mute an-wait-phase', bounds[2] + ' · ' + fmtDur(bounds[1] - bounds[0])) : '') +
-        pill(off[8] ? 'warn' : 'mute', (off[8] ? 'preempted ' : 'blocked ') + (OPEN_OFF.has(off) ? '≥ ' : '') + fmtDur(off[2] - off[1])) +
+        (bounds ? pill('mute an-wait-phase', bounds.label + ' · ' + formatWaitDuration(bounds.start, bounds.end, bounds.lowerBound)) : '') +
+        pill(off[8] ? 'warn' : 'mute', waitLabel + ' ' + formatWaitDuration(off[1], off[2], OPEN_OFF.has(off))) +
         (off[4] >= 0 ? pill('mute an-wait-site', 'in ' + S[off[4]], S[off[4]]) : '') +
         (off[10] >= 0 ? pill('mute an-wait-site', 'recorded: ' + S[off[10]], S[off[10]]) : '') +
         (off[11] !== undefined ? pill('mute', off[11] ? 'I/O wait' : 'not I/O wait') : '') +
@@ -1698,7 +1732,7 @@ function showWaitChain(off, denseOff = 0, phase = null) {
             'No timestamps: temporal links unavailable · all tasks') + '</summary>' +
         '<div>Recorded wakeups identify who woke each task. Further rows are temporal candidates, not proven causal dependencies: ' +
         'the waker’s latest completed wait ending at most 50 ms before it woke the preceding task. “Link gap” is the time from that prior resume to the wakeup in the preceding row. ' +
-        'Wake latency is from wakeup to the recorded resume; ≥ marks a wait still open at trace end. ' +
+        'The wake request identifies the source; wake latency starts at the recorded wakeup (task runnable), not the request. ≥ marks a wait still open at trace end. ' +
         'All tasks are included, independently of the text filter and Overhead. Click a row or activate its task button to show it.</div></details></div>';
     const start = data.page * WAIT_PAGE, end = Math.min(start + WAIT_PAGE, data.steps.length);
     html += '<div class="an-wait-meta"><div class="an-wait-stop" role="status">' + esc(waitStopStatus(data, busy)) + '</div>' +
@@ -1773,20 +1807,21 @@ function exportWaitCsv(button) {
     const columns = ['step', 'offcpu_index', 'task_index', 'pid', 'comm', 'wait_start_' + unit, 'wait_end_' + unit, 'waited_' + unit,
         'end_status', 'waiting_function', 'state', 'preempted', 'waker_task_index', 'waker_pid', 'waker_comm', 'wake_time_' + unit,
         'waker_context', 'waker_function', 'wake_latency_' + unit, 'resume_cpu', 'link_kind', 'prior_resume_to_wake_' + unit,
-        'max_link_gap_' + unit, 'terminal_reason', 'time_mode', 'duration_basis', 'filter_scope'];
+        'max_link_gap_' + unit, 'terminal_reason', 'time_mode', 'duration_basis', 'filter_scope', 'ready_time_' + unit];
     if (D.caps.sched_blocked_reason) columns.push('blocked_function', 'io_wait');
     function* rows() {
         for (let index = 0; index < data.steps.length || data.next; index++) {
             if (index === data.steps.length) yield* extendWaitChain(data, index + 1);
             const step = data.steps[index], record = step.off, wake = step.wake, task = TRACKS[record[0]];
             const waker = wake ? TRACKS[wake[0]] : null, open = OPEN_OFF.has(record);
+            const ready = READY_OF_OFF.get(record);
             const row = [index + 1, OFF_IDX.get(record), record[0], task.pid, task.comm, record[1] / scale, open ? '' : record[2] / scale,
                 (record[2] - record[1]) / scale, open ? 'trace_end_lower_bound' : 'recorded_resume', record[4] >= 0 ? S[record[4]] : '',
                 record[5] >= 0 ? S[record[5]] : '', record[8], wake ? wake[0] : '', waker ? waker.pid : '', waker ? waker.comm : '',
                 wake ? wake[1] / scale : '', wake ? CTX_NAMES[wake[3]] : '', wake && wake[4] >= 0 ? wakeSite(wake[4]) : '',
-                wake && !open ? (record[2] - wake[1]) / scale : '', !open && record[7] >= 0 ? record[7] : '', index ? 'temporal' : 'selected',
+                ready != null && !open ? (record[2] - ready) / scale : '', !open && record[7] >= 0 ? record[7] : '', index ? 'temporal' : 'selected',
                 step.gap === null ? '' : step.gap / scale, TIMED ? WAIT_MAX_GAP : '', !data.next && index === data.steps.length - 1 ? data.stop[0] : '',
-                MODE, MODE === 'count' ? 'call_order' : 'recorded_timestamps', 'all_tasks'];
+                MODE, MODE === 'count' ? 'call_order' : 'recorded_timestamps', 'all_tasks', ready == null ? '' : ready / scale];
             if (D.caps.sched_blocked_reason) row.push(record[10] >= 0 ? S[record[10]] : '', record[11] ?? '');
             yield row;
         }
@@ -1819,19 +1854,16 @@ elDetail.addEventListener('click', ev => {
             ev.stopImmediatePropagation(); return;
         }
     }
-    const tr = ev.target.closest('tr[data-wait]');
-    if (!tr) return;
-    const r = D.offcpu[+tr.dataset.wait];
-    const w = WAKE_OF_OFF.get(+tr.dataset.wait);
-    const t = TRACKS[r[0]];
-    t.hidden = false; t.collapsed = false;
-    if (w) { TRACKS[w[0]].hidden = false; TRACKS[w[0]].collapsed = false; }
-    layout();
-    elScroll.scrollTop = Math.max(0, t.y - 4);
-    zoomTo(w ? Math.min(w[1], r[1]) : r[1], r[2], -1);
-    hovOff = r;
-    draw();
+    const row = ev.target.closest('tr[data-wait]');
+    if (!row) return;
     ev.stopImmediatePropagation();
+    const index = +row.dataset.wait, record = D.offcpu[index];
+    if (!ov.off) { toast('Turn on Off-CPU in Timeline tools to show this wait.'); return; }
+    if (!displayWait(record)) { toast('Choose All CPUs in Timeline tools to show this wait.'); return; }
+    const wake = WAKE_OF_OFF.get(index);
+    setLocatedWait(record, row.querySelector('button'));
+    revealWaitRow(record, wake);
+    zoomTo(wake ? Math.min(wake[1], record[1]) : record[1], record[2], -1);
 }, true);
 
 // ---- subtree helpers ----

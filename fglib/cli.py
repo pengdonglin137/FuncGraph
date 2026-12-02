@@ -129,7 +129,7 @@ def build_timeline_data(lines, vmlinux_path, module_dirs, args, structured_data=
           f"{sum(1 for c in data['chains'] if not c[6])} error chains (+{sum(c[6] for c in data['chains'])} minor), {st['offcpu']} off-CPU, {time.time() - t0:.2f}s")
     if data['n'] == 0:
         timed_events = data['mode'] in ('abs', 'rel') and (
-            any(data.get(name) for name in ('offcpu', 'wakeups', 'resched', 'irqoff', 'sections')) or
+            any(data.get(name) for name in ('offcpu', 'wakeups', 'wake_ready', 'resched', 'irqoff', 'sections')) or
             data.get('uftrace', {}).get('lifecycle') or
             data.get('kvm', {}).get('events') or
             data['caps'].get('sched_events') and any(task['runs'] for task in data['tasks']))
@@ -707,7 +707,7 @@ def main():
         if pre.active():
             st = raw_pids.stats if raw_pids else None
             if st is None:
-                raw_lines, st = prefilter.apply(raw_lines, pre, wake_context=wait_records[3] if wait_records else None)
+                raw_lines, st = prefilter.apply(raw_lines, pre)
             print(f"Pre-filter ({pre.describe()}): kept {st['out']} of {st['in']} lines")
             if not any(line and not line.startswith('#') for line in raw_lines):
                 print("Warning: the pre-filter kept no trace lines (check --pid/--comm/--graph/--time-range)", file=sys.stderr)
@@ -719,7 +719,9 @@ def main():
                 record_ids = set(map(id, required))
                 lines_by_id = {id(line): number for number, line in enumerate(raw_lines, 1) if id(line) in record_ids}
                 if len(lines_by_id) == len(required):
-                    wait_focus = tuple(lines_by_id[id(record)] for record in required)
+                    out, marker, resume = (lines_by_id[id(record)] for record in required[:3])
+                    wake = lines_by_id[id(required[3])] if len(required) == 4 else None
+                    wait_focus = (out, marker, resume, wake, args.initial_raw_wait[3])
         if args.timeline and args.no_text_view and not (args.keep_source or args.compare or args.export):
             parsed_lines = []
             timeline_lines = raw_lines

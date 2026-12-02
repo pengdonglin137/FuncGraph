@@ -136,7 +136,7 @@ class _Frame:
 class _Task:
     __slots__ = ('key', 'tid', 'pid', 'comm', 'comms', 'kind', 'cpu', 'stack', 'vclock',
                  'pending_leaf', 'last_ts', 'last_cpu', 'runs', 'resched_open', 'resched_info',
-                 'irqoff_open', 'off_open', 'loose', 'first_ts', 'new_run', 'sec_open', 'last_task_ts')
+                 'irqoff_open', 'off_open', 'off_ready', 'loose', 'first_ts', 'new_run', 'sec_open', 'last_task_ts')
 
     def __init__(self, key, tid, pid, comm, kind, cpu):
         self.key = key
@@ -156,7 +156,8 @@ class _Task:
         self.resched_open = None  # start ts
         self.resched_info = None  # [max_preempt, irqoff_seen, start_line]
         self.irqoff_open = None
-        self.off_open = None      # pending off-cpu record (index into offcpu)
+        self.off_open = None
+        self.off_ready = False
         self.loose = []           # slice indices at unknown parent (orphan adoption)
         self.new_run = False      # next timestamp starts a new on-CPU run (after switch-in)
         self.sec_open = [None, None, None]   # per SEC_* kind: [start_ts, start_slice, start_line, max_depth]
@@ -208,17 +209,19 @@ class TimelineBuilder:
         self.preempt_base = 0
         self.preempt_exit_base = 0
         self.lost = []            # [cpu, ts, count, line]
-        self.wakeups = {}         # pid -> list of (ts, waker_task)
         self.wake_events = []     # [waker_tid, ts, target_tid, ctx, waker_slice, offcpu_rec|None]
+        self.ready_events = []
         self.wait_focus = wait_focus
         self.focused_wait = None
-        self.focused_wake_line = None
+        self.focused_request_line = None
+        self.focused_ready_line = None
         self.focused_wait_closed = False
 
         self.caps = dict(abs=False, rel=False, cpu=False, proc=False, latency=False, duration=False,
                          retval=False, retaddr=False, tail=False, args=False, irq_markers=False,
                          sched_events=False, sched_waking=False, switch_markers=False, retval_btf=False)
         self.mode = None
+        self.raw_trace = False
         self.overhead_source = 'option' if overhead else None
         self.stats = {}
         self._cur_cpu = -1
@@ -399,6 +402,8 @@ class TimelineBuilder:
             if not raw or raw[0] == '#':
                 if raw:
                     self.kvm.header(raw)
+                    if raw.startswith('# raw: trace-cmd container;'):
+                        self.raw_trace = True
                 if raw and self.overhead is None and raw.startswith('# fgcapture: overhead'):
                     m = RE_OVERHEAD.match(raw)
                     if m:
@@ -711,16 +716,27 @@ class TimelineBuilder:
             kind, pid = m.group(1), int(m.group(3))
             if kind == 'waking':
                 self.caps['sched_waking'] = True
-            elif self.caps.get('sched_waking'):
-                return          # the waking event already identified the real waker
-            self.wakeups.setdefault(pid, []).append((ts, task.tid))
             target = self._task(pid, m.group(2).strip(), None) if pid else None
-            if target is not None:
+            if target is None:
+                return
+            record = target.off_open
+            waiting = record is not None and not record[8] and ts >= record[1]
+            if kind == 'waking':
+                linked = waiting and record[9] < 0 and not target.off_ready
+                if linked:
+                    record[9] = task.tid
+                    if record is self.focused_wait:
+                        self.focused_request_line = lineno
                 ctx = lctx if lctx is not None else (task.stack[-1].ctx if task.stack else CTX_TASK)
                 waker_slice = task.stack[-1].idx if task.stack else -1
-                self.wake_events.append([task.tid, ts, target.tid, ctx, waker_slice, target.off_open])
-                if self.focused_wait is not None and target.off_open is self.focused_wait:
-                    self.focused_wake_line = lineno
+                self.wake_events.append([task.tid, ts, target.tid, ctx, waker_slice, record if linked else None])
+            else:
+                linked = kind == 'wakeup' and waiting and not target.off_ready
+                if linked:
+                    target.off_ready = True
+                    if record is self.focused_wait:
+                        self.focused_ready_line = lineno
+                self.ready_events.append([ts, target.tid, record if linked else None])
 
     def _blocked_reason(self, reason, timestamp, cpu, context_pid):
         if timestamp is None:
@@ -748,14 +764,14 @@ class TimelineBuilder:
         self.caps['switch_markers'] = True
         cpu = int(m.group(1)) if m.group(1) else None
         prev_pid, next_pid = int(m.group(3)), int(m.group(5))
-        focus = self.wait_focus and lineno == self.wait_focus[1] == self.wait_focus[0] + 1
-        if focus:
-            pending = self.pending_state.get(prev_pid)
-            if pending is None or pending[2:4] != (cpu, next_pid):
-                focus = False
-        self._switch(cpu, prev_pid, next_pid, m.group(2).strip(), m.group(4).strip(), focus=focus)
+        pending = self.pending_state.get(prev_pid)
+        observed = pending is not None and pending[2:4] == (cpu, next_pid) and pending[1] is not None
+        focus = observed and self.wait_focus and lineno == self.wait_focus[1] == self.wait_focus[0] + 1
+        self._switch(cpu, prev_pid, next_pid, m.group(2).strip(), m.group(4).strip(),
+                     timestamp=pending[1] if self.raw_trace and observed else None,
+                     focus=focus, record_wait=not self.raw_trace or observed)
 
-    def _switch(self, cpu, prev_pid, next_pid, prev_comm, next_comm, timestamp=None, focus=False):
+    def _switch(self, cpu, prev_pid, next_pid, prev_comm, next_comm, timestamp=None, focus=False, record_wait=True):
         prev = self._task(prev_pid, prev_comm, cpu)
         nxt = self._task(next_pid, next_comm, cpu)
         if cpu is not None:
@@ -763,7 +779,7 @@ class TimelineBuilder:
         # Switch-out time: last timestamp of prev (on this CPU)
         t_out = prev.last_ts if timestamp is None else timestamp
         pending = self.pending_state.pop(prev_pid, None)
-        if prev.kind == 0 and t_out is not None:
+        if record_wait and prev.kind == 0 and t_out is not None:
             # stack at switch-out explains why the task left the CPU
             names = [self.strings[self.s_name[f.idx]] for f in prev.stack]
             reason = None
@@ -782,6 +798,7 @@ class TimelineBuilder:
                 self._annotate_blocked_wait(rec, pending[4])
             self.offcpu.append(rec)
             prev.off_open = rec
+            prev.off_ready = False
             if focus:
                 self.focused_wait = rec
         if prev.resched_open is not None and t_out is not None:
@@ -803,14 +820,8 @@ class TimelineBuilder:
                 self.focused_wait_closed = lineno == self.wait_focus[2]
             rec[2] = ts
             rec[7] = cpu
-            # who woke us up?
-            wl = self.wakeups.get(task.pid)
-            if wl:
-                for wts, wtid in reversed(wl):
-                    if rec[1] <= wts <= ts:
-                        rec[9] = wtid
-                        break
             task.off_open = None
+            task.off_ready = False
             task.new_run = True
 
     def _track_run(self, task, cpu, ts):
@@ -1117,6 +1128,7 @@ class TimelineBuilder:
             starts += [r[1] for r in self.offcpu if r[1] is not None]
             starts += [r[1] for r in self.resched] + [r[1] for r in self.irqoff] + [r[2] for r in self.sections]
             starts += [w[1] for w in self.wake_events if w[1] is not None]
+            starts += [event[0] for event in self.ready_events]
             starts += [a for t in self.task_list for a, b, c in t.runs if a is not None]
         t0 = min(starts) if starts else 0
         # global order: task, start, depth
@@ -1211,6 +1223,8 @@ class TimelineBuilder:
             # [waker_task, ts, target_task, ctx, waker_slice, offcpu_index|-1]
             'wakeups': [[w[0], rel(w[1]), w[2], w[3], remap[w[4]] if w[4] >= 0 else -1, off_index.get(id(w[5]), -1)]
                         for w in self.wake_events] if timed else [],
+            'wake_ready': [[rel(ts), target, off_index.get(id(record), -1)]
+                           for ts, target, record in self.ready_events] if timed else [],
             'irqoff': [[r[0], rel(r[1]), rel(r[2])] for r in self.irqoff] if timed else [],
             # [task, kind(0 irqs-off/1 preempt-off/2 BH-off), start, end, start_slice, end_slice, max_depth, start_line, end_line]
             'sections': [[r[0], r[1], rel(r[2]), rel(r[3]), remap[r[4]] if r[4] >= 0 else -1,
@@ -1223,8 +1237,16 @@ class TimelineBuilder:
             'stats': {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.stats.items()},
             'overhead': {'child': ovh[0], 'self': ovh[1], 'source': self.overhead_source} if ovh else None,
         }
-        if self.focused_wait_closed and self.focused_wake_line == (self.wait_focus[3] if len(self.wait_focus) == 4 else None):
-            data['initial_wait_index'] = off_index.get(id(self.focused_wait), -1)
+        if self.focused_wait_closed:
+            wake_line, phase = self.wait_focus[3:]
+            if phase == 'runnable':
+                matches = wake_line is not None and wake_line == self.focused_ready_line
+            elif wake_line is None:
+                matches = self.focused_request_line is None and self.focused_ready_line is None
+            else:
+                matches = wake_line in (self.focused_request_line, self.focused_ready_line)
+            if matches:
+                data['initial_wait_index'] = off_index.get(id(self.focused_wait), -1)
         if self.kvm.events:
             data['kvm'] = self.kvm.to_data(t0)
         if hasattr(self.rettypes, 'detail_data'):

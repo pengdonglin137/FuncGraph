@@ -52,6 +52,7 @@ script-files = ["fgreport", "fgcapture.sh"]
 
 [tool.setuptools.package-data]
 "*" = ["*.js", "*.css"]
+"fglib._assets.timeline" = ["*.js", "*.css", "inline-style.json"]
 "fglib" = ["native/*.c"]
 "fglib.native" = ["*.c"]
 

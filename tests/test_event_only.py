@@ -69,6 +69,7 @@ class EventOnlyModelTest(unittest.TestCase):
         self.assertTrue(data['caps']['sched_events'])
         self.assertEqual(data['offcpu'][0][1:3], [0, 200])
         self.assertEqual(data['wakeups'][0][1], 100)
+        self.assertEqual(data['wake_ready'], [])
         self.assertTrue(any(run == [0, 200, 0] for task in data['tasks'] for run in task['runs']))
         self.assertEqual(invariant_errors(data), [])
 
@@ -78,7 +79,9 @@ class EventOnlyModelTest(unittest.TestCase):
                 data = build([event(name, 100, tid=7, text='comm=demo pid=42 prio=120 target_cpu=000')]).to_data()
                 self.assertIsNotNone(eligible(data))
                 self.assertEqual(data['offcpu'], [])
-                self.assertEqual(len(data['wakeups']), 1)
+                request = name == 'sched:sched_waking'
+                self.assertEqual(len(data['wakeups']), int(request))
+                self.assertEqual(len(data['wake_ready']), int(not request))
                 self.assertFalse(any(run[1] > run[0] for task in data['tasks'] for run in task['runs']))
 
     def test_text_scheduling_is_eligible_without_function_calls(self):

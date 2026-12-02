@@ -8,6 +8,8 @@ timeline) sees a smaller, still well-formed trace:
   matching functions, and --time-range keeps a call when it *starts* inside the
   window together with everything nested under it;
 * context-switch markers are kept when either side of the switch is kept;
+* wake requests and readiness events targeting a selected task are kept even
+  when recorded in another task's context;
 * lines that carry no task/CPU (e.g. LOST EVENTS) are kept.
 """
 import re
@@ -94,7 +96,6 @@ class RawPidSelection:
 
     def __call__(self, lines):
         wait = WaitRecords() if self.select_wait else None
-        deferred_wake = None
         if wait is not None:
             lines = wait.rows(lines)
         pids = self.pids
@@ -127,31 +128,23 @@ class RawPidSelection:
                         probe = TimelineBuilder([])
                     _, cpu, _, pid, *_ = probe._prologue(line)
                     include = (cpu_current.get(cpu) if pid is None else pid) in pids
-            if wait is not None and line is wait.records[3]:
-                if probe is None:
-                    probe = TimelineBuilder([])
-                pos = probe._prologue(line)[-1]
-                wake = RE_SCHED_WAKEUP.search(line, pos)
-                deferred_wake = (len(kept), line, include, bool(wake and int(wake[3]) in pids))
-            elif include:
+            if not include and (comment := line.find('|  /* sched_wak')) >= 0:
+                wake = RE_SCHED_WAKEUP.match(line, comment + len('|  /* '))
+                include = bool(wake and int(wake[3]) in pids)
+            if include:
                 if focus:
                     entry_index = len(kept)
                 kept.append(line)
             focus = False
         if wait is not None:
             self.wait_records = tuple(wait.records)
-            if deferred_wake is not None:
-                index, line, ordinary, selected = deferred_wake
-                keep_wake = selected if wait.records[3] is not None else ordinary
-                if keep_wake:
-                    kept.insert(index, line)
         self.stats = {'in': available, 'out': len(kept)}
         if entry_markers == 1 and entry_index is not None:
             kept.insert(entry_index, self.entry_marker)
         return kept
 
 
-def apply(lines, flt, wake_context=None):
+def apply(lines, flt):
     """Return (kept_lines, stats). `lines` are raw strings without newlines."""
     if not flt.active():
         return lines, {'in': len(lines), 'out': len(lines)}
@@ -208,10 +201,11 @@ def apply(lines, flt, wake_context=None):
                 t_hi = (first_ts + e if re_ else e) if e is not None else None
         body = raw[pos:]
         b = body.strip()
-        if raw is wake_context:
-            match = RE_SCHED_WAKEUP.search(b)
-            keep[i] = bool(match and task_ok(int(match[3]), match[2].strip(), cpu) and _in_time(ts, t_lo, t_hi))
-            continue
+        if (flt.pids or flt.comms) and b.startswith('/*') and 'sched_' in b:
+            wake = RE_SCHED_WAKEUP.search(b)
+            if wake and task_ok(int(wake[3]), wake[2].strip(), cpu) and _in_time(ts, t_lo, t_hi):
+                keep[i] = True
+                continue
         depth = (len(body) - len(body.lstrip(' '))) // 2
         key = ('idle', cpu) if pid == 0 else (pid if pid is not None else ('cpu', cpu))
         stack = stacks.setdefault(key, [])

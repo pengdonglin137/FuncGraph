@@ -8,7 +8,6 @@ function rangeTrackAtY(position) {
     return track && TRACKS[track.id] === track ? track : null;
 }
 function hitTest(mx, my) {
-    // returns {track, slice, off, header}
     const yy = my + elScroll.scrollTop;
     const t = trackAtY(yy);
     if (!t) return { track: null, slice: -1, off: null, header: false };
@@ -54,7 +53,8 @@ function hitTest(mx, my) {
             if (group) { off = group.record; denseOff = group.count; }
         }
     }
-    return { track: t, slice: best, off: off, header: false, dense, denseOff };
+    return { track: t, slice: best, off, header: false, dense, denseOff,
+        waitPhase: off && !denseOff ? waitPhaseAt(off, tm) : null };
 }
 const unfilteredDenseHit = {};
 function denseHitAt(row, pixel, start, scale) {
@@ -394,17 +394,23 @@ function errRoleText(i) {
     const fate = ['handled by caller', 'returned to user space', 'propagates beyond trace'][eFate[i]] || '';
     return (eRole[i] === 0 ? 'error origin' : 'propagated') + ', ' + fate + (eVer[i] ? '' : ' (unverified: no BTF type)');
 }
-function tipOff(r) {
-    let h = '<div class="t-name">' + (r[8] ? 'Preempted' : 'Off-CPU (blocked)') + '</div>';
-    h += '<div><span class="t-dur">' + fmtDur(r[2] - r[1]) + '</span></div><div class="t-sep"></div>';
+function tipOff(record, phase) {
+    const open = OPEN_OFF.has(record), bounds = waitPhaseBounds(record, phase);
+    const title = bounds?.label ?? (record[8] ? 'Preempted' : 'Off-CPU (blocked)');
+    const total = formatWaitDuration(record[1], record[2], open);
+    const duration = bounds ? formatWaitDuration(bounds.start, bounds.end, bounds.lowerBound) : total;
+    let html = '<div class="t-name">' + title + '</div>' +
+        '<div><span class="t-dur">' + duration + '</span></div><div class="t-sep"></div>';
     const row = (k, v) => '<div class="t-row"><span class="t-k">' + k + '</span><span class="t-v">' + v + '</span></div>';
-    if (r[4] >= 0) h += row('waiting in', esc(S[r[4]]));
-    if (r[10] >= 0) h += row('blocked at (recorded)', esc(S[r[10]]));
-    if (r[11] !== undefined) h += row('I/O wait (recorded)', r[11] ? 'yes' : 'no');
-    if (r[5] >= 0) h += row('state', esc(S[r[5]]));
-    h += row('switch', 'CPU ' + (r[6] >= 0 ? r[6] : '?') + ' → ' + (r[7] >= 0 ? 'CPU ' + r[7] : 'not back in window'));
-    if (r[9] >= 0) h += row('woken by', esc(trackLabel(TRACKS[r[9]])));
-    return h;
+    if (bounds) html += row('whole wait', total);
+    if (record[4] >= 0) html += row('waiting in', esc(S[record[4]]));
+    if (record[10] >= 0) html += row('blocked at (recorded)', esc(S[record[10]]));
+    if (record[11] !== undefined) html += row('I/O wait (recorded)', record[11] ? 'yes' : 'no');
+    if (record[5] >= 0) html += row('state', esc(S[record[5]]));
+    html += row('switch', 'CPU ' + (record[6] >= 0 ? record[6] : '?') + ' → ' +
+        (open ? 'resume not recorded' : 'CPU ' + (record[7] >= 0 ? record[7] : '?')));
+    if (record[9] >= 0) html += row('wake request from', esc(trackLabel(TRACKS[record[9]])));
+    return html;
 }
 let cpuIrqSummary = null;
 function cpuIrqTimes(segment) {
@@ -652,7 +658,10 @@ function activateCanvas(mx, my, clickCount = 0) {
             return;
         }
         select(hit.slice, { canvasDetailOpen: elDetail.classList.contains('show'), dense });
-    } else if (hit.off) { setSelection(-1); showWaitChain(hit.off, hit.denseOff); draw(); }
+    } else if (hit.off) {
+        setLocatedWait(null);
+        setSelection(-1); showWaitChain(hit.off, hit.denseOff, hit.waitPhase); draw();
+    }
     else if (range) { range = null; hideDetail(); draw(); }
     else if (sel >= 0 || selKvm || elDetail.classList.contains('show')) select(-1);
 }
@@ -749,7 +758,7 @@ function renderHoverTip({event, hit}) {
     if (hovKvm) showTip(tipKvm(hovKvm), event);
     else if (hovCpu) showTip(tipCpu(hovCpu), event);
     else if (hov >= 0) showSliceTip(hov, hit.dense, event);
-    else if (hit.off) showTip(tipOff(hit.off) + (hit.denseOff ? '<div>' + denseOffMessage(hit.denseOff) + '</div>' : ''), event);
+    else if (hit.off) showTip(tipOff(hit.off, hit.waitPhase) + (hit.denseOff ? '<div>' + denseOffMessage(hit.denseOff) + '</div>' : ''), event);
     else hideTip();
 }
 window.addEventListener('mouseup', ev => {

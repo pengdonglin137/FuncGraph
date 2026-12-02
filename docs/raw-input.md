@@ -69,6 +69,22 @@ interval in Timeline to open **Wait chain**. Keep `sched_switch`: a blocked
 reason alone does not establish a wait interval. The report shows scheduling
 and waits, not kernel function calls or stacks.
 
+When `sched_wakeup` is present, the wait bar separates the time before the task
+became runnable from the time it spent waiting for a CPU. Hover over either part
+to see its duration and the whole wait; click it to inspect that phase. If no
+resume was recorded, `≥` marks the observed duration through the trace end, not a
+completed wakeup-to-resume measurement. `sched_waking` identifies the wake request
+and its source; it does not mark the start of runnable time. If either event is
+missing, the report leaves that part of the analysis unknown rather than assuming
+a source or substituting the request timestamp for the wakeup.
+
+Click a wait-chain row or activate its task button to bring that wait into view.
+The jump leaves the chain open and outlines the located wait even after the
+pointer moves away. If the Off-CPU overlay or CPU display filter hides the wait,
+the report explains how to show it without moving the Timeline. On narrow
+screens, choose **All columns** to see fields such as wake latency and resume CPU.
+Scroll the wait table horizontally; changing pages keeps the same columns in view.
+
 ## Host KVM events
 
 Host KVM event-only containers are supported too: the existing Timeline displays

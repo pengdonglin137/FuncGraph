@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import unittest
 
+from fglib.assets import timeline_inline_style_script
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,7 +73,7 @@ class InlineSliceDrawingTest(unittest.TestCase):
             }
             palette();
         '''
-        result = subprocess.run(['node', '-e', fonts + setup + palette + style + thresholds + drawing + assertions],
+        result = subprocess.run(['node', '-e', timeline_inline_style_script() + fonts + setup + palette + style + thresholds + drawing + assertions],
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

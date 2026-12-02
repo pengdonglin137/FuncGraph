@@ -8,7 +8,7 @@ let hoverTimeWidth = 1, hoverTimeKey = '';
 const FONT = '11px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 const FONT_B = '600 11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
 const FONT_S = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
-const FONT_INLINE = '500 9px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+const FONT_INLINE = `500 ${INLINE_STYLE.tagSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace`;
 let charW = null, trackFontDpr = null;
 const CTX_HUE = [214, 152, 30, 282];
 
@@ -17,22 +17,28 @@ function palette() {
     P = dark ? {
         bg: '#1f2126', hdr: '#272a31', hdrText: '#e6e9ef', sub: '#8d95a3', grid: 'rgba(255,255,255,.05)',
         text: '#f3f5f8', textDim: '#c9ced6', sel: '#ffffff', hov: 'rgba(255,255,255,.7)',
-        inlineFill: 'rgba(150,165,185,.14)', inlineHover: 'rgba(150,165,185,.25)', inlineEdge: 'rgba(170,185,205,.5)', inlineTag: '#a6b2c4',
         off: 'rgba(150,158,170,.16)', offLine: 'rgba(170,178,190,.55)', offPre: 'rgba(245,158,11,.20)',
         ovBar: '#4f7fd9', ovWin: 'rgba(255,255,255,.10)', ovMask: 'rgba(0,0,0,.35)', axis: '#a7afbc',
         range: 'rgba(80,140,255,.16)', rangeLine: '#6ea0ff', selBand: 'rgba(110,160,255,.07)', selLine: 'rgba(130,175,255,.8)', selTag: '#3b6fd8',
         errO: '#e53935', errOh: '#d9822b', errP: '#7d3434', errPh: '#6b4a26', errLine: '#ff6b6b', errLineH: '#f0a050',
-        rs: '#f59e0b', io: 'rgba(225,230,240,.75)', mis: '#c18cf0', dense: 0.75, denseFill: '#a3a3a3'
+        rs: '#f59e0b', io: 'rgba(225,230,240,.75)', mis: '#c18cf0'
     } : {
         bg: '#ffffff', hdr: '#f3f5f8', hdrText: '#1d2433', sub: '#7a8494', grid: 'rgba(0,0,0,.045)',
         text: '#16202e', textDim: '#3b4555', sel: '#111827', hov: 'rgba(17,24,39,.55)',
-        inlineFill: 'rgba(110,120,140,.10)', inlineHover: 'rgba(110,120,140,.18)', inlineEdge: 'rgba(90,105,125,.5)', inlineTag: '#647184',
         off: 'rgba(120,128,140,.10)', offLine: 'rgba(110,118,130,.55)', offPre: 'rgba(245,158,11,.16)',
         ovBar: '#3b6fd8', ovWin: 'rgba(59,111,216,.10)', ovMask: 'rgba(255,255,255,.55)', axis: '#5b6573',
         range: 'rgba(59,111,216,.12)', rangeLine: '#3b6fd8', selBand: 'rgba(59,111,216,.05)', selLine: 'rgba(59,111,216,.75)', selTag: '#3b6fd8',
         errO: '#d32f2f', errOh: '#e8873a', errP: '#f6b8b8', errPh: '#f8d6b3', errLine: '#c62828', errLineH: '#d9822b',
-        rs: '#f59e0b', io: '#4b5563', mis: '#8e44ad', dense: 0.85, denseFill: '#737373'
+        rs: '#f59e0b', io: '#4b5563', mis: '#8e44ad'
     };
+    const inline = dark ? INLINE_STYLE.dark : INLINE_STYLE.light;
+    const rgba = components => `rgba(${components.join(',')})`;
+    P.dense = inline.dense[3];
+    P.denseFill = `rgb(${inline.dense.slice(0, 3).join(',')})`;
+    P.inlineFill = rgba(inline.fill);
+    P.inlineHover = rgba(inline.hover);
+    P.inlineEdge = rgba(inline.edge);
+    P.inlineTag = inline.tagColor;
     sliceStyles = {
         inline: [P.inlineFill, P.textDim, P.inlineEdge],
         inlineHover: [P.inlineHover, P.textDim, P.inlineEdge],
@@ -725,6 +731,25 @@ function measuredTrackHeader(track) {
     }
     return header;
 }
+function readinessLowerBound(times, time, lower = 0) {
+    let upper = times.length;
+    while (lower < upper) {
+        const middle = (lower + upper) >>> 1;
+        if (times[middle] < time) lower = middle + 1;
+        else upper = middle;
+    }
+    return lower;
+}
+function drawReadiness(track, top, start, end, scale) {
+    const times = READY_BY_TRACK.get(track.id);
+    if (!times) return;
+    ctx.fillStyle = '#0f9d8a';
+    for (let index = readinessLowerBound(times, start); index < times.length && times[index] <= end;) {
+        const pixel = Math.floor((times[index] - start) * scale);
+        ctx.fillRect(pixel, top + HDR - 6, 2, 4);
+        index = readinessLowerBound(times, start + (pixel + 2) / scale, index + 1);
+    }
+}
 function drawTrackHeader(track, top, start, end, scale) {
     ctx.fillStyle = P.hdr;
     ctx.fillRect(0, top, W, HDR);
@@ -734,6 +759,7 @@ function drawTrackHeader(track, top, start, end, scale) {
     // irqs-off periods: dark grey like the hatching (red is reserved for errors)
     if (ov.irq && track.io.length) visitSchedulingIntervals(track.io, track.ioIndex, start, end,
         record => bandRect(record[1], record[2], top + HDR - 2, 2, P.io, start, scale));
+    if (ov.wk) drawReadiness(track, top, start, end, scale);
     ctx.font = FONT_B;
     ctx.fillStyle = P.hdrText;
     ctx.textBaseline = 'middle';
@@ -765,11 +791,12 @@ function drawTrack(t, y, vs, ve, k) {
     }
     if (ov.off && t.off.length) {
         drawOffTrack(t, top, vs, ve, k);
-        if (AN.kind === 'wait' && AN.waitPhase && AN.off[0] === t.id && displayWait(AN.off)) {
-            const bounds = waitPhaseBounds(AN.off, AN.waitPhase);
-            const rowTop = top + offRow(AN.off) * ROW;
-            if (bounds && bounds[0] <= ve && bounds[1] >= vs && rowTop > -ROW && rowTop <= H) {
-                const left = Math.max(-2, (bounds[0] - vs) * k), right = Math.min(W + 2, (bounds[1] - vs) * k);
+        const selectedWait = AN.kind === 'wait' && (AN.locatedWait || (AN.waitPhase && AN.off));
+        if (selectedWait && selectedWait[0] === t.id && displayWait(selectedWait)) {
+            const bounds = AN.locatedWait ? {start: selectedWait[1], end: selectedWait[2]} : waitPhaseBounds(selectedWait, AN.waitPhase);
+            const rowTop = top + offRow(selectedWait) * ROW;
+            if (bounds && bounds.start <= ve && bounds.end >= vs && rowTop > -ROW && rowTop <= H) {
+                const left = Math.max(-2, (bounds.start - vs) * k), right = Math.min(W + 2, (bounds.end - vs) * k);
                 ctx.strokeStyle = P.sel;
                 ctx.lineWidth = 2;
                 ctx.strokeRect(left + 1, rowTop + 1, Math.max(1, right - left - 2), ROW - 3);
@@ -1155,7 +1182,7 @@ function drawSlice(i, x0, x1, y, h, labels, previousOpacity) {
     }
     if (inlineFrame) {
         if (w > 3 && h > 4) {
-            ctx.strokeStyle = st[2]; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+            ctx.strokeStyle = st[2]; ctx.lineWidth = 1; ctx.setLineDash(INLINE_STYLE.dash);
             ctx.strokeRect(cx0 + 0.5, y + 0.5, ww - 1, h - 1);
             ctx.setLineDash([]);
         }
@@ -1186,18 +1213,19 @@ function drawSlice(i, x0, x1, y, h, labels, previousOpacity) {
         const nm = sliceLabel(i);
         let txt = i >= N && isGhost(i) ? (nm === '?' ? 'untraced frame' : 'untraced ' + nm) : nm;
         if (ov.err && eRole[i] === 0 && (showMinor || !CHAINS[eChain[i]][6])) { const en = errName(eErr[i]); txt += ' = ' + (en || eErr[i]); }
-        const labelInset = inlineFrame && w - 8 >= 24 + 6 * charW ? 24 : 0;
+        const padding = inlineFrame ? INLINE_STYLE.padding : 4;
+        const labelInset = inlineFrame && w - 2 * padding >= INLINE_STYLE.tagInset + 6 * charW ? INLINE_STYLE.tagInset : 0;
         ctx.textBaseline = 'middle';
         if (labelInset) {
             ctx.font = FONT_INLINE; ctx.fillStyle = P.inlineTag;
-            ctx.fillText('inl', Math.max(cx0, 0) + 4, y + h / 2 + 0.5);
+            ctx.fillText(INLINE_STYLE.tag, Math.max(cx0, 0) + padding, y + h / 2 + 0.5);
             ctx.font = FONT;
         }
-        const maxc = Math.floor((w - 8 - labelInset) / charW);
+        const maxc = Math.floor((w - 2 * padding - labelInset) / charW);
         if (maxc >= 3) {
             if (txt.length > maxc) txt = txt.slice(0, maxc - 1) + '…';
             ctx.fillStyle = st[1];
-            ctx.fillText(txt, Math.max(cx0, 0) + 4 + labelInset, y + h / 2 + 0.5);
+            ctx.fillText(txt, Math.max(cx0, 0) + padding + labelInset, y + h / 2 + 0.5);
         }
     }
     if (dim) ctx.globalAlpha = 1;
@@ -1215,8 +1243,18 @@ function drawOff(r, y, vs, k) {
     ctx.fillRect(cx0, y, w, ROW - 1);
     ctx.fillStyle = P.offLine;
     ctx.fillRect(cx0, y + ROW - 2, w, 1);
+    const ready = READY_OF_OFF.get(r);
+    if (ready != null && r[2] > ready && w > 1) {
+        const left = Math.max(cx0, (ready - vs) * k);
+        if (left < cx1) {
+            ctx.fillStyle = P.offPre;
+            ctx.fillRect(left, y, cx1 - left, ROW - 1);
+            ctx.fillStyle = P.offLine;
+            ctx.fillRect(left, y, 1, ROW - 1);
+        }
+    }
     if (w > 40) {
-        let txt = (r[8] ? 'preempted ' : 'off-CPU ') + fmtDur(r[2] - r[1]);
+        let txt = (r[8] ? 'preempted ' : 'off-CPU ') + formatWaitDuration(r[1], r[2], OPEN_OFF.has(r));
         if (r[4] >= 0) txt += ' · ' + S[r[4]];
         if (r[5] >= 0) txt += ' [' + S[r[5]] + ']';
         const maxc = Math.floor((w - 8) / charW);

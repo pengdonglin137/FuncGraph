@@ -6,6 +6,7 @@ import threading
 import unittest
 
 import helpers
+from fglib.assets import timeline_inline_style_script
 from fglib.viewer import create_server
 from test_uftrace_import import call, stream
 
@@ -1008,7 +1009,7 @@ class TimelineResizeTest(unittest.TestCase):
 
     def test_track_font_metrics_initialize_and_survive_backing_store_resizes(self):
         source = Path(helpers.ROOT, 'assets/timeline/render.js').read_text()
-        setup = source[:source.index('const CTX_HUE')]
+        setup = timeline_inline_style_script() + source[:source.index('const CTX_HUE')]
         sizing = source[source.index('function syncCanvasSize('):source.index('const visibleTracks')]
         context = self.browser.new_context()
         self.addCleanup(context.close)

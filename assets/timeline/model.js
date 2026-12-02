@@ -563,6 +563,7 @@ for (const records of [D.offcpu, D.resched, D.irqoff]) for (const record of reco
 }
 for (const section of D.sections || []) { observeTime(section[2]); observeTime(section[3]); }
 for (const wake of D.wakeups || []) observeTime(wake[1]);
+for (const ready of D.wake_ready || []) observeTime(ready[0]);
 let initialStart = callStart, initialEnd = callEnd;
 for (const event of PROCESS_EVENTS) {
     observeTime(event[1]);
@@ -771,6 +772,18 @@ for (const track of TRACKS) {
 const WAKES = D.wakeups || [];
 const OFF_IDX = new Map(D.offcpu.map((r, i) => [r, i]));
 const WAKE_OF_OFF = new Map();
+const READY_OF_OFF = new Map();
+const READY_BY_TRACK = new Map();
+const READY = D.wake_ready || [];
+for (let ordinal = 0; ordinal < READY.length; ordinal++) {
+    if (ordinal && ordinal % PREPARE_BATCH === 0) yield 'Indexing readiness events…';
+    const [time, target, index] = READY[ordinal];
+    const record = D.offcpu[index];
+    if (record && record[0] === target && time >= record[1] && time <= record[2]) READY_OF_OFF.set(record, time);
+    if (!READY_BY_TRACK.has(target)) READY_BY_TRACK.set(target, []);
+    READY_BY_TRACK.get(target).push(time);
+}
+for (const times of READY_BY_TRACK.values()) yield* sortTimelineRow(times, (left, right) => left - right, 'Sorting readiness events…');
 const WAKE_BLOCK_SIZE = 128;
 const WAKE_BOUNDS = new Float64Array(2 * Math.ceil(WAKES.length / WAKE_BLOCK_SIZE));
 const WAKE_TRACK_BOUNDS = new Int32Array(WAKE_BOUNDS.length);
@@ -778,6 +791,7 @@ function wakeOff(wake) { return wake[5] >= 0 ? D.offcpu[wake[5]] : null; }
 const EVENT_TASKS = new Set();
 if (!N) {
     for (const wake of WAKES) { EVENT_TASKS.add(wake[0]); EVENT_TASKS.add(wake[2]); }
+    for (const target of READY_BY_TRACK.keys()) EVENT_TASKS.add(target);
     for (const section of SECTIONS) EVENT_TASKS.add(section[0]);
 }
 const ORDER = TRACKS.filter(t => t.lo >= 0 || t.off.length || PROCESS_BY_TASK.has(t.id) ||
@@ -1259,7 +1273,7 @@ tlRoot.innerHTML = `
     <button class="tl-chip" data-ov="irq"><i class="dot" style="background:repeating-linear-gradient(135deg,#555 0 2px,transparent 2px 4px)"></i>IRQs off</button>
     <button class="tl-chip" data-ov="rs"><i class="dot" style="background:#f59e0b"></i>Resched delay</button>
     <button class="tl-chip" data-ov="off"><i class="dot" style="background:#9aa3ad"></i>Off-CPU</button>
-    <button class="tl-chip" data-ov="wk"><i class="dot" style="background:#0f9d8a"></i>Wakeups</button>
+    <button class="tl-chip" data-ov="wk" title="Arrows show the wake request source; marks show when a task became runnable"><i class="dot" style="background:#0f9d8a"></i>Wakeups</button>
     <button class="tl-chip off" data-ov="preempt"><i class="dot" style="background:#6b7280"></i>Preempt depth</button>
     <button class="tl-chip" data-ov="mk"><i class="dot" style="background:#8e44ad"></i>Markers</button>
   </span>
