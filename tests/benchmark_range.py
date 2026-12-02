@@ -17,7 +17,7 @@ def fixture(report, destination, count, nested_parent=False):
     data.update(n=count, mode='abs', strings=[f'function_{index:06d}' for index in range(count)],
                 tasks=[dict(pid=1, comm='range-benchmark', kind=0, cpu=0)],
                 errs=[], chains=[], offcpu=[], resched=[], irqoff=[], sections=[], atomic=[],
-                lost=[], inline={}, sources={}, wakeups=[], overhead=None)
+                lost=[], inline={}, sources={}, wakeups=[], wake_ready=[], overhead=None)
     data.pop('tail_calls', None)
     data.pop('uftrace', None)
     data['cols'] = dict(task=[0] * count, depth=[0] * count, start=[0] + [1000] * (count - 1),

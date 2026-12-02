@@ -13,7 +13,11 @@ cd "$(dirname "$0")"
 echo "=== unit / end-to-end / browser ==="
 GOLDEN=0
 for a in "$@"; do [ "$a" = "--golden" ] && GOLDEN=1; done
-python3 -m unittest discover -s . -p 'test_*.py'
+if [[ -n ${FG_TEST_SHARD:-} ]]; then
+    python3 run_shard.py "$FG_TEST_SHARD"
+else
+    python3 -m unittest discover -s . -p 'test_*.py'
+fi
 if [ "$GOLDEN" = 1 ]; then
     echo "=== golden output comparison ==="
     python3 golden.py

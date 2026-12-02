@@ -63,8 +63,8 @@ class UsageExamplesTest(unittest.TestCase):
 
     def test_cli_reference_covers_help_options(self):
         commands = {
-            'fgreport': (('fgreport',), ('fgreport', 'init')),
-            'fgcapture': (('fgcapture',), ('fgcapture.sh',)),
+            'fgreport': (('fgreport',), ('fgreport', 'init'), ('fgreport', 'kernelshark')),
+            'fgcapture': (('fgcapture',), ('fgcapture', '--raw'), ('fgcapture.sh',)),
             'funcgraph': (('funcgraph.py',),),
             'fgview': (('fgview',),),
         }
@@ -76,6 +76,9 @@ class UsageExamplesTest(unittest.TestCase):
                 interpreter = 'bash' if script.endswith('.sh') else sys.executable
                 result = subprocess.run([interpreter, str(ROOT / script), *arguments, '--help'],
                                         cwd=ROOT, text=True, capture_output=True, timeout=20, check=True)
+                if arguments and OPTION.fullmatch(arguments[0]):
+                    self.assertIn(arguments[0], result.stdout.splitlines()[0].split())
+                    expected.add(arguments[0])
                 for line in result.stdout.splitlines():
                     if line.startswith('  -'):
                         declaration = re.split(r'\s{2,}', line[2:], maxsplit=1)[0]

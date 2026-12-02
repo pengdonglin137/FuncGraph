@@ -36,7 +36,7 @@ class DetailExpandTest(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
-    def open_report(self, mode='single', with_calls=False, count=205, no_text=True, function_name='work'):
+    def open_report(self, mode='single', with_calls=False, count=205, no_text=True, function_name='work', serve=False):
         self.serial += 1
         records = []
         for index in range(count):
@@ -54,7 +54,7 @@ class DetailExpandTest(unittest.TestCase):
             options.append('--no-text-view')
         self.kernel.run(str(trace), *options, out=destination)
         report = Path(self.kernel.dir) / destination
-        if mode == 'sidecar':
+        if mode == 'sidecar' or serve:
             server = create_server(report)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -286,7 +286,7 @@ class DetailExpandTest(unittest.TestCase):
         for mode in ('single', 'sidecar'):
             with self.subTest(mode=mode):
                 self.page.set_viewport_size({'width': 600, 'height': 850})
-                self.open_report(mode=mode, with_calls=True, count=8, no_text=False)
+                self.open_report(mode=mode, with_calls=True, count=8, no_text=False, serve=True)
                 line = self.page.evaluate('''() => {
                     fgView('timeline').probe().select(0);
                     const stack = document.querySelector('[data-stack-toggle]');

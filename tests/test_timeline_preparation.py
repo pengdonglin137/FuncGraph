@@ -59,12 +59,14 @@ class TimelinePreparationTest(unittest.TestCase):
             const assert = require('node:assert/strict');
             const SCHED_BLOCK_SIZE = 128, HAS_INL = true, TIMED = true, D = {wakeups: [true]};
             const OPEN_OFF = new Set();
-            let inlineView = false;
+            let inlineView = false, displayCpu = -1;
+            const displayWait = record => displayCpu < 0 || record[6] === displayCpu;
             const offRow = record => inlineView ? record.ldI : record[3];
             for (const count of [31, 437]) for (const unordered of [false, true]) {
                 const off = Array.from({length: count}, (_, index) => {
                     const start = Math.floor(index / 2) * 100;
-                    const record = [0, start, start + 100, index < 128 ? 1 : index < 256 ? 32 : 4];
+                    const record = [0, start, start + 100, index < 128 ? 1 : index < 256 ? 32 : 4,
+                        null, null, index % 3 - 1];
                     record.ldI = index < 128 ? 2 : index < 256 ? 54 : 8;
                     return record;
                 });
@@ -79,10 +81,12 @@ class TimelinePreparationTest(unittest.TestCase):
                 do state = steps.next(); while (!state.done);
                 track.offIndex = state.value;
                 assert.equal(track.offIndex === true, count >= SCHED_BLOCK_SIZE && !unordered);
-                for (inlineView of [false, true]) for (const [left, right] of [[0, count * 200], [6400, 6400], [350, 17200], [30000, 31000]]) {
+                for (displayCpu of [-1, 0, 1]) for (inlineView of [false, true])
+                for (const [left, right] of [[0, count * 200], [6400, 6400], [350, 17200], [30000, 31000]]) {
                     for (const [first, last] of [[0, 100], [1, 1], [2, 2], [3, 31], [32, 32], [54, 54], [55, 75]]) {
                         const expected = off.filter(record => record[1] <= right && record[2] >= left &&
-                            offRow(record) >= first && offRow(record) <= last);
+                            offRow(record) >= first && offRow(record) <= last &&
+                            (displayCpu === -1 || record[6] === displayCpu));
                         const seen = [];
                         const stopped = visitOffIntervals(track, left, right, first, last, (record, depth) => {
                             assert.equal(depth, offRow(record));

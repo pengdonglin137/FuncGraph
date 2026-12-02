@@ -396,7 +396,10 @@ class FgreportTest(unittest.TestCase):
 
         with open(self.env['FG_CONFIG'], 'w', encoding='utf-8') as output:
             output.write('[preset alpha]\nno_text_view = true\nkeep-source = true\n')
-        argv = ['--config', self.env['FG_CONFIG'], '--preset', 'alpha', '--timeline', 'trace.dat']
+        trace = os.path.join(self.tmp.name, 'trace.dat')
+        with open(trace, 'wb'):
+            pass
+        argv = ['--config', self.env['FG_CONFIG'], '--preset', 'alpha', '--timeline', trace]
         configured = parse_args(argv)
         self.assertTrue(configured.no_text_view and configured.keep_source)
         args = parse_args([*argv, '--report-mode=single-windowed', '--text-view'])

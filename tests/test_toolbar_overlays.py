@@ -234,14 +234,14 @@ class ToolbarOverlayBrowserTest(unittest.TestCase):
                 self.page.context.close()
 
     def test_reports_without_shared_filter_focus_the_first_visible_select(self):
-        for report in ('kernel.html', 'events.html'):
+        for report, target in (('kernel.html', '#tlDisplayCpu'), ('events.html', '#tlColorMode')):
             with self.subTest(report=report):
                 self.open_report(width=640, height=480, touch=False)
                 self.page.goto(Path(self.kernel.dir, report).as_uri())
                 self.page.evaluate("async () => { await fgSwitchView('timeline'); }")
                 self.page.locator('[data-act=options]').press('Enter')
-                self.assertTrue(self.page.locator('#tlColorMode').evaluate('element => element === document.activeElement'))
-                self.assert_action_inside('#tlColorMode')
+                self.assertTrue(self.page.locator(target).evaluate('element => element === document.activeElement'))
+                self.assert_action_inside(target)
                 self.page.context.close()
 
     def test_tools_navigation_keys_do_not_change_the_underlying_timeline(self):
@@ -284,8 +284,9 @@ class ToolbarOverlayBrowserTest(unittest.TestCase):
                     }
                 }''', availability)
                 self.page.locator('[data-act=options]').press('Enter')
-                self.assertTrue(self.page.locator('#tlColorMode').evaluate('element => element === document.activeElement'))
-                self.assert_action_inside('#tlColorMode')
+                target = '#tlDisplayCpu'
+                self.assertTrue(self.page.locator(target).evaluate('element => element === document.activeElement'))
+                self.assert_action_inside(target)
                 self.assertEqual(self.state(), before)
                 self.page.context.close()
 
