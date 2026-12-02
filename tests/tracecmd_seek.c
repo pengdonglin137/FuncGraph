@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include <trace-cmd/trace-cmd.h>
+#include <trace-cmd.h>
 
 enum { CPU_COUNT = 4, RECORD_LIMIT = 256 };
 

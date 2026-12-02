@@ -387,8 +387,9 @@ class NativeRawTest(unittest.TestCase):
         flags = shlex.split(subprocess.check_output(
             ['pkg-config', '--cflags', '--libs', 'libtracecmd', 'libtraceevent'], text=True))
         compiler = shlex.split(os.environ.get('CC', 'cc'))
-        subprocess.run([*compiler, '-Wall', '-Wextra', str(Path(__file__).with_name('tracecmd_seek.c')),
-                        '-o', str(executable), *flags], check=True, capture_output=True, text=True)
+        build = subprocess.run([*compiler, '-Wall', '-Wextra', str(Path(__file__).with_name('tracecmd_seek.c')),
+                                '-o', str(executable), *flags], capture_output=True, text=True)
+        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
         for endian in ('<', '>'):
             with self.subTest(endian=endian):
                 self.path.write_bytes(container(endian=endian, sched=True, sched_only=True,
