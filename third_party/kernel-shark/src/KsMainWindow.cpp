@@ -1683,6 +1683,7 @@ void KsMainWindow::_createActions()
 		this,			&KsMainWindow::_pluginAdd);
 
 	_captureAction.setIcon(QIcon::fromTheme("media-record"));
+	_captureAction.setObjectName(QStringLiteral("trace-record-action"));
 	_captureAction.setShortcut(tr("Ctrl+R"));
 	_captureAction.setStatusTip("Capture trace data");
 

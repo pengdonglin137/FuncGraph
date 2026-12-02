@@ -109,6 +109,7 @@ jobs:
         run: |
           bash tests/ci.sh bash -exuo pipefail <<'BASH'
           ulimit -c 0
+          xvfb-run() { timeout --kill-after=5s 120s xvfb-run "$@"; }
           source_dir="$(mktemp -d)"
           tar -xf dist/*.tar.gz -C "$source_dir"
           cd "$source_dir"/funcgraph-*

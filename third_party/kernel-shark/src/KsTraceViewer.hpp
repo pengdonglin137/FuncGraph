@@ -318,7 +318,7 @@ private:
 	QItemDelegate		_itemDelegate;
 
 	QWidget		_searchBar, _searchCriteria, _eventFilters, _searchQuery, _searchActions;
-	QWidget		_searchResults, _eventActions, _eventFacets, _eventScope;
+	QWidget		_searchResults, _eventFacets, _eventScope, _eventActions;
 	QWidget		_eventPrimaryActions, _eventContextActions;
 	QBoxLayout	_searchLayout{QBoxLayout::LeftToRight};
 	QBoxLayout	_criteriaLayout{QBoxLayout::LeftToRight};

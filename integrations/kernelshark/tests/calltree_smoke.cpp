@@ -20925,7 +20925,12 @@ void verifyLinkedCallSelection(KsMainWindow &window, bool navigationOnly, [[mayb
     const auto beforeShortcut = markerRows();
     const auto markerMode = markers->getState();
     QSignalSpy markerChanges(markers, &KsDualMarkerSM::markersChanged);
-    QTest::keyClick(graph, Qt::Key_R, Qt::ControlModifier);
+    auto *record = window.findChild<QAction *>(QStringLiteral("trace-record-action"));
+    require(record, "missing recording action for the Ctrl+R shortcut test");
+    {
+        const QSignalBlocker blockRecord(record);
+        QTest::keyClick(graph, Qt::Key_R, Qt::ControlModifier);
+    }
     require(markerRows() == beforeShortcut && markerChanges.isEmpty(), "Ctrl+R changed the call interval markers");
     QTest::keyClick(graph, Qt::Key_R);
     require(markerRows() == std::make_pair(ssize_t(5), ssize_t(6)) && markerChanges.size() == 1 &&
@@ -31956,7 +31961,7 @@ void verifyFunctionDetails(KsMainWindow &window, const QString &file, bool recor
             workspace->splitterMoved(workspace->sizes().front(), 1);
             QApplication::processEvents();
         };
-        const int targetHeight = source->fontMetrics().lineSpacing() * 6;
+        const int targetHeight = sourceLocation->fontMetrics().lineSpacing() * 5;
         const int cut = sourcePage->height() - targetHeight;
         require(cut > 0, "expected room to shrink the Source page");
         const auto timeWindow = std::make_pair(histo->min, histo->max);
@@ -34127,7 +34132,7 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
     const auto beforeAppendFilter = cpu->currentData();
     auto *table = view->eventTable();
     table->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    table->setFixedHeight(72);
+    table->setFixedHeight(table->horizontalHeader()->height() + 2 * table->frameWidth() + table->rowHeight(0));
     QApplication::processEvents();
     view->setTopRow(0);
     table->verticalScrollBar()->setValue(5);
@@ -34218,7 +34223,10 @@ void verifyTraceLoading(KsMainWindow &window, const QString &file, bool truncate
         }
         require(window.traceMarkers()->getState() == DualMarkerState::A && std::make_pair(histo->min, histo->max) == savedRange,
                 "restoring changed the active marker or timeline range");
-        require(table->rowViewportPosition(table->rowAt(0)) == -5, "reopening the session aligned the clipped Events row to the top");
+        if (table->rowViewportPosition(table->rowAt(0)) != -5)
+            qFatal("reopening the session changed the clipped Events row: saved %d, restored %d, viewport offset %d, scroll %d/%d, mode %d",
+                   position.clippedPixels, restored.clippedPixels, table->rowViewportPosition(table->rowAt(0)),
+                   table->verticalScrollBar()->value(), table->verticalScrollBar()->maximum(), int(table->verticalScrollMode()));
     }
     require(started == 11 && finished == started, "loading didn't send one start and completion per operation");
     std::sort(opens.begin(), opens.end());
