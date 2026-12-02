@@ -390,6 +390,7 @@ class DetailLayoutBrowserTest(unittest.TestCase):
                                 body.scrollWidth <= body.clientWidth + 1;
                         }'''))
                         summary.press('Space')
+                        evidence.locator(':scope > .tl-value-evidence-body').wait_for(state='hidden')
                         self.assertFalse(evidence.evaluate('node => node.open'))
                         self.assertTrue(summary.evaluate('node => node === document.activeElement'))
 
