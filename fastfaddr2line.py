@@ -11,6 +11,8 @@ from collections import defaultdict
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
+from fglib.config import toolchain_affixes
+
 class Symbol:
     def __init__(self, name, addr, size, section):
         self.name = name
@@ -417,8 +419,11 @@ class Addr2Line:
     _limit = 64 * 1024
 
     def __init__(self, executable, cross_compile='', verbose=False, *, env=None, cwd=None):
-        prefix = cross_compile + '-' if cross_compile and not cross_compile.endswith('-') else cross_compile
-        command = [prefix + 'addr2line', '--functions', '--pretty-print', '--inlines', '--addresses',
+        if cross_compile and not cross_compile.endswith('-'):
+            cross_compile += '-'
+        environment = os.environ if env is None else env
+        prefix, suffix = toolchain_affixes(cross_compile, environment.get('LLVM', ''))
+        command = [f'{prefix}addr2line{suffix}', '--functions', '--pretty-print', '--inlines', '--addresses',
                    f'--exe={executable}']
         log(f"Starting addr2line: {' '.join(command)}", verbose)
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -875,9 +880,6 @@ def main():
                 start_kernel = symbol_by_name.get('start_kernel')
                 kernel_src_root = get_kernel_src_root(resolver, start_kernel[0].addr, options.verbose) if start_kernel else ''
                 resolve_addresses(resolver, addr_specs_and_addrs, kernel_src_root, options)
-        except FileNotFoundError:
-            print(f"错误: 未找到{cross_compile}addr2line。请安装binutils。", file=sys.stderr)
-            sys.exit(1)
         except (OSError, EOFError, ValueError) as error:
             print(f"addr2line: {error}", file=sys.stderr)
             sys.exit(1)

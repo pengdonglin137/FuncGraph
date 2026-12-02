@@ -36,6 +36,21 @@ def table(entries, sec_end=0x2000):
 
 @unittest.skipIf(ff is None, 'fastfaddr2line not importable (pyelftools?)')
 class SymbolizerTest(unittest.TestCase):
+    def test_toolchain_selection(self):
+        cases = [('', '', 'addr2line'), ('aarch64-linux-gnu', '', 'aarch64-linux-gnu-addr2line'),
+                 ('aarch64-linux-gnu-', '1', 'llvm-addr2line'), ('', '-20', 'llvm-addr2line-20'),
+                 ('', '/opt/llvm/bin/', '/opt/llvm/bin/llvm-addr2line')]
+        for cross_compile, llvm, command in cases:
+            with self.subTest(llvm=llvm, cross_compile=cross_compile), patch.object(ff.subprocess, 'Popen') as start, \
+                    patch.object(ff.select, 'poll'):
+                with ff.Addr2Line('/build/vmlinux', cross_compile, env={'LLVM': llvm}):
+                    self.assertEqual(start.call_args.args[0], [command, '--functions', '--pretty-print', '--inlines',
+                                                               '--addresses', '--exe=/build/vmlinux'])
+        with patch.dict(os.environ, {'LLVM': '-20'}), patch.object(ff.subprocess, 'Popen') as start, \
+                patch.object(ff.select, 'poll'):
+            with ff.Addr2Line('/build/vmlinux'):
+                self.assertEqual(start.call_args.args[0][0], 'llvm-addr2line-20')
+
     def test_response_framing(self):
         script = '''
 import sys

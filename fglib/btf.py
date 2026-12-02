@@ -18,6 +18,7 @@ vmlinux, so a base BtfInfo must be supplied when loading it.
 """
 
 import gzip
+import io
 import lzma
 import os
 import re
@@ -41,6 +42,8 @@ _KIND_EXTRA = {
 _MODIFIERS = (KIND_TYPEDEF, KIND_VOLATILE, KIND_CONST, KIND_RESTRICT, KIND_TYPE_TAG)
 
 SHF_COMPRESSED = 0x800
+SHT_NOBITS = 8
+ELF_MAGIC = b'\x7fELF'
 COMPILER_SUFFIX = re.compile(
     r'(?:\.(?:isra|constprop|part|clone|lto|lto_priv)\.\d+|'
     r'\.(?:cold|hot)(?:\.\d+)?|\.llvm\.[0-9a-fA-F]+)+$')
@@ -54,9 +57,7 @@ class BtfError(Exception):
 # ELF section extraction
 # ------------------------------------------------------------------
 
-def _read_file(path):
-    with open(path, 'rb') as f:
-        data = f.read()
+def _decompress_file(data, path):
     if data[:2] == b'\x1f\x8b':
         return gzip.decompress(data)
     if data[:6] == b'\xfd7zXZ\x00':
@@ -68,38 +69,53 @@ def _read_file(path):
 
 def elf_section(data, name):
     """Return the contents of section `name` from an ELF image, or None."""
-    if data[:4] != b'\x7fELF':
+    if not data.startswith(ELF_MAGIC):
         return None
-    is64 = data[4] == 2
-    end = '<' if data[5] == 1 else '>'
+    return _read_elf_section(io.BytesIO(data), data[:64], name)
+
+
+def _read_elf_section(stream, header, name):
+    if len(header) < 16 or header[4] not in (1, 2) or header[5] not in (1, 2):
+        raise BtfError('invalid ELF identification')
+    is64 = header[4] == 2
+    end = '<' if header[5] == 1 else '>'
     if is64:
-        shoff, = struct.unpack_from(end + 'Q', data, 0x28)
-        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', data, 0x3A)
-        shfmt = end + 'IIQQQQIIQQ'
+        shoff, = struct.unpack_from(end + 'Q', header, 0x28)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', header, 0x3A)
+        layout = struct.Struct(end + 'IIQQQQIIQQ')
     else:
-        shoff, = struct.unpack_from(end + 'I', data, 0x20)
-        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', data, 0x2E)
-        shfmt = end + 'IIIIIIIIII'
-    if shoff == 0 or shnum == 0:
+        shoff, = struct.unpack_from(end + 'I', header, 0x20)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', header, 0x2E)
+        layout = struct.Struct(end + 'IIIIIIIIII')
+    if shoff == 0 or shnum == 0 or shstrndx >= shnum:
         return None
 
-    def sh(i):
-        f = struct.unpack_from(shfmt, data, shoff + i * shentsize)
-        # name, type, flags, addr, offset, size
-        return f[0], f[1], f[2], f[3], f[4], f[5]
+    extent = stream.seek(0, os.SEEK_END)
+    if shentsize < layout.size or shoff + (shnum - 1) * shentsize + layout.size > extent:
+        raise BtfError('invalid ELF section table bounds')
 
-    if shnum == 0 or shstrndx >= shnum:
-        return None
-    _, _, _, _, str_off, str_size = sh(shstrndx)
-    target = name.encode()
-    for i in range(shnum):
-        n_off, s_type, flags, _, off, size = sh(i)
-        p = str_off + n_off
-        if data[p:p + len(target) + 1] != target + b'\x00':
+    def read_at(offset, size):
+        if offset + size > extent:
+            raise BtfError('invalid ELF section bounds')
+        stream.seek(offset)
+        raw = stream.read(size)
+        if len(raw) != size:
+            raise BtfError('truncated ELF section')
+        return raw
+
+    def section(index):
+        return layout.unpack(read_at(shoff + index * shentsize, layout.size))
+
+    _, _, _, _, str_off, str_size, *_ = section(shstrndx)
+    names = read_at(str_off, str_size)
+    target = name.encode() + b'\x00'
+    for index in range(shnum):
+        name_offset, section_type, flags, _, offset, size, *_ = section(index)
+        if not names.startswith(target, name_offset):
             continue
-        if s_type == 8:  # SHT_NOBITS
+        if section_type == SHT_NOBITS:
             return None
-        raw = data[off:off + size]
+        raw = read_at(offset, size)
         if flags & SHF_COMPRESSED:
             if is64:
                 ch_type, = struct.unpack_from(end + 'I', raw, 0)
@@ -408,17 +424,19 @@ class BtfInfo:
 
 def load_btf(path, base=None):
     """Load BTF from an ELF (.BTF section) or a raw BTF blob. Returns BtfInfo or None."""
-    data = _read_file(path)
-    blob = None
-    if data[:4] == b'\x7fELF':
-        blob = elf_section(data, '.BTF')
-        if blob is None:
-            return None
-    else:
-        blob = data
-    info = BtfInfo(blob, base=base, source=path,
-                   word_size=(8 if data[4] == 2 else 4) if data[:4] == b'\x7fELF' else None)
-    if data[:4] == b'\x7fELF':
+    with open(path, 'rb') as source:
+        prefix = source.read(6)
+        if prefix.startswith(ELF_MAGIC) and source.seekable():
+            header = prefix + source.read(64 - len(prefix))
+            blob = _read_elf_section(source, header, '.BTF')
+        else:
+            data = _decompress_file(prefix + source.read(), path)
+            header = data[:64] if data.startswith(ELF_MAGIC) else None
+            blob = elf_section(data, '.BTF') if header else data
+    if blob is None:
+        return None
+    info = BtfInfo(blob, base=base, source=path, word_size=(8 if header[4] == 2 else 4) if header else None)
+    if header:
         info.elf_source = path
     return info
 

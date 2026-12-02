@@ -4,6 +4,7 @@ import unittest
 
 import helpers  # noqa: F401
 from fglib import inline
+from fglib.kernelshark import source_frames
 
 PLAIN = """arch_stack_walk+0x2cf/0x490:
 kunwind_next_frame_record at arch/arm64/kernel/stacktrace.c:227
@@ -35,6 +36,23 @@ STRUCTURED = [
 
 
 class InlineTest(unittest.TestCase):
+    def test_native_source_frames_expose_explicit_inline_parents(self):
+        frames = source_frames(LISTED, 'https://example.test/linux/')
+        self.assertEqual([(frame['function'], frame['inlined_by'], frame['line']) for frame in frames],
+                         [('class_mutex_destructor', False, 228), ('rb_simple_write', True, 9642)])
+        self.assertIn('include/linux/mutex.h', frames[0]['url'])
+        self.assertEqual(frames[1]['code'][-1][0], 9642)
+        unresolved = source_frames('function at file.c:0')
+        self.assertNotIn('inlined_by', unresolved[0])
+
+    def test_native_source_frames_mark_truncated_outer_frames(self):
+        output = 'innermost at source.c:1\n' + ''.join(
+            f'(inlined by) frame_{index} at source.c:{index + 2}\n' for index in range(16))
+        frames = source_frames(output)
+        self.assertEqual(len(frames), 16)
+        self.assertTrue(frames[-1]['inline_chain_truncated'])
+        self.assertNotIn('inline_chain_truncated', source_frames('\n'.join(output.splitlines()[:-1]))[-1])
+
     def test_plain(self):
         self.assertEqual(inline.parse_chain(PLAIN), [
             ['arch_stack_walk', 'arch/arm64/kernel/stacktrace.c', 390],

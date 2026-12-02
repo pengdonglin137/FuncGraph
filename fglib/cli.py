@@ -495,22 +495,10 @@ def find_faddr2line(args):
     # 借鉴内核 faddr2line 的逻辑
     # 注意：faddr2line 只存在于内核源码的 scripts 目录下，LLVM 没有这个工具
     faddr2line_path = None
-    util_suffix = ""
-    util_prefix = ""
-
     # 从环境变量读取
     cross_compile = os.environ.get('CROSS_COMPILE', '')
     llvm = os.environ.get('LLVM', '')
-
-    if llvm == "":
-        util_prefix = cross_compile
-    else:
-        util_prefix = "llvm-"
-
-        if llvm.endswith("/"):
-            util_prefix = llvm + util_prefix
-        elif llvm.startswith("-"):
-            util_suffix = llvm
+    util_prefix, util_suffix = config.toolchain_affixes(cross_compile, llvm)
 
     # faddr2line 只存在于内核源码中，不使用工具链前缀
     # 但我们需要记录这些信息，因为后续可能需要调用其他工具（如 readelf、addr2line）

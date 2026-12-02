@@ -1,4 +1,6 @@
 """fgreport: presets, the composed funcgraph.py command, output naming, big-trace switch, real run."""
+import errno
+import io
 import json
 import os
 from importlib.machinery import SourceFileLoader
@@ -93,16 +95,129 @@ class FgreportTest(unittest.TestCase):
         inspect = {'op': 'inspect', 'function': 'child', 'return_site': 'root+0x8/0x100'}
         requests = [{'id': 0, 'op': 'presets'}, {'id': 1, **inspect},
                     {'id': 2, **inspect, 'preset': 'beta'}, {'id': 3, **inspect, 'preset': 'unknown'},
-                    {'id': 4, **inspect, 'preset': ''}]
+                    {'id': 4, **inspect, 'preset': ''}, {'id': 5, 'op': 'presets', 'capabilities': True}]
         process = subprocess.run([sys.executable, SCRIPT, '_kernelshark'], env=dict(self.env, FG_PRESET='beta'),
                                  input=''.join(json.dumps(request) + '\n' for request in requests),
                                  capture_output=True, text=True, timeout=10, check=True)
-        catalog, default, selected, unknown, no_preset = map(json.loads, process.stdout.splitlines())
+        catalog, default, selected, unknown, no_preset, extended = map(json.loads, process.stdout.splitlines())
         self.assertEqual(catalog, {'id': 0, 'presets': ['alpha', 'beta'], 'default': 'beta', 'config_path': self.env['FG_CONFIG']})
         self.assertEqual(default, {'id': 1, 'source': [], 'caller_source': []})
         self.assertEqual(selected, {'id': 2, 'source': [], 'caller_source': []})
         self.assertIn("preset 'unknown'", unknown['error'])
         self.assertEqual(no_preset, {'id': 4, 'source': [], 'caller_source': []})
+        self.assertEqual(extended, {**catalog, 'id': 5, 'inline_sites': True})
+
+    def test_kernelshark_inline_sites_validate_and_deduplicate(self):
+        from fglib import kernelshark
+
+        metadata = kernelshark.Metadata(self.env['FG_CONFIG'], None)
+        self.addCleanup(metadata.close)
+        first, second = 'caller+0x7/0x10', 'other+0x8/0x20'
+        outer, inner = {'function': 'caller', 'inlined_by': False}, {'function': 'inlined', 'inlined_by': True}
+        with mock.patch.object(metadata, 'lookup_source', side_effect=[[outer, inner], [outer]]) as lookup, \
+                mock.patch.object(metadata, '_inspect_arguments') as btf:
+            for invalid in [None, [], first, [0], [first, 'bad'], [first] * 17]:
+                with self.subTest(sites=invalid), self.assertRaises(ValueError):
+                    metadata.inline_sites({'sites': invalid})
+            lookup.assert_not_called()
+            self.assertEqual(metadata.inline_sites({'sites': [first, second, first]}),
+                             {'sites': {first: [outer, inner], second: []}})
+            self.assertEqual(lookup.call_args_list, [mock.call(first, include_code=False), mock.call(second, include_code=False)])
+            btf.assert_not_called()
+
+    def test_kernelshark_inline_sites_skip_source_code_and_retry_lookup_errors(self):
+        try:
+            import fastfaddr2line as resolver
+        except ImportError:
+            self.skipTest('pyelftools is not installed')
+        from fglib import kernelshark
+
+        image = Path(self.tmp.name) / 'vmlinux'
+        image.touch()
+        Path(self.env['FG_CONFIG']).write_text(f'[default]\nvmlinux = {image}\n', encoding='utf-8')
+        metadata = kernelshark.Metadata(self.env['FG_CONFIG'], None)
+        self.addCleanup(metadata.close)
+        broken, healthy = mock.Mock(), mock.Mock()
+        broken.query.side_effect = OSError('fixture resolver failed')
+        healthy.query.return_value = ['inlined at inlined.h:9', '(inlined by) caller at caller.c:13']
+        site = 'caller+0x2/0x10'
+        with mock.patch.object(resolver, 'Addr2Line', side_effect=[broken, healthy]), \
+                mock.patch.object(resolver, 'load_elf_data', return_value=({}, {}, None)), \
+                mock.patch.object(resolver, 'find_matching_symbol', return_value=(32, '.text', 34)), \
+                mock.patch.object(resolver, 'print_source_code') as print_source:
+            failed = metadata.inline_sites({'sites': [site]})
+            self.assertEqual(failed['sites'], {})
+            self.assertIn('fixture resolver failed', failed['error'])
+            frames = metadata.inline_sites({'sites': [site]})['sites'][site]
+            self.assertEqual([frame['function'] for frame in frames], ['inlined', 'caller'])
+            self.assertTrue(all(not frame['code'] for frame in frames))
+            print_source.assert_not_called()
+            self.assertEqual(metadata.lookup_source(site), [])
+            print_source.assert_called_once()
+            self.assertEqual(healthy.query.call_count, 2)
+
+    def test_kernelshark_argument_progress(self):
+        from fglib import kernelshark
+
+        request = {'op': 'inspect', 'function': 'child', 'arguments': 1}
+        requests = [{'id': 1, **request}, {'id': 2, 'progress': True, **request},
+                    {'id': 3, 'progress': True, **request}]
+        arguments = {'prototype': 'int child(int fd)', 'argument_names': ['fd'], 'argument_count': 1}
+        source = [{'location': 'child at child.c:42', 'line': 42}]
+        output = io.StringIO()
+        snapshots = []
+
+        def lookup(*_args):
+            snapshots.append([json.loads(line) for line in output.getvalue().splitlines()])
+            if len(snapshots) == 3:
+                raise OSError('source resolver failed')
+            return source
+
+        with mock.patch('sys.stdin', [json.dumps(item) for item in requests]), mock.patch('sys.stdout', output), \
+                mock.patch.object(kernelshark.Metadata, '_inspect_arguments', return_value=arguments), \
+                mock.patch.object(kernelshark.Metadata, 'lookup_source', side_effect=lookup):
+            kernelshark.serve(lambda: self.env['FG_CONFIG'], lambda: None)
+
+        final = {'source': source, **arguments}
+        first = {'id': 1, **final}
+        early = {'id': 2, 'phase': 'arguments', **arguments}
+        second = {'id': 2, **final}
+        early_failure = {'id': 3, 'phase': 'arguments', **arguments}
+        self.assertEqual(snapshots, [[], [first, early], [first, early, second, early_failure]])
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],
+                         [first, early, second, early_failure, {'id': 3, 'error': 'source resolver failed'}])
+
+    def test_kernelshark_arguments_without_source(self):
+        from fglib import kernelshark
+
+        request = {'id': 1, 'op': 'inspect', 'function': 'child', 'arguments': 1,
+                   'call_site': 'root+0x8/0x100', 'progress': True, 'include_source': False}
+        arguments = {'prototype': 'int child(int fd)', 'argument_names': ['fd']}
+        output = io.StringIO()
+        with mock.patch('sys.stdin', [json.dumps(request)]), mock.patch('sys.stdout', output), \
+                mock.patch.object(kernelshark.Metadata, '_inspect_arguments', return_value=arguments), \
+                mock.patch.object(kernelshark.Metadata, 'lookup_source') as source:
+            kernelshark.serve(lambda: self.env['FG_CONFIG'], lambda: None)
+        source.assert_not_called()
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],
+                         [{'id': 1, 'source_deferred': True, **arguments}])
+
+    def test_kernelshark_definition_without_cached_caller_source(self):
+        from fglib import kernelshark
+
+        request = {'op': 'inspect', 'function': 'child', 'call_site': 'root+0x7/0x100'}
+        requests = [{'id': 1, 'include_caller_source': False, **request}, {'id': 2, **request}]
+        definition = [{'location': 'child at child.c:42', 'line': 42}]
+        caller = [{'location': 'helper at root.c:10', 'line': 10}]
+        output = io.StringIO()
+        with mock.patch('sys.stdin', [json.dumps(item) for item in requests]), mock.patch('sys.stdout', output), \
+                mock.patch.object(kernelshark.Metadata, '_inspect_arguments', return_value={}), \
+                mock.patch.object(kernelshark.Metadata, 'lookup_source', side_effect=[definition, definition, caller]) as source:
+            kernelshark.serve(lambda: self.env['FG_CONFIG'], lambda: None)
+        self.assertEqual(source.call_args_list, [mock.call('child+0x0/0x1', True),
+                                                mock.call('child+0x0/0x1', True), mock.call(request['call_site'])])
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],
+                         [{'id': 1, 'source': definition}, {'id': 2, 'source': definition, 'caller_source': caller}])
 
     def test_kernelshark_source_frames(self):
         from fglib.kernelshark import source_frames
@@ -110,6 +225,7 @@ class FgreportTest(unittest.TestCase):
         frames = source_frames('f+0x0/0x12:\nf at file.c:52\n 51 \t\tint x;\n'
                                '>52<\t\treturn x < 2;\n(inlined by) main at root.c:3\n')
         self.assertEqual([frame['line'] for frame in frames], [52, 3])
+        self.assertEqual([frame['file'] for frame in frames], ['file.c', 'root.c'])
         self.assertIn('return</span> x &lt;', frames[0]['code'][1][1])
         self.assertTrue(frames[0]['code'][0][1].startswith('    '))
         self.assertEqual(frames[1]['code'], [])
@@ -120,6 +236,7 @@ class FgreportTest(unittest.TestCase):
                                '\nroot at /unknown/root.c:25\nother at kernel/other.c:0\n',
                                'https://github.com/torvalds/linux/blob/v6.18')
         self.assertEqual(frames[0]['url'], 'https://github.com/torvalds/linux/blob/v6.18/fs/read%20write.c#L13')
+        self.assertEqual(frames[0]['file'], 'fs/read write.c')
         self.assertEqual([line[0] for line in frames[0]['code']], list(range(1, 26)))
         self.assertNotIn('url', frames[1])
         self.assertNotIn('url', frames[2])
@@ -202,6 +319,36 @@ class FgreportTest(unittest.TestCase):
             load.assert_called_once_with(image)
             metadata.close()
             after_idle.close.assert_called_once()
+
+    def test_kernelshark_missing_preset_symbolizer_can_be_retried(self):
+        import fastfaddr2line as resolver
+        from fglib.kernelshark import Metadata
+
+        image = Path(self.tmp.name) / 'vmlinux'
+        image.touch()
+        path = Path(self.env['FG_CONFIG'])
+        path.write_text(f'[preset test]\nvmlinux = {image}\nllvm = -20\n', encoding='utf-8')
+        replacement = mock.Mock()
+        replacement.query.return_value = ['child at /build/child.c:2']
+        unavailable = FileNotFoundError(errno.ENOENT, 'not installed', 'llvm-addr2line-20')
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(resolver, 'Addr2Line', side_effect=[unavailable, replacement]) as start, \
+                mock.patch.object(resolver, 'load_elf_data', return_value=({}, {}, None)), \
+                mock.patch.object(resolver, 'find_matching_symbol', return_value=(16, '.text', 16)), \
+                mock.patch.object(Metadata, '_inspect_arguments', return_value={'prototype': 'int child(void)'}):
+            metadata = Metadata(str(path), 'test')
+            try:
+                self.assertEqual(metadata.environment['LLVM'], self.env.get('LLVM', '-20'))
+                result = metadata.inspect({'function': 'child'})
+                self.assertIn('llvm-addr2line-20', result['error'])
+                self.assertEqual(result['prototype'], 'int child(void)')
+                self.assertEqual(result['source'], [])
+                result = metadata.inspect({'function': 'child'})
+                self.assertNotIn('error', result)
+                self.assertEqual(result['source'][0]['line'], 2)
+                self.assertEqual(start.call_count, 2)
+            finally:
+                metadata.close()
 
     def test_kernelshark_closes_each_preset_session(self):
         from fglib import kernelshark

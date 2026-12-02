@@ -1,8 +1,13 @@
 """btf.py: type classification from a synthetic BTF blob, ELF extraction, split BTF."""
+import gzip
+import io
+import lzma
 import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
+import zlib
 
 import helpers  # noqa: F401
 from fglib import btf
@@ -137,6 +142,35 @@ class BtfTest(unittest.TestCase):
         vml = self.write('vmlinux', make_elf({'.text': b'\0' * 16}))
         self.assertIsNone(btf.load_btf(vml))
         self.assertEqual(len(btf.build_return_db(vml)), 0)
+
+    def test_elf_btf_does_not_read_unrelated_debug_data(self):
+        image = make_elf({'.debug_info': b'\xff' * (256 * 1024), '.BTF': base_blob().blob()})
+
+        class TrackedFile(io.BytesIO):
+            def read(self, size=-1):
+                content = super().read(size)
+                self.bytes_read += len(content)
+                return content
+
+        source = TrackedFile(image)
+        source.bytes_read = 0
+        with mock.patch.object(btf, 'open', return_value=source, create=True):
+            info = btf.load_btf('vmlinux')
+        self.assertEqual(info.lookup('ret_int'), ('sint', 4))
+        self.assertEqual(info.word_size, 8)
+        self.assertLess(source.bytes_read, 2048)
+
+    def test_compressed_elf_and_btf_are_still_supported(self):
+        blob = base_blob().blob()
+        compressed = struct.pack('<IIQQ', 1, 0, len(blob), 1) + zlib.compress(blob)
+        image = bytearray(make_elf({'.BTF': compressed}))
+        shoff, = struct.unpack_from('<Q', image, 0x28)
+        struct.pack_into('<Q', image, shoff + 64 + 8, btf.SHF_COMPRESSED)
+        for suffix, data in (('', image), ('.gz', gzip.compress(image)), ('.xz', lzma.compress(image))):
+            with self.subTest(suffix=suffix):
+                info = btf.load_btf(self.write('vmlinux' + suffix, data))
+                self.assertEqual(info.lookup('ret_int'), ('sint', 4))
+                self.assertEqual(info.word_size, 8)
 
     def test_split_module_btf(self):
         base = btf.BtfInfo(base_blob().blob())

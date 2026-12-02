@@ -35,6 +35,14 @@ class ConfigError(Exception):
     pass
 
 
+def toolchain_affixes(cross_compile, llvm):
+    if not llvm:
+        return cross_compile, ''
+    if llvm.endswith('/'):
+        return llvm + 'llvm-', ''
+    return 'llvm-', llvm if llvm.startswith('-') else ''
+
+
 def find_config(explicit=None):
     if explicit:
         if not os.path.isfile(explicit):

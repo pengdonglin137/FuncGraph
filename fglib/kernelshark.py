@@ -14,10 +14,13 @@ from types import SimpleNamespace
 
 from . import config
 from .highlight import highlight_c_code
+from .inline import RE_POS
 from .util import build_source_url, source_browser_url
 
 
 SOURCE_CONTEXT_LINES = 12
+CALL_SITE_PATTERN = re.compile(r'[\w.$]+\+0x[\da-f]+/0x[\da-f]+')
+INLINE_SITE_BATCH = 16
 
 
 def source_frames(output, base_url=None):
@@ -32,9 +35,15 @@ def source_frames(output, base_url=None):
         location = re.fullmatch(r'(.+? at (?!\?\?:)(.+):(\d+))(?: \(discriminator \d+\))?', line.strip())
         if location:
             if len(frames) == 16:
+                if line.lstrip().startswith('(inlined by)'):
+                    frames[-1]['inline_chain_truncated'] = True
                 break
             path, number = location[2], int(location[3])
-            frame = {'location': location[1], 'line': number, 'code': []}
+            frame = {'location': location[1], 'file': path, 'line': number, 'code': []}
+            position = RE_POS.fullmatch(line.strip())
+            if position and number > 0:
+                frame['function'] = position[1]
+                frame['inlined_by'] = line.lstrip().startswith('(inlined by)')
             if base_url and number > 0 and not os.path.isabs(path) and '..' not in path.split('/'):
                 frame['url'] = build_source_url(base_url, path, number)
             frames.append(frame)
@@ -106,21 +115,24 @@ class Metadata:
         self._idle_timer.daemon = True
         self._idle_timer.start()
 
-    def lookup_source(self, site, entry=False):
+    def lookup_source(self, site, entry=False, include_code=True):
         with self._resolver_lock:
             try:
-                return self._lookup_source(site, entry)
+                return self._lookup_source(site, entry, include_code)
             except TimeoutError:
-                self.source_error = 'Source lookup timed out. Select the call again to retry.'
+                self.source_error = 'Source lookup timed out.'
             except (EOFError, BrokenPipeError):
-                self.source_error = 'The source resolver stopped. Select the call again to retry.'
-            except (ImportError, OSError, ValueError):
-                pass
+                self.source_error = 'The source resolver stopped.'
+            except FileNotFoundError as error:
+                self.source_error = f'Source lookup failed: {error.strerror}: {error.filename}'
+            except (ImportError, OSError, ValueError) as error:
+                if not include_code:
+                    self.source_error = f'Source lookup failed: {error}'
             self._close_resolver()
             return []
 
     @lru_cache(maxsize=256)
-    def _lookup_source(self, site, entry):
+    def _lookup_source(self, site, entry, include_code=True):
         if not self.image or not os.path.isfile(self.image):
             return []
         from elftools.common.exceptions import ELFError
@@ -150,35 +162,65 @@ class Metadata:
         if self._idle_timer is None:
             self._schedule_expiration(self.resolver_idle_seconds)
         lines = format_locations(result, self.source_root, self.source_options, self.source_dir)
+        if not include_code:
+            return source_frames('\n'.join(lines), self.base_url)
         output = io.StringIO()
         print_source_code(lines, self.source_root, self.source_options, output=output, cwd=self.source_dir,
                           context_lines=SOURCE_CONTEXT_LINES)
         return source_frames(output.getvalue(), self.base_url)
 
-    def inspect(self, request):
+    def _inspect_arguments(self, name, count):
+        if self.settings.no_btf or not (self.settings.vmlinux or self.settings.btf):
+            return {}
+        from .btf import ReturnTypeLoader
+
+        if self.database is None:
+            self.database = ReturnTypeLoader(self.settings.vmlinux, self.settings.btf).build()
+        match = self.database.display_prototype(name, None)
+        if not match:
+            return {}
+        info, prototype, symbol, _ = match
+        result = {'prototype': info.prototype(prototype, symbol),
+                  'argument_names': self.database.argument_names(name, min(count, 64))}
+        argument_types = self.database.function_types(name) or {}
+        if 'argc' in argument_types:
+            result['argument_count'] = argument_types['argc']
+        return result
+
+    def inspect(self, request, emit_arguments=None):
         name = request.get('function', '')
         self.source_error = ''
+        include_source = request.get('include_source') is not False
         result = {}
         if re.fullmatch(r'[a-zA-Z_.$][\w.$]*', name):
-            result['source'] = self.lookup_source(name + '+0x0/0x1', True)
-            if not self.settings.no_btf and (self.settings.vmlinux or self.settings.btf):
-                from .btf import ReturnTypeLoader
-
-                if self.database is None:
-                    self.database = ReturnTypeLoader(self.settings.vmlinux, self.settings.btf).build()
-                info, prototype, symbol, _ = self.database.display_prototype(name, None) or (None, None, None, None)
-                if info:
-                    result['prototype'] = info.prototype(prototype, symbol)
-                    result['argument_names'] = self.database.argument_names(name, min(request.get('arguments', 0), 64))
-                    argument_types = self.database.function_types(name) or {}
-                    if 'argc' in argument_types:
-                        result['argument_count'] = argument_types['argc']
+            result.update(self._inspect_arguments(name, request.get('arguments', 0)))
+            if result and include_source and emit_arguments:
+                emit_arguments(result)
+            if include_source:
+                result['source'] = self.lookup_source(name + '+0x0/0x1', True)
+        if not include_source:
+            return {'source_deferred': True, **result}
         site = request.get('call_site', request.get('return_site', ''))
-        if re.fullmatch(r'[\w.$]+\+0x[\da-f]+/0x[\da-f]+', site):
+        if request.get('include_caller_source') is not False and CALL_SITE_PATTERN.fullmatch(site):
             result['caller_source'] = self.lookup_source(site)
         if self.source_error:
             result['error'] = self.source_error
         return result
+
+    def inline_sites(self, request):
+        sites = request.get('sites')
+        if not isinstance(sites, list) or not 1 <= len(sites) <= INLINE_SITE_BATCH or any(
+                not isinstance(site, str) or not CALL_SITE_PATTERN.fullmatch(site) for site in sites):
+            raise ValueError(f'expected 1 to {INLINE_SITE_BATCH} recorded call sites')
+
+        self.source_error = ''
+        resolved = {}
+        for site in dict.fromkeys(sites):
+            frames = self.lookup_source(site, include_code=False)
+            if self.source_error:
+                return {'sites': resolved, 'error': self.source_error}
+            resolved[site] = frames if len(frames) > 1 and frames[1].get('inlined_by') else []
+        return {'sites': resolved}
 
 
 def serve(config_path, default_preset):
@@ -198,7 +240,9 @@ def serve(config_path, default_preset):
                     settings.read(path, encoding='utf-8')
                     result = {'presets': [section[7:] for section in settings.sections() if section.startswith('preset ')],
                               'default': preset, 'config_path': os.path.abspath(path)}
-                elif request['op'] == 'inspect':
+                    if request.get('capabilities') is True:
+                        result['inline_sites'] = True
+                elif request['op'] in ('inspect', 'inline_sites'):
                     stamp = os.stat(path) if os.path.isfile(path) else None
                     key = path, preset, stamp and (stamp.st_dev, stamp.st_ino, stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size)
                     if key != active:
@@ -207,7 +251,15 @@ def serve(config_path, default_preset):
                         metadata = Metadata(path, preset)
                         session.callback(metadata.close)
                         active = key
-                    result = metadata.inspect(request)
+                    def emit_arguments(arguments):
+                        print(json.dumps({'id': request_id, 'phase': 'arguments', **arguments}), file=output, flush=True)
+
+                    if request['op'] == 'inline_sites':
+                        result = metadata.inline_sites(request)
+                    elif request.get('progress') is True:
+                        result = metadata.inspect(request, emit_arguments)
+                    else:
+                        result = metadata.inspect(request)
                 else:
                     raise ValueError('unknown request')
             except (config.ConfigError, configparser.Error, OSError, ValueError, TypeError, KeyError) as error:
