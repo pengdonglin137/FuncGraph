@@ -10,6 +10,7 @@
  */
 
 // Qt
+#include <QFileInfo>
 #include <QLocalSocket>
 
 // KernelShark
@@ -544,7 +545,7 @@ KsCaptureDialog::KsCaptureDialog(QWidget *parent)
   _captureMon(this),
   _captureProc(this)
 {
-	QString captureExe;
+	QString captureExe = QStringLiteral("trace-cmd");
 
 	this->setWindowTitle("Capture");
 	_layout.addWidget(&_captureCtrl);
@@ -560,10 +561,13 @@ KsCaptureDialog::KsCaptureDialog(QWidget *parent)
 	connect(&_captureCtrl._closeButton,	&QPushButton::pressed,
 		this,				&KsCaptureDialog::close);
 
-	if (!KsUtils::isInstalled())
-		captureExe = QString(_INSTALL_PREFIX) + QString("/bin/trace-cmd");
-	else
+	const QString localRecorder = QStringLiteral(_INSTALL_PREFIX "/bin/trace-cmd");
+#ifdef TRACECMD_EXECUTABLE
+	if (QFileInfo(TRACECMD_EXECUTABLE).isExecutable())
 		captureExe = TRACECMD_EXECUTABLE;
+#endif
+	if (!KsUtils::isInstalled() && QFileInfo(localRecorder).isExecutable())
+		captureExe = localRecorder;
 
 	_captureProc.setProgram(captureExe);
 
@@ -585,6 +589,11 @@ void KsCaptureDialog::_capture()
 	_captureMon.print(QString("trace-cmd " + argv.join(" ") + "\n"));
 	_captureProc.setArguments(argv);
 	_captureProc.start();
+	if (!_captureProc.waitForStarted()) {
+		_captureMon.print(tr("Could not start trace-cmd: %1\n").arg(_captureProc.errorString()));
+		_captureMon._argsModified = false;
+		return;
+	}
 	_captureProc.waitForFinished();
 
 	/* Reset the _argsModified flag. */
