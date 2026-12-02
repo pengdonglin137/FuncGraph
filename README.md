@@ -16,15 +16,16 @@ Turn Linux ftrace and uftrace recordings into interactive HTML you can open offl
 - **Record your first trace:** [Install](#install), then follow the [quick start](#quick-start) to capture, generate a report, and inspect a call.
 - **Already have a trace:** [Skip capture and generate a report](#already-have-a-trace-generate-a-report-directly).
 - **Just want to see it:** Open the [live mixed report](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html) and select `dispatch_datagram` to inspect its arguments and caller site. No installation needed; there's also a [kernel-only report](https://pengdonglin137.github.io/FuncGraph/sample.html).
+- **Prefer a desktop viewer:** [Try the KernelShark preview](#try-the-kernelshark-desktop-preview) on Linux x86_64, with a bundled recording or your own `trace.dat`.
 
 [![Mixed user/kernel Timeline with recorded arguments and source](sample_mixed.png)](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)
 
 ## Install
 
-Use Python **3.8+**. Download a wheel from [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases), not PyPI. Pick one for your task:
+For the command-line tools, use Python **3.8+**. Download a wheel from [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest), not PyPI. Pick one for your task:
 
-- **Generate reports or capture kernel calls only:** Use the `py3-none-any.whl` wheel. Kernel capture also needs Linux tracefs and root on the target.
-- **Capture user or mixed calls, or open a uftrace recording directory:** Use `linux_x86_64.whl` or `linux_aarch64.whl` for your architecture; they bundle patched uftrace. A saved FuncGraph JSONL export doesn't need it.
+- **Read ftrace text or exported FuncGraph JSONL, or capture kernel calls:** Use `py3-none-any.whl`. Capturing kernel calls also needs Linux tracefs and root on the target; opening a report does not.
+- **Capture user or mixed calls, or open a uftrace recording directory:** Run `uname -m` on the machine that will run uftrace, then choose `linux_x86_64.whl` or `linux_aarch64.whl`. Both bundle patched uftrace. A `.dat` container instead needs the [raw decoder](docs/raw-input.md) for HTML conversion.
 
 For example, install the portable wheel. Replace `<version>` with the version in the file you downloaded:
 
@@ -34,6 +35,18 @@ fgreport --help
 ```
 
 Add `[all]` after the wheel filename inside the quotes for fast symbol lookup and source highlighting. See [package selection and requirements](docs/capture.md#choose-a-package-and-capture-mode) for platform libraries and recorder overrides.
+
+### Try the KernelShark desktop preview
+
+Download `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest). It contains a viewer and demos, not a Python wheel. No checkout, compilation, or recording permission is needed to open the bundled recording, but your system needs the [desktop runtime](integrations/kernelshark/README.md#local-demo--本机体验版).
+
+```bash
+tar -xzf FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
+cd FuncGraph-Desktop-Preview
+./start
+```
+
+Use `./start /path/to/trace.dat` to open a trace-cmd recording. To try Events following the visible timeline, jump from inline frames to source, or troubleshoot launch errors, follow the [desktop quick-start guide](integrations/kernelshark/preview-guide.en.md). To build from source or add a permanent menu entry, see the [KernelShark integration reference](integrations/kernelshark/README.md#application-menu--应用菜单).
 
 ## Quick start
 
@@ -75,7 +88,7 @@ Skip capture and use the command for your input below. Without capture access, y
 | uftrace recording directory | `fgreport --open --uftrace capture.data`; don't pass the directory as a trace file. | FuncGraph's patched uftrace, selected automatically when bundled. |
 | FuncGraph uftrace JSONL export | `fgreport --open capture.jsonl` | No local uftrace needed; not an arbitrary upstream JSON format. |
 
-**Prefer the desktop UI?** [Build the bundled KernelShark and add it to your application menu in one step](integrations/kernelshark/README.md#application-menu--应用菜单). The source is already in this repository; no separate KernelShark checkout is needed. Open a recording from the menu, your file manager, or `./fgreport kernelshark trace.dat`. Press `Ctrl+K` to find a CPU or task track without moving the time window. To keep a track in view while scrolling, right-click its label and choose **Pin track to top**. Export a session to restore the pin later.
+For `.dat`, you can also [open the original recording in KernelShark](#try-the-kernelshark-desktop-preview) without generating HTML.
 
 ### Optional: save a kernel preset
 
@@ -123,11 +136,11 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 
 | What do you want to check? | Next step |
 | --- | --- |
-| Where did the time go? | Select a slow call in **Timeline** and check its call tree and total/self time. Self time isn't CPU time; investigating waits and wakeups needs scheduling events. |
+| Where did the time go? | Follow the [`sendto` timing walkthrough](docs/examples.md#go-from-elapsed-time-to-evidence) to break down elapsed time in **Timeline** and verify the original record in **Text**. |
 | Why did a call fail? | Check recorded arguments, return values and the caller site in call details. Follow the trace-line link to **Text** for context. |
 | Just one CPU or event type? | Pick CPUs in **Text → Filter → cpu** or pick events from **Event type** (under **More** on phones). The report needs the corresponding records; regenerate older reports to get the controls. |
 | Need a smaller report for one task? | Confirm the scope, then [save a smaller report](#replay-the-included-samples). Keep the original trace: report filters can be cleared, but records omitted before generation can't be restored. Use report filters for uftrace directories and JSONL. |
-| Did a change make a difference? | Record the same workload with the same settings, then run `fgreport -c baseline.txt --open current.txt`. In **Compare**, check call counts before comparing per-call timings. Don't filter different runs on a single PID. |
+| Did a change make a difference? | Record the same workload with the same settings, then run `fgreport -c baseline.txt --open current.txt`. Follow the [Compare walkthrough](docs/examples.md#read-calls-and-durations-in-compare) to check call counts before comparing durations. Don't filter different runs on a single PID. |
 
 ## Capture user and kernel calls
 
@@ -196,6 +209,7 @@ Before sharing a report, check embedded arguments, paths, and source for sensiti
 | --- | --- |
 | Look up each command's options, defaults and restrictions | [Command-line reference](docs/cli.md) |
 | Learn controls, filters, colors and analysis panels | [User guide](docs/guide.en.md) |
+| Fix a failed command or missing report data | [Troubleshoot by symptom](docs/guide.en.md#10-faq) |
 | Replay, use presets, compare runs or export JSON/CSV | [Scenario examples](docs/examples.md) |
 | Record kernel, user or mixed execution | [Capture cases](docs/capture.md) |
 | Build and trace a real tool with its dependency | [pigz + zlib](docs/pigz.md) |

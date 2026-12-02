@@ -1,122 +1,19 @@
 # FuncGraph 使用指南
 
-Text / Timeline（以及启用时的 Compare）标签栏在正文滚动时固定在页面顶部，
-Text 工具栏位于其下方，无需回到页首即可切换视图。往返保留 Text 的纵向/横向阅读位置，
-以及 Timeline 的选择、时间范围和筛选；跳行仍会定位到目标记录。旧 HTML 需重新生成。
-切换与悬浮提示的实现、验证和性能边界见[视图往返说明](performance-view-roundtrip.md)。
+[English](guide.en.md) · [快速开始](../README.cn.md#快速开始) · [命令行参考](cli.cn.md)
 
-Timeline 的 Tools 与紧凑布局 Notes 在短窗口中会自动限高或向上展开，内容在面板内
-滚动，不必滚动整页来寻找底部按钮。面板保持在粘性标签栏之上，配色及操作入口不变；
-可见窗口变化时重新定位。重新打开 Tools 保留内部阅读位置，焦点落在当前可见的可用控件；
-只有说明文字时聚焦面板，不跳回屏幕外的筛选框。菜单内的方向键、Home / End 和翻页键
-不会移动下方时间轴，输入框和下拉框仍保留原生键盘操作。旧 HTML 需重新生成。
-见[菜单定位与验证边界](toolbar-overlays.md)。
+按你现在的问题选一条路径，不用从头读完整篇指南：
 
-Timeline 的 Help 在普通和全屏模式下都按可视窗口定位。短屏滚动后仍可打开，
-内容在面板内滚动，关闭时保留时间范围、选择和原阅读位置。旧报告需重新生成，
-详见[短窗口全屏说明与验证](fullscreen-short-viewports.md)。
-
-紧凑 Timeline 的查找区按输入、跳转按钮和完整计数的宽度换行，避免短横屏窗口中
-“下一个”被全屏按钮覆盖。原有按钮、查询语义和触屏目标尺寸不变；旧报告需重新
-生成。实现和验证范围见[查找工具栏说明](search-toolbar.md)。
-
-在 Text 展开源码后切回 Timeline，会保留源码面板和阅读位置，不卸载正文。
-鼠标拖选的文字会在 Text 隐藏期间暂存，返回时恢复；空光标选区不保留，避免浏览器
-反复扫描隐藏正文，导致 Timeline 的 slice 高亮和悬浮提示迟滞。输入框的编辑选区不受影响。
-
-包含 trace event 时，Text 工具栏上的 **Events: shown / hidden**（手机端在 **More** 中）可隐藏事件及任务切换
-提示行，函数调用、丢失警告和原始数据不变。设置会记住；明确跳转到隐藏事件时自动
-恢复显示。完整 Text 只更新事件行，不重新处理无关的已展开源码；单文件报告首次
-切换也不会为此构建完整的分析/折叠模型。按钮获得焦点后可用
-Enter / 空格激活；链接、表单控件及可编辑内容保留自身的键盘操作，不再误触发 Text
-行导航快捷键。旧报告需要重新生成才能获得这些修复。
-窗口化筛选准备期间切换 Events 会保留待应用条件，复用已算好的完整命中集合；取消、
-排序变更或 Full Text 交接后不会被旧显隐重试覆盖。见[筛选交互说明](windowed-filter-transactions.md#event-visibility-while-filtering)。
-验证方式及性能边界见[事件显隐优化说明](performance-text-events.md)。
-大单文件会复用浏览器精确测得的事件显示/隐藏宽度，避免每次切换都重测全部块；
-筛选、折叠或布局改变后仍按需重测，不截断长内容。见[宽度复用实测与边界](performance-text-event-widths.md)。
-
-报告启用筛选且包含可识别的事件名时，点击 Text 工具栏的 **Event type**（手机端在 **More** 中），
-即可按记录数浏览事件类型，勾选一个或多个类型后点击 **Apply**。类型之间是 OR，可以和 CPU、PID
-等条件组合；再次打开可修改选择，取消全部勾选再应用则移除类型筛选。若事件之前被隐藏，选中类型会恢复事件显示。
-计数基于当前报告的全部具名事件行，不随显示筛选、折叠或滚动变化，也不把任务切换提示行算成额外的事件。
-这是 Text 与 Timeline 的共享行筛选，不是单纯隐藏事件；要恢复完整调用视图，可清除筛选。
-
-至少 4,096 行的单文件报告在首次打开 Text 时显示短暂的 **Preparing trace text…**，
-避免浏览器在解析期间反复绘制增长中的正文；完成后仍保留全部原始行，不自动切换
-窗口化显示。完整初始化与内存仍有开销，见[大单文件启动说明](performance-text-startup.md)。
-
-Text 跳行统一处理键盘、`#L<n>` 和 Timeline → Text 的定位请求。连续操作只采用最新
-目标，离开 Text 或按 Escape 会取消待完成定位，旧加载或延迟滚动不会把焦点拉回。
-完整 renderer 中已挂载的行仍同步响应。新生成的分块 sidecar 达到 65,536 条记录
-或 64 MiB Text 正文时默认使用 **Windowed Text**；未达到阈值也可点击同名按钮
-或加 `?text=windowed` 启用。窗口最多挂载 160 条 trace 行，筛选、折叠和重排依然
-使用完整记录；整篇浏览器操作使用 **Full Text** 或 `?text=full`。同一个 Text 工具栏按钮
-会在 **Full Text** / **Windowed Text** 之间切换，原位保留筛选、排序和阅读位置。
-任务分组时，工具栏下方固定当前视口对应的任务提示，跨窗口淘汰和横向滚动不丢失
-上下文；标题行数仍是完整任务组的数量，不是筛选命中数。时间/耗时排序不显示该提示。
-用法与限制见[窗口化说明](performance-text-window.md)，旧报告需重新生成。
-窗口化筛选在排序、远端块加载及校验完成前保留上一份完整结果和等待状态；取消会
-停止后续重建，迟到响应不会覆盖原窗口。失败可重新 Apply，不把取消当成无匹配。
-匹配和行准备进度显示在 Text 现有提示区；取消会清除旧提示，不增加工具栏控件。
-见[筛选准备与取消](windowed-filter-transactions.md)。
-内部按行取块能力与验证边界见[按行读取与定位](performance-text-rows.md)。旧报告需重新生成。
-
-窗口模式会复用未改变的完整耗时排列与导航索引，减少折叠/筛选后重建的重复工作；
-滚动反馈不再打断进行中的重建。全量模型计算和分散 HTML 解析仍可能卡顿，见
-[两种真实 trace 的三轮交互对照](performance-text-rebuild.md)。
-
-重建还复用任务/耗时排列中的原始记录 ordinal，在构造可见序列时同时计算高度；
-无筛选时，折叠状态复用完整范围索引，只在范围内修正 entry 可见性，随后按原始
-ordinal 读取临时掩码；有筛选时保留逐匹配记录的祖先判断。嵌套折叠、原始行号和
-源码配对不变。ordinal 数组最多另增每行 8 字节；范围掩码按次增加每行 1 字节，
-无匹配折叠范围时不分配。完整模型处理仍可能阻塞，见[折叠范围实测](performance-text-fold-visibility.md)
-及[前一阶段的热点对照](performance-text-geometry.md)。
-
-窗口重建一次提交完整二进制导航掩码，全部验证后才发布状态；未改变的项不再逐行
-查 Set/Map。已挂载行的本地投影和完整重排校验保留。私有导航缓存与每次临时输入
-各增加每行 1 字节，和折叠掩码、ordinal 数组另计。见[导航实测与限制](performance-text-navigation-visibility.md)，
-冷读取和同步全量处理仍可能阻塞。
-
-窗口耗时排列缓存未命中且完整记录超过 16,384 条时，分批稳定排序数字位置，批间
-让出主线程；准备时保留旧窗口并显示进度，完成后才提交完整排列。新重建、离开
-Text、改变宽度或 Full Text 会取消过期排序；回到同宽 Text 也会恢复请求的排列。
-失败可 Retry，Full Text 失败仍可重试排序或完整加载。小输入和非有限耗时仍用
-原生排序。额外临时 typed buffers 共 `16 × N` 字节（输出另计），并非总内存上限；
-完整模型和分散 DOM 解析仍可能阻塞。见[协作式排序及测量](performance-text-cooperative-ranking.md)。
-
-若耗时排序已完成、仅等待行块，切换 Events 或重试加载会复用完整排列，不必再次
-全量排序；仅保留一份待提交排列，方向或完整顺序 plan 改变仍需重算。不会复用
-被中断的排序或省略记录，但会额外保留全量数组。见[完整待提交排序复用](performance-text-prepared-ranking.md)。
-
-窗口重建还会避免逐行临时键值对和冗余任务边界索引；完整行号、排列及源码校验
-保留，隐藏任务和 gap 的显示语义不变。无需新增参数，也不保证总内存上限；
-见[重建分配实测与限制](performance-text-rebuild-allocation.md)。
-
-窗口排序后需要的多行若属于同一个 HTML 网络资源，会合并读取，避免小缓存反复淘汰
-同一资源而重复下载、校验和解码；显示顺序不变，所需绘制块仍逐行完整校验。
-无需新增参数；用法、实测和仍有的解析开销见[分散窗口读取](performance-text-block-locality.md)。
-
-以下离屏布局和完整分块交付描述的是**默认完整 renderer**；前述显式窗口模式使用
-另一条挂载路径，两者的首次加载范围和 DOM 规模不能混为一谈。
-
-新分块 sidecar Text 在浏览器支持 `content-visibility`、内在块尺寸和 `:has()` 时跳过离屏布局。完整行与分析模型仍保留；选中/聚焦块及已展开源码正常布局，过滤、折叠和重排会更新离屏占位估算。已访问块在内容变化或窄/宽屏切换时清除旧尺寸，避免留下空白尾部。该模式下远距离跳行立即到达，避免布局变化导致平滑滚动目标漂移；近距离导航仍平滑。不支持的浏览器和打印使用完整布局，遇到更长行时横向范围可能增长。这减少不必要的离屏渲染，不减少 DOM/模型记录，也不保证内存上限；旧报告需重新生成。
-
-内嵌完整 Text 达到 **4,096 行**（含头部/注释）时，也会自动使用上述浏览器离屏渲染机制，减少 Timeline → Text 反复切换的重绘；纯 Text 报告同样适用，无需新增参数。内嵌模式额外批量测量各块的真实 trace 行宽，保留尚未滚到的长行所需的横向范围，而不是只按当前可见块定宽。过滤、折叠、重排及窄/宽屏字体变化会刷新缓存，普通视图往返不重新测量；展开源码仍正常参与布局。首次初始化/尺寸刷新仍可能昂贵，完整 DOM、参数、源码、选区、查找和打印均保留；这不是按需下载或窗口化，也不改变 single/sidecar 的输出选择阈值。实测与复现命令见[视图往返说明](performance-view-roundtrip.md)。
-
-新生成的大型 sidecar Text（超过 4,096 条原始记录，包括表头）采用每块最多 4,096 条的网络资源，不再先下载一个完整 `text.html` 再开始准备。每块保留完整行/源码占位及原始顺序，逐块校验、显示加载进度并支持取消/重试；HTML 资源缓存独立限制为最多 4 块、合计 16 MiB 已校验 UTF-8 字节，超大单块可加载但不缓存。取消会丢弃未挂载节点，重入可复用仍在缓存的块，被淘汰的块需要重读。**当前仍准备全部记录后完整挂载，不是视口窗口化，完整 DOM/模型内存没有上限。** 小型/旧 sidecar 保留完整 `text.html` 路径；single 和 auto 未超字节阈值时不使用这些外部块。旧报告需重新生成。
-
-sidecar 中至少 1 MiB 的资源由最多两个按需启动、可复用的 Worker 执行 SHA-256 校验，原始字节通过转移交还主线程后才解码。浏览器不支持时仍进行完整的主线程校验；Worker 运行失败会拒绝池内活动校验任务，不缓存未校验数据，重试改用主线程。池大小不代表待处理资源或总内存上限。Text 最多预取下一块，让下载/校验与当前块解析重叠，不提前加载整个报告。默认单文件、auto 阈值和完整分析范围不变；实测见[并行校验](performance-checksum-workers.md)及先前的 [Text 交付优化](performance-text-delivery.md)。旧报告需重新生成。
-
-**raw 采集文件**：自动识别 trace-cmd 二进制容器：`funcgraph trace.dat --timeline --output trace.html`。原生依赖、固定子模块、buffer 选择及边界见 [raw 输入文档](raw-input.cn.md)；不支持独立 trace_pipe_raw 裸页。
-
-报告加载：普通报告仍为离线单文件。大报告可运行 `funcgraph TRACE --timeline --report-mode sidecar --output REPORT_DIRECTORY`，再用 `fgview REPORT_DIRECTORY` 打开。默认 Timeline 不挂载 Text 行；Compare 和完整 Text 过滤索引按需读取。首次进入 Text 时，窗口模式读取完整索引，只加载当前窗口所需的行；完整模式则在文档外分批准备全部行，最终布局仍可能阻塞。保存的 Text 偏好和行号锚点优先于初始 Timeline。sidecar 源码正文按最多 64 条记录分块读取，支持校验、进度、重试和取消；源码缓存最多 8 块、合计 16 MiB 已校验 UTF-8 JSON，不是整个报告的内存上限。已解析悬停位置不请求源码正文，单文件源码仍内嵌。可选 `--report-mode auto --sidecar-threshold BYTES` 仅在完整 HTML 严格超过显式字节阈值时选择 sidecar。共享、更新和错误恢复见[查看器指南](viewer.cn.md)。
-
-本文介绍从采集 trace 到阅读报告的完整流程，并逐一说明报告中每个视图的字段和配色。命令行参数的完整列表见 `python3 funcgraph.py --help`，实现细节见 [design.md](design.md)。English: [guide.en.md](guide.en.md).
+| 我想…… | 从这里开始 |
+| --- | --- |
+| 不安装、不采集，先看一个真实案例 | 打开 [在线混合报告](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)，选中 `dispatch_datagram` 查看参数和调用点；要在本地重放记录，跟着 [离线样例](examples.cn.md) 做。 |
+| 已有 trace，想打开或生成报告 | 看 [输入方式](#43-输入方式) 或 [按格式选命令](../README.cn.md#已有记录直接生成报告)；用 [KernelShark 桌面包](../README.cn.md#试用-kernelshark-桌面包) 可以直接打开 `.dat`。 |
+| 录制自己的问题 | 先确定要看 [内核、用户态还是两者](capture.cn.md#选择安装包与采集模式)，再按对应步骤采集。 |
+| 判断一次调用为什么慢 | 跟做[耗时分析示例](examples.cn.md#从总耗时找到证据)，再对自己的记录查看[耗时明细](#65-悬停提示和详情面板)；看到 off-CPU 段时查[等待链与调度延迟](#7-分析面板)。 |
+| 在长报告里找某条记录，或比较两次运行 | 按 CPU、任务或事件类型 [筛选 Text](#57-统一过滤器)，或按 [对比视图](#8-对比视图) 准备前后两份记录。 |
+| 看不到源码、参数或调度信息 | 先查 [常见问题](#10-常见问题)，再核对 [采集选项](#33-每个选项影响报告的哪部分) 和 [报告参数](#42-参数分组说明)。 |
 
 ## 目录
-
-第一次使用可先按[场景案例](examples.cn.md)离线复现，再选择纯内核、用户态或混合采集。
 
 1. [概述](#1-概述)
 2. [安装](#2-安装)
@@ -128,6 +25,7 @@ sidecar 中至少 1 MiB 的资源由最多两个按需启动、可复用的 Work
 8. [对比视图](#8-对比视图)
 9. [导出与自动化](#9-导出与自动化)
 10. [常见问题](#10-常见问题)
+11. [报告行为与实现参考](#11-报告行为与实现参考)
 
 ---
 
@@ -158,12 +56,15 @@ python3 funcgraph.py --timeline --enable-fold --filter --fast \
 
 ## 2. 安装
 
-只解析已有记录时可以直接运行仓库里的 `funcgraph.py`。需要采集用户态 / 混合记录时，
-推荐安装 Release 中匹配采集机架构的原生 wheel：`linux_x86_64` 或 `linux_aarch64`。
-它包含带补丁的 uftrace 和五种 libmcount，`fgcapture --user/--mixed` 自动使用，
-不必反复传路径；通用 `py3-none-any` wheel / 源码包不含这些原生程序。
-平台包仍有 glibc 和系统共享库要求，安装命令与选择表见[统一采集指南](capture.cn.md)。
-已导出的 JSONL 不依赖 uftrace；以下表格主要说明报告生成的依赖。
+只打开已有的单文件 HTML？用浏览器即可，不必安装 FuncGraph。
+要从原始记录生成 HTML，请按 [README 的安装步骤](../README.cn.md#安装) 安装 `fgreport`；
+如果已检出仓库，也可以直接运行 `python3 funcgraph.py`。
+
+- **ftrace 文本、已导出的 FuncGraph JSONL、纯内核采集：** 通用 `py3-none-any` wheel 即可。
+- **用户态或混合采集、uftrace 记录目录：** 选匹配架构的原生 wheel，自动使用内置的补丁版 uftrace；见[系统运行库和采集模式](capture.cn.md#选择安装包与采集模式)。
+- **trace-cmd `.dat`：** 生成 HTML 前先配置 [raw 解码器](raw-input.cn.md#可选依赖)，或直接使用 [KernelShark 桌面包](../README.cn.md#试用-kernelshark-桌面包)。
+
+下表列出生成报告时可能用到的依赖。只看 ftrace 文本中的调用结构，不需要内核镜像或源码树。
 
 | 依赖 | 用途 | 是否必需 |
 |---|---|---|
@@ -238,15 +139,19 @@ fgcapture.sh -n __schedule -d 1                      # 不跟踪调度器内部�
 
 ### 3.2 手动采集
 
+仅在专用测试机上、确认顶层 tracefs 无人使用后操作。下面的命令会修改共享的 tracer 和选项，不会恢复全部原设置；日常采集请优先用 `fgcapture`。若不确定当前会话归属，不要运行这段命令。
+
 ```bash
-cd /sys/kernel/tracing
-echo 0 > tracing_on
-for o in funcgraph-abstime funcgraph-proc funcgraph-retval funcgraph-retaddr \
-         funcgraph-tail latency-format; do echo 1 > options/$o; done
-echo function_graph > current_tracer
-echo 1 > tracing_on; sleep 1; echo 0 > tracing_on
-cat trace > ~/ftrace.txt
-echo nop > current_tracer
+(
+    cd /sys/kernel/tracing || exit 1
+    test "$(cat tracing_on)" = 0 || { echo 'tracefs is not idle; stop here' >&2; exit 1; }
+    for option in funcgraph-abstime funcgraph-proc funcgraph-retval funcgraph-retaddr \
+                  funcgraph-tail latency-format; do echo 1 > "options/$option"; done
+    echo function_graph > current_tracer
+    echo 1 > tracing_on; sleep 1; echo 0 > tracing_on
+    cat trace > ~/ftrace.txt
+    echo nop > current_tracer
+)
 ```
 
 ### 3.3 每个选项影响报告的哪部分
@@ -1566,11 +1471,60 @@ EOF
 
 ## 10. 常见问题
 
-**报告太大，浏览器打不开或者很慢**
+| 遇到的问题 | 先查哪里 |
+| --- | --- |
+| 命令找不到、采集被拒绝、输入读不进来 | [安装、采集与输入](#安装采集与输入) |
+| 报告用错了预设、没有预期中的调用 | [用原记录生成一份对照报告](#用原记录生成对照报告) |
+| 时间轴没有空隙、缺少唤醒或参数 | [核对采集证据](#核对采集证据) |
+| 源码缺失、行号对不上、返回值像误报 | [核对源码和类型](#核对源码和类型) |
+| 报告太慢，或拷贝后打不开 | [按查看方式选择大报告](#按查看方式选择大报告) |
 
-文本视图为每一行生成 DOM。超过约 15 万行时，命令行会给出提示。可以：
-- 用预过滤缩小范围：`--pid`、`--comm`、`--graph`、`--time-range`；
-- 只生成时间轴：`--timeline --no-text-view`。实测 36 万行的 trace 生成的报告是 15.7 MB，约 1 秒打开。
+### 安装、采集与输入
+
+- **`fgreport` / `fgcapture` 找不到：** 在安装 wheel 的同一环境运行 `python3 -m pip show funcgraph`；如果装在虚拟环境中，先激活它，或用虚拟环境中命令的完整路径。已经有单文件 HTML 时不必安装工具。
+- **`tracing is active` 或 `another fgcapture session owns tracefs`：** 采集器在保护正在使用的 tracefs。不要修改 `tracing_on` 或删除锁文件来绕过；确认会话归属，换空闲的测试环境，或[重放样例](examples.cn.md)。只有内核或混合采集需要 root；生成和查看报告不需要。
+- **手上的 `.dat` 或 `.data` 读不进来：** `.dat` 若是 trace-cmd 容器，生成 HTML 前先配置 [raw 解码器](raw-input.cn.md#可选依赖)，或用 [KernelShark](../README.cn.md#试用-kernelshark-桌面包) 直接打开。uftrace **目录**用 `fgreport --uftrace capture.data` 并[确认补丁版采集器可用](uftrace.cn.md#安装和选择采集程序)；已经导出的 FuncGraph JSONL 可直接当文件传入，不需 uftrace。每个 CPU 一份 ftrace 文本时，把所有文件传给同一条 `fgreport`，按时间戳合并。
+
+### 用原记录生成对照报告
+
+先看报告是否开了共享筛选；在 Timeline 的 **Tools → Filter calls** 中清除筛选，再用 **Fit calls** 回到已记录调用的范围。若生成时传了 `--pid`、`--graph` 等预过滤，界面不能恢复被排除的记录。保留原报告，另生成一份不使用预设和配置默认值的对照报告：
+
+```bash
+fgreport -P -n -o diagnostic.html trace.txt -- --no-config
+fgreport -P -o diagnostic.html trace.txt -- --no-config
+```
+
+把 `trace.txt` 换成实际的 ftrace 文本；其他格式见[按输入选命令](../README.cn.md#已有记录直接生成报告)。第一条打印实际调用但不写文件，第二条才生成报告。`-P` 只阻止包装器选预设，`-- --no-config` 才让转换器忽略配置默认值。仍缺少的记录请回查采集范围或丢失记录提示，报告不能补回未录到的数据。
+
+### 核对采集证据
+
+| 现象 | 如何验证与处理 |
+| --- | --- |
+| Timeline 显示 `compressed time` | 没有可用的事件时间戳，横轴只是同任务内按耗时排列。不能从中推断真实空隙或跨任务先后；需要这些信息时，用支持 `funcgraph-abstime` 的采集重新录制。 |
+| 没有 off-CPU 等待链，或唤醒者显示 `<idle>` | 检查原记录是否有 `sched_switch`、`sched_waking` 或 `sched_wakeup`。唤醒可能来自中断，也可能只有目标 CPU 上的 `sched_wakeup`；不要把 `<idle>` 当成已确认的业务线程。重新采集纯内核文本时加 `--sched`，它会启用目标内核上可用的调度事件。 |
+| 中断或临界区只显示 `(inferred)`，或缺少关中断、调度延迟 | 检查原始文本的 flags 列（`latency-format`）。从函数名推断的上下文不等同于实测 flags；需要完整分析时请按[采集选项](#33-每个选项影响报告的哪部分)重新录制。 |
+| 参数或返回值没显示 | 内核记录先查原始文本中的参数和 `ret=`；有些内核同时开启 `funcgraph-args` 和 `funcgraph-retaddr` 时不输出参数，`--args` 不会改变这个组合。用户态的 `fgcapture` 默认请求自动采集参数和返回值；如未使用 `--no-args` 仍缺失，查[采集要求与手动规格](capture.cn.md)。报告不能补齐从未记录的值。 |
+
+### 核对源码和类型
+
+- **源码缺失：** 检查记录是否含调用点或调试位置，再按[报告参数](#42-参数分组说明)提供与采集匹配的资料。内核用 `--vmlinux`、`--kernel-src`；仅有网页源码时，可配 `--source-url` 和固定的 `--source-rev`，生成时需联网，单文件报告仍可离线打开。用户态用 `--user-src` 指向记录对应的目录，不要套用内核源码路径。没有调用点证据时，函数入口不是调用点。
+- **文件对了、行号却错：** 看报告 ⓘ 面板中的 **Source** 信息，确认内核镜像和源码版本与**采集时**相同。`--source-rev` 决定嵌入内容；只改网页链接的 revision 不会修正嵌入源码。
+- **出现像 `do_raw_spin_unlock = -1` 的可疑错误：** 可能是 `void` 函数的残留寄存器值，不要据此确认故障。用匹配的 `.BTF` 内核镜像，或通过 `--btf` 提供从目标机复制的 `/sys/kernel/btf/vmlinux`，再检查[错误汇总](#74-错误汇总errors)。
+
+### 按查看方式选择大报告
+
+| 需求或症状 | 建议 |
+| --- | --- |
+| 要离线分享一个文件并保留 Text | 先用默认单文件；新生成的大报告通常已自动采用窗口化 Text。要明确指定，用 `fgreport --report-mode single-windowed trace.txt`。需要浏览器全文查找或打印时再切到 **Full Text**，它会挂载更多内容。 |
+| 希望按需从磁盘读取 Text，或目录报告显示 `Sidecar data needs HTTP` | 用[目录模式](viewer.cn.md)生成报告，通过 `fgview trace.report --open` 打开，不要双击 `index.html`；移动或分享时带上整个目录。 |
+| 只看一段时间、某个 PID 或调用树 | 保留原 trace，用 `--pid`、`--comm`、`--graph` 或 `--time-range` 生成范围更窄的报告。只需要 Timeline 时用 `--no-text-view`；还要源码时加 `--keep-source` 并提供匹配的调试资料。 |
+| Timeline 长时间显示准备状态 | 可按 **Back to Text** 或 `Escape` 取消后再试；旧 HTML 的显示问题优先用当前工具从原 trace 重新生成。若生成报错或读取目录失败，见[查看器故障排查](viewer.cn.md#常见问题)。 |
+
+## 11. 报告行为与实现参考
+
+以下说明用于排查旧报告的显示差异，或了解大报告的行为与性能边界。
+
+### 大型报告的准备与交付
 
 若要没有 Text 行但仍保留源码分析，使用 `--timeline --no-text-view --keep-source --vmlinux vmlinux --kernel-src /path/to/linux`。默认轻量 `--no-text-view` 行为不变；新选项保留完整解析后的源码池、内联链和原始 trace 行号，不生成逐行 Text DOM，点击 Text 跳转仍会说明视图已省略。源码面板自带 **Source: chain/flat** 按钮，点击、Enter、Space 均可切换且不会误收起面板，并与 Text 工具栏保持同步。源码解析会增加生成耗时和报告大小。这仍是内嵌数据、可离线打开的报告，不是异步源码分块、Text 虚拟化或自动 sidecar。
 
@@ -1582,7 +1536,7 @@ EOF
 
 截图暂停了真实 sample 的第一个准备阶段，不表示时间轴已经可用。点击 **Back to Text** 或按 **Escape**，回到之前的 Text 滚动位置并聚焦 Text 标签；切到 Text/Compare 也会取消。取消不保留半成品，再打开重新准备；完整模型才会缓存。Alt+点击文本行会等准备完成后再选中目标，取消后的请求不会稍后抢回视图。失败时显示安全转义的错误信息和返回按钮。原生按钮支持 Enter/Space，时间轴快捷键尚未注册时也可操作。
 
-准备仍在**主线程**执行。新报告将内联/未跟踪帧的扫描、深层展开、列复制和填充，以及任务轨道的分组、排序拆成协作式批次；已按时间/原始索引排序的行不再重排，无序长行使用分块排序及归并。分批不会省略调用、改变合成帧或将尚未完成的画布显示出来；取消后仍从完整的原始数据重建。8ms 是协作式工作预算而非硬上限：JSON 解析、分配、单个原生操作、样式/布局和 GC 仍可能阻塞。状态已显示、能取消，**不等于画布已经就绪**；更细的批次也可能增加总准备时间，不是 Worker、窗口化或内存上限。逐行文本 DOM 仍然存在；首次打开没有保存状态的大型文本报告，仍建议预过滤或 `--no-text-view`。旧报告需重新生成才能使用，复现与对照见 [Timeline 准备实测](performance-timeline-preparation.md)。
+准备仍在**主线程**执行。新报告将内联/未跟踪帧的扫描、深层展开、列复制和填充，以及任务轨道的分组、排序拆成协作式批次；已按时间/原始索引排序的行不再重排，无序长行使用分块排序及归并。分批不会省略调用、改变合成帧或将尚未完成的画布显示出来；取消后仍从完整的原始数据重建。8 ms 是协作式工作预算而非硬上限：JSON 解析、分配、单个原生操作、样式/布局和 GC 仍可能阻塞。状态已显示、能取消，**不等于画布已经就绪**；更细的批次也可能增加总准备时间。这个机制不决定 Text 是否窗口化，也不限制内存。旧报告需重新生成才能使用，复现与对照见 [Timeline 准备实测](performance-timeline-preparation.md)。
 
 默认单文件逐段写出 UTF-8，成功后原子发布，失败保留旧文件。其目标必须为普通文件（非 `/dev/null`、FIFO 或目录），上级目录必须可写；保留已有权限和输出符号链接，旧 `generate_html()` 字符串 API 不变。显式 `--report-mode sidecar` 发布独立目录，按需传输 Text。可选 `--timeline --report-mode auto --sidecar-threshold BYTES --output DIRECTORY` 仅在完整 HTML 未压缩 UTF-8 字节数严格超过显式阈值时切换，否则在该目录保留离线 `index.html`。该格式选择阈值没有默认值，与 Text renderer 的选择无关。CLI 会输出判断结果，两种结果均可用 `fgview DIRECTORY` 打开，目录模式的 `fgreport --open` 前台服务至 Ctrl+C。配置、安全更新及临时磁盘要求见[查看器指南](viewer.cn.md)。生成阶段仍解析完整 trace，见[生成实测](design.md#83-分段写出的生成阶段内存2026-11-10)，带内核符号流水线的峰值 RSS 几乎不变。
 
@@ -1590,40 +1544,116 @@ CPU 轨道的运行区间收集、稳定排序、边界裁剪、列填充及中�
 
 任务轨道分组直接遍历调用 ID 区间，不再为普通/内联视图复制整段 ID 数组；合成帧筛选也按批次执行。完整切片、轨道成员和原有排序均保留，不增加按钮或改变展示。受控大数据测试中的总准备时间下降，但部分阶段仍可能因分配、原生操作和 GC 出现较长阻塞，也不是内存上限或所有报告都会加速；详见 [轨道分组实测](performance-timeline-preparation.md#track-identity-ranges-november-18-follow-up)。旧报告需要重新生成。
 
-**时间轴上没有空隙，横轴写着 compressed time**
+### 渲染器与交互细节
 
-采集时没有开 `funcgraph-abstime`。
+Text / Timeline（以及启用时的 Compare）标签栏在正文滚动时固定在页面顶部，
+Text 工具栏位于其下方，无需回到页首即可切换视图。往返保留 Text 的纵向/横向阅读位置，
+以及 Timeline 的选择、时间范围和筛选；跳行仍会定位到目标记录。旧 HTML 需重新生成。
+切换与悬浮提示的实现、验证和性能边界见[视图往返说明](performance-view-roundtrip.md)。
 
-**看不到中断、关中断、调度延迟**
+Timeline 的 Tools 与紧凑布局 Notes 在短窗口中会自动限高或向上展开，内容在面板内
+滚动，不必滚动整页来寻找底部按钮。面板保持在粘性标签栏之上，配色及操作入口不变；
+可见窗口变化时重新定位。重新打开 Tools 保留内部阅读位置，焦点落在当前可见的可用控件；
+只有说明文字时聚焦面板，不跳回屏幕外的筛选框。菜单内的方向键、Home / End 和翻页键
+不会移动下方时间轴，输入框和下拉框仍保留原生键盘操作。旧 HTML 需重新生成。
+见[菜单定位与验证边界](toolbar-overlays.md)。
 
-没有开 `latency-format`。没有 flags 列时，上下文只能根据中断入口函数名推断，标为 `(inferred)`。
+Timeline 的 Help 在普通和全屏模式下都按可视窗口定位。短屏滚动后仍可打开，
+内容在面板内滚动，关闭时保留时间范围、选择和原阅读位置。旧报告需重新生成，
+详见[短窗口全屏说明与验证](fullscreen-short-viewports.md)。
 
-**有很多看起来不对的错误，比如 `do_raw_spin_unlock = -1`**
+紧凑 Timeline 的查找区按输入、跳转按钮和完整计数的宽度换行，避免短横屏窗口中
+“下一个”被全屏按钮覆盖。原有按钮、查询语义和触屏目标尺寸不变；旧报告需重新
+生成。实现和验证范围见[查找工具栏说明](search-toolbar.md)。
 
-这是 void 函数返回值寄存器里的残留值。提供带 `.BTF` 段的 vmlinux（需要 `CONFIG_DEBUG_INFO_BTF=y`），或者用 `--btf` 指定从目标机复制的 `/sys/kernel/btf/vmlinux`，工具就会按返回类型过滤掉这类误报。使用带 BTF 感知 retval 的内核时，内核本身就不会为 void 函数打印 `ret=`。
+在 Text 展开源码后切回 Timeline，会保留源码面板和阅读位置，不卸载正文。
+鼠标拖选的文字会在 Text 隐藏期间暂存，返回时恢复；空光标选区不保留，避免浏览器
+反复扫描隐藏正文，导致 Timeline 的 slice 高亮和悬浮提示迟滞。输入框的编辑选区不受影响。
 
-**开了 `funcgraph-args` 但参数没有输出**
+包含 trace event 时，Text 工具栏上的 **Events: shown / hidden**（手机端在 **More** 中）可隐藏事件及任务切换
+提示行，函数调用、丢失警告和原始数据不变。设置会记住；明确跳转到隐藏事件时自动
+恢复显示。完整 Text 只更新事件行，不重新处理无关的已展开源码；单文件报告首次
+切换也不会为此构建完整的分析/折叠模型。按钮获得焦点后可用
+Enter / 空格激活；链接、表单控件及可编辑内容保留自身的键盘操作，不再误触发 Text
+行导航快捷键。旧报告需要重新生成才能获得这些修复。
+窗口化筛选准备期间切换 Events 会保留待应用条件，复用已算好的完整命中集合；取消、
+排序变更或 Full Text 交接后不会被旧显隐重试覆盖。见[筛选交互说明](windowed-filter-transactions.md#event-visibility-while-filtering)。
+验证方式及性能边界见[事件显隐优化说明](performance-text-events.md)。
+大单文件会复用浏览器精确测得的事件显示/隐藏宽度，避免每次切换都重测全部块；
+筛选、折叠或布局改变后仍按需重测，不截断长内容。见[宽度复用实测与边界](performance-text-event-widths.md)。
 
-已测的 6.18 环境在开启 `funcgraph-retaddr` 时没有输出参数。脚本默认将可用的 args 和
-retaddr 一起开启，`--args` 不会自动改变该组合，也不能补齐内核未输出的字段。
-请核对目标内核的能力；需要不同字段组合时自行配置 tracefs，或换用支持同时输出的内核。
+报告启用筛选且包含可识别的事件名时，点击 Text 工具栏的 **Event type**（手机端在 **More** 中），
+即可按记录数浏览事件类型，勾选一个或多个类型后点击 **Apply**。类型之间是 OR，可以和 CPU、PID
+等条件组合；再次打开可修改选择，取消全部勾选再应用则移除类型筛选。若事件之前被隐藏，选中类型会恢复事件显示。
+计数基于当前报告的全部具名事件行，不随显示筛选、折叠或滚动变化，也不把任务切换提示行算成额外的事件。
+这是 Text 与 Timeline 的共享行筛选，不是单纯隐藏事件；要恢复完整调用视图，可清除筛选。
 
-**源码行看起来对不上**
+至少 4,096 行的单文件报告在首次打开 Text 时显示短暂的 **Preparing trace text…**，
+避免浏览器在解析期间反复绘制增长中的正文；完成后仍保留全部原始行，不自动切换
+窗口化显示。完整初始化与内存仍有开销，见[大单文件启动说明](performance-text-startup.md)。
 
-源码版本和 vmlinux 不一致。看一下 ⓘ 信息面板里的 Source 一行，或者用 `--source-rev` 指定构建 vmlinux 时用的那个版本。
+Text 跳行统一处理键盘、`#L<n>` 和 Timeline → Text 的定位请求。连续操作只采用最新
+目标，离开 Text 或按 Escape 会取消待完成定位，旧加载或延迟滚动不会把焦点拉回。
+完整 renderer 中已挂载的行仍同步响应。新生成的分块 sidecar 达到 65,536 条记录
+或 64 MiB Text 正文时默认使用 **Windowed Text**；未达到阈值也可点击同名按钮
+或加 `?text=windowed` 启用。窗口最多挂载 160 条 trace 行，筛选、折叠和重排依然
+使用完整记录；整篇浏览器操作使用 **Full Text** 或 `?text=full`。同一个 Text 工具栏按钮
+会在 **Full Text** / **Windowed Text** 之间切换，原位保留筛选、排序和阅读位置。
+任务分组时，工具栏下方固定当前视口对应的任务提示，跨窗口淘汰和横向滚动不丢失
+上下文；标题行数仍是完整任务组的数量，不是筛选命中数。时间/耗时排序不显示该提示。
+用法与限制见[窗口化说明](performance-text-window.md)，旧报告需重新生成。
+窗口化筛选在排序、远端块加载及校验完成前保留上一份完整结果和等待状态；取消会
+停止后续重建，迟到响应不会覆盖原窗口。失败可重新 Apply，不把取消当成无匹配。
+匹配和行准备进度显示在 Text 现有提示区；取消会清除旧提示，不增加工具栏控件。
+见[筛选准备与取消](windowed-filter-transactions.md)。
+内部按行取块能力与验证边界见[按行读取与定位](performance-text-rows.md)。旧报告需重新生成。
 
-**全局视图里有些切片空白，放大后才出现**
+窗口模式会复用未改变的完整耗时排列与导航索引，减少折叠/筛选后重建的重复工作；
+滚动反馈不再打断进行中的重建。全量模型计算和分散 HTML 解析仍可能卡顿，见
+[两种真实 trace 的三轮交互对照](performance-text-rebuild.md)。
 
-旧版本绘制时有这个 bug，已经修复。重新生成报告即可。
+重建还复用任务/耗时排列中的原始记录 ordinal，在构造可见序列时同时计算高度；
+无筛选时，折叠状态复用完整范围索引，只在范围内修正 entry 可见性，随后按原始
+ordinal 读取临时掩码；有筛选时保留逐匹配记录的祖先判断。嵌套折叠、原始行号和
+源码配对不变。ordinal 数组最多另增每行 8 字节；范围掩码按次增加每行 1 字节，
+无匹配折叠范围时不分配。完整模型处理仍可能阻塞，见[折叠范围实测](performance-text-fold-visibility.md)
+及[前一阶段的热点对照](performance-text-geometry.md)。
 
-**等待链里唤醒者是 `<idle>`**
+窗口重建一次提交完整二进制导航掩码，全部验证后才发布状态；未改变的项不再逐行
+查 Set/Map。已挂载行的本地投影和完整重排校验保留。私有导航缓存与每次临时输入
+各增加每行 1 字节，和折叠掩码、ordinal 数组另计。见[导航实测与限制](performance-text-navigation-visibility.md)，
+冷读取和同步全量处理仍可能阻塞。
 
-那次唤醒是从中断里触发的，或者 trace 里只有 `sched_wakeup` 没有 `sched_waking`。采集时用 `--sched`，它会同时开启 `sched_waking`。
+窗口耗时排列缓存未命中且完整记录超过 16,384 条时，分批稳定排序数字位置，批间
+让出主线程；准备时保留旧窗口并显示进度，完成后才提交完整排列。新重建、离开
+Text、改变宽度或 Full Text 会取消过期排序；回到同宽 Text 也会恢复请求的排列。
+失败可 Retry，Full Text 失败仍可重试排序或完整加载。小输入和非有限耗时仍用
+原生排序。额外临时 typed buffers 共 `16 × N` 字节（输出另计），并非总内存上限；
+完整模型和分散 DOM 解析仍可能阻塞。见[协作式排序及测量](performance-text-cooperative-ranking.md)。
 
-**每个 CPU 一份 trace 文件**
+若耗时排序已完成、仅等待行块，切换 Events 或重试加载会复用完整排列，不必再次
+全量排序；仅保留一份待提交排列，方向或完整顺序 plan 改变仍需重算。不会复用
+被中断的排序或省略记录，但会额外保留全量数组。见[完整待提交排序复用](performance-text-prepared-ranking.md)。
 
-直接把它们都传给 funcgraph.py，会按时间戳合并。
+窗口重建还会避免逐行临时键值对和冗余任务边界索引；完整行号、排列及源码校验
+保留，隐藏任务和 gap 的显示语义不变。无需新增参数，也不保证总内存上限；
+见[重建分配实测与限制](performance-text-rebuild-allocation.md)。
 
-**在没有内核源码的机器上看源码**
+窗口排序后需要的多行若属于同一个 HTML 网络资源，会合并读取，避免小缓存反复淘汰
+同一资源而重复下载、校验和解码；显示顺序不变，所需绘制块仍逐行完整校验。
+无需新增参数；用法、实测和仍有的解析开销见[分散窗口读取](performance-text-block-locality.md)。
 
-用 `--source-url` 加 `--source-rev` 从网上获取源码。生成报告时需要网络，下载的文件会缓存；生成的报告本身是单个离线文件。
+以下离屏布局和完整分块交付描述的是**默认完整 renderer**；前述显式窗口模式使用
+另一条挂载路径，两者的首次加载范围和 DOM 规模不能混为一谈。
+
+新分块 sidecar Text 在浏览器支持 `content-visibility`、内在块尺寸和 `:has()` 时跳过离屏布局。完整行与分析模型仍保留；选中/聚焦块及已展开源码正常布局，过滤、折叠和重排会更新离屏占位估算。已访问块在内容变化或窄/宽屏切换时清除旧尺寸，避免留下空白尾部。该模式下远距离跳行立即到达，避免布局变化导致平滑滚动目标漂移；近距离导航仍平滑。不支持的浏览器和打印使用完整布局，遇到更长行时横向范围可能增长。这减少不必要的离屏渲染，不减少 DOM/模型记录，也不保证内存上限；旧报告需重新生成。
+
+内嵌完整 Text 达到 **4,096 行**（含头部/注释）时，也会自动使用上述浏览器离屏渲染机制，减少 Timeline → Text 反复切换的重绘；纯 Text 报告同样适用，无需新增参数。内嵌模式额外批量测量各块的真实 trace 行宽，保留尚未滚到的长行所需的横向范围，而不是只按当前可见块定宽。过滤、折叠、重排及窄/宽屏字体变化会刷新缓存，普通视图往返不重新测量；展开源码仍正常参与布局。首次初始化/尺寸刷新仍可能昂贵，完整 DOM、参数、源码、选区、查找和打印均保留；这不是按需下载或窗口化，也不改变 single/sidecar 的输出选择阈值。实测与复现命令见[视图往返说明](performance-view-roundtrip.md)。
+
+新生成的大型 sidecar Text（超过 4,096 条原始记录，包括表头）采用每块最多 4,096 条的网络资源，不再先下载一个完整 `text.html` 再开始准备。每块保留完整行/源码占位及原始顺序，逐块校验、显示加载进度并支持取消/重试；HTML 资源缓存独立限制为最多 4 块、合计 16 MiB 已校验 UTF-8 字节，超大单块可加载但不缓存。取消会丢弃未挂载节点，重入可复用仍在缓存的块，被淘汰的块需要重读。**当前仍准备全部记录后完整挂载，不是视口窗口化，完整 DOM/模型内存没有上限。** 小型/旧 sidecar 保留完整 `text.html` 路径；single 和 auto 未超字节阈值时不使用这些外部块。旧报告需重新生成。
+
+sidecar 中至少 1 MiB 的资源由最多两个按需启动、可复用的 Worker 执行 SHA-256 校验，原始字节通过转移交还主线程后才解码。浏览器不支持时仍进行完整的主线程校验；Worker 运行失败会拒绝池内活动校验任务，不缓存未校验数据，重试改用主线程。池大小不代表待处理资源或总内存上限。Text 最多预取下一块，让下载/校验与当前块解析重叠，不提前加载整个报告。默认单文件、auto 阈值和完整分析范围不变；实测见[并行校验](performance-checksum-workers.md)及先前的 [Text 交付优化](performance-text-delivery.md)。旧报告需重新生成。
+
+**raw 采集文件**：自动识别 trace-cmd 二进制容器：`funcgraph trace.dat --timeline --output trace.html`。原生依赖、固定子模块、buffer 选择及边界见 [raw 输入文档](raw-input.cn.md)；不支持独立 trace_pipe_raw 裸页。
+
+报告加载：普通报告仍为离线单文件。大报告可运行 `funcgraph TRACE --timeline --report-mode sidecar --output REPORT_DIRECTORY`，再用 `fgview REPORT_DIRECTORY` 打开。默认 Timeline 不挂载 Text 行；Compare 和完整 Text 过滤索引按需读取。首次进入 Text 时，窗口模式读取完整索引，只加载当前窗口所需的行；完整模式则在文档外分批准备全部行，最终布局仍可能阻塞。保存的 Text 偏好和行号锚点优先于初始 Timeline。sidecar 源码正文按最多 64 条记录分块读取，支持校验、进度、重试和取消；源码缓存最多 8 块、合计 16 MiB 已校验 UTF-8 JSON，不是整个报告的内存上限。已解析悬停位置不请求源码正文，单文件源码仍内嵌。可选 `--report-mode auto --sidecar-threshold BYTES` 仅在完整 HTML 严格超过显式字节阈值时选择 sidecar。共享、更新和错误恢复见[查看器指南](viewer.cn.md)。

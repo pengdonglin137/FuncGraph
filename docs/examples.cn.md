@@ -8,7 +8,9 @@ English: [examples.md](examples.md)。完整字段说明见[使用指南](guide.
 
 | 目标 | 使用案例 | 需要什么 |
 | --- | --- | --- |
+| 找到一次调用的耗时去向 | [从总耗时找到证据](#从总耗时找到证据) | 浏览器，无需安装 |
 | 不采集，立即查看内核与混合调用 | [离线复现](#离线复现) | 安装 Python 包和本仓库的样例文件 |
+| 判断总耗时变化是否来自函数自身 | [读 Compare 的次数和耗时](#读-compare-的次数和耗时) | Python 包和两份仓库样例 |
 | 不重新编译程序，只跟踪内核 | [纯内核案例](capture.cn.md#案例三不重新编译应用只跟踪内核) | root、空闲 tracefs |
 | 查看多层用户函数、参数、返回值和调用点 | [用户态文件复制与 UDP](capture.cn.md#案例一从用户态文件复制到-udp-调用) | 插桩及调试信息、带补丁的 uftrace |
 | 同次运行观察 exec → 用户态 → 内核态 → exit | [混合采集案例](capture.cn.md#案例二同次运行的-exec--用户态--内核态--exit) | 用户模式要求，加 root 和专用 tracefs |
@@ -29,6 +31,16 @@ English: [examples.md](examples.md)。完整字段说明见[使用指南](guide.
 用户 / 混合采集优先使用安装包内置的 uftrace，不必每次传路径。只有 Linux
 x86_64 / aarch64 原生 wheel 带采集程序和 libmcount；Python-only wheel / 源码包
 不带。架构、运行库和手动覆盖方法见[安装说明](uftrace.cn.md#安装和选择采集程序)。
+
+## 从总耗时找到证据
+
+打开[纯内核示例](https://pengdonglin137.github.io/FuncGraph/sample.html)。要回答的问题是：这次 `sendto` 的 73 微秒，是否主要花在系统调用自己的代码里？
+
+1. 在 **Timeline** 的 **Find function** 输入 `^__x64_sys_sendto$`，按 Enter。`1 / 1 calls` 表示样例中找到了这一次调用。
+2. 在详情看 **Where the time went**。默认实测模式下，总耗时约 **73.43 µs**，其中自身代码 **877 ns**，被跟踪的子调用 **40.49 µs**，中断／软中断 **32.07 µs**。因此，不能把 73.43 µs 归给 `__x64_sys_sendto` 自身；约 44% 已归到中断／软中断。
+3. 要核对原始证据，点 **trace lines** 的 `line 276` 或 `line 644`，回到 **Text** 查看同一次调用的入口或返回。返回值是 `512`，这次调用耗时较长并不代表失败。
+
+分析自己的记录时，先核对报告顶部有没有缺数据的提示。耗时拆分包含已记录的信息，不等于完整的 CPU 采样；**tracing overhead** 是自身和子调用中的估算值，不是可再加到总耗时上的一项。需要解释阻塞与唤醒时，再检查是否采到了[调度事件](guide.cn.md#核对采集证据)。
 
 ## 离线复现
 
@@ -71,6 +83,12 @@ fgreport -P -c samples/sample_io.txt samples/sample_io_slow.txt \
 禁用个人配置。不要把 `--user-src` 放到 `fgreport` 自身参数区。Compare 的基准是
 `sample_io.txt`，当前记录是 `sample_io_slow.txt`；两份记录的内核与采集开销不同，
 这里只演示交互，不应据此认定某次提交造成性能回退。
+
+### 读 Compare 的次数和耗时
+
+1. 打开刚生成的 `build/examples/compare.html`，点 **Compare**。在函数名筛选框输入 `^__x64_sys_read$` 并按 Enter；窄窗口先展开 **Filters**。
+2. 确认基准和当前的 **Calls** 都是 `1`。用默认实测值比较：**Self time** 从 `529 ns` 上升到约 `1.00 µs`（`+471 ns`），但 **Total time** 从 `6.02 µs` 降到 `5.84 µs`（`−182 ns`）。窄窗口可从指标菜单切换到 **Total time**。
+3. 两列回答的问题不同：**Self** 是总耗时减去已跟踪子调用的耗时，不等于纯 CPU 执行时间。排查实际回归时，先确认 `Δ = Current − Base` 的方向和函数调用次数；再用相同内核、同一工作负载和同样的跟踪配置重复采集。不能用这两份历史样例归因。
 
 ## 复用内核预设
 

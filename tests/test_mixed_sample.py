@@ -312,6 +312,49 @@ class MixedSampleBrowserTest(unittest.TestCase):
         page.goto(url)
         return page, errors, requests
 
+    def test_timing_walkthrough_selects_kernel_call_and_jumps_to_record(self):
+        page, errors, _requests = self.open_page((ROOT / 'sample.html').as_uri())
+        page.get_by_role('button', name='Timeline', exact=True).click()
+        search = page.get_by_role('textbox', name='Search traced function names (regular expression)')
+        search.fill('^__x64_sys_sendto$')
+        search.press('Enter')
+        detail = page.locator('.tl-detail').filter(has_text='__x64_sys_sendto')
+        detail.locator('.an-bd-legend').wait_for(state='visible')
+        self.assertEqual(page.locator('#tlSearchStatus').text_content(), '1 / 1 calls')
+        heading = detail.locator('.tl-sec', has_text='Where the time went')
+        self.assertEqual(heading.text_content(), 'Where the time went (73.43 us measured)')
+        breakdown = ' '.join(detail.locator('.an-bd-legend').inner_text().split())
+        self.assertIn('own code 877 ns', breakdown)
+        self.assertIn('traced callees 40.49 us', breakdown)
+        self.assertIn('interrupts / softirq 32.07 us 44%', breakdown)
+        detail.get_by_role('button', name='line 644', exact=True).click()
+        return_row = page.locator('#L644')
+        return_row.wait_for(state='visible')
+        self.assertIn('__x64_sys_sendto', return_row.inner_text())
+        self.assertIn('512', return_row.inner_text())
+        self.assertEqual(errors, [])
+
+    def test_compare_walkthrough_distinguishes_self_and_total_time(self):
+        with tempfile.TemporaryDirectory(prefix='fg-compare-docs-') as directory:
+            report = Path(directory) / 'compare.html'
+            command = [str(ROOT / 'fgreport'), '-P', '-c', 'samples/sample_io.txt',
+                       'samples/sample_io_slow.txt', '-o', str(report), '--', '--no-config']
+            result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            page, errors, _requests = self.open_page(report.as_uri())
+            page.get_by_role('button', name='Compare', exact=True).click()
+            search = page.get_by_role('textbox', name='Filter function names by regular expression')
+            search.fill('^__x64_sys_read$')
+            search.press('Enter')
+            rows = page.locator('.cmp-table tbody tr')
+            rows.first.locator('td[title="__x64_sys_read"]').wait_for(state='visible')
+            self.assertEqual(rows.count(), 1)
+            self.assertEqual(rows.first.locator('td').all_inner_texts()[:10], [
+                '__x64_sys_read', '1', '1', '', '529 ns', '1.00 us', '+471 ns',
+                '6.02 us', '5.84 us', '−182 ns',
+            ])
+            self.assertEqual(errors, [])
+
     def test_published_samples_keep_preempt_correction_internal_without_losing_flags(self):
         for report in (ROOT / 'sample.html', REPORT):
             with self.subTest(report=report.name):
@@ -657,10 +700,16 @@ class MixedSampleBrowserTest(unittest.TestCase):
                     page, errors, _requests = self.open_page(base)
                     self.assertEqual(page.get_by_role('link', name='Open the mixed sample').get_attribute('href'),
                                      'sample_mixed.html')
+                    self.assertTrue(page.get_by_role('link', name='Try the KernelShark preview').is_visible())
+                    page.get_by_role('link', name='Record a trace').click()
+                    page.wait_for_url(base + '#quick-start')
+                    self.assertTrue(page.get_by_role('heading', name='Record a trace and open your report').is_visible())
                     self.assertTrue(page.locator('#mixed-sample img').evaluate('img => img.complete && img.naturalWidth > 0'))
                     self.assertTrue(page.locator('#kernel-sample img').evaluate('img => img.complete && img.naturalWidth > 0'))
                     page.get_by_role('link', name='中文', exact=True).click()
                     self.assertEqual(page.locator('html').get_attribute('lang'), 'zh-CN')
+                    self.assertTrue(page.get_by_role('link', name='试用 KernelShark 桌面包').is_visible())
+                    self.assertTrue(page.get_by_role('heading', name='录制 trace 并打开报告').is_visible())
                     page.get_by_role('link', name='打开纯内核态示例', exact=True).click()
                     page.wait_for_url(base + 'sample.html')
                     page.get_by_role('button', name='Timeline', exact=True).click()

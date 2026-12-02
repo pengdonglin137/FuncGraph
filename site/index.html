@@ -53,13 +53,14 @@
   <div class="btns">
     <a class="btn primary" href="sample_mixed.html"><span lang="en">Open the mixed sample</span><span lang="zh">打开用户态 + 内核态示例</span></a>
     <a class="btn" href="sample.html"><span lang="en">Open the kernel sample</span><span lang="zh">打开纯内核态示例</span></a>
+    <a class="btn" href="#quick-start"><span lang="en">Record a trace</span><span lang="zh">录制自己的 trace</span></a>
     <a class="btn" href="https://github.com/pengdonglin137/FuncGraph">GitHub</a>
     <a class="btn" href="https://github.com/pengdonglin137/FuncGraph/releases/latest"><span lang="en">Download</span><span lang="zh">下载</span></a>
     <a class="btn" href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md" lang="en">User guide</a>
     <a class="btn" href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.cn.md" lang="zh">使用指南</a>
   </div>
-  <p class="cap" lang="en">Prefer a desktop viewer? Releases include a Linux x86_64 preview with KernelShark and interactive demos.</p>
-  <p class="cap" lang="zh">想用桌面界面？发行页提供 Linux x86_64 预览包，内含 KernelShark 和交互演示。</p>
+  <p class="cap" lang="en">Prefer a desktop viewer? <a href="https://github.com/pengdonglin137/FuncGraph#try-the-kernelshark-desktop-preview">Try the KernelShark preview</a> on Linux x86_64 with an included demo or your own <code>trace.dat</code>.</p>
+  <p class="cap" lang="zh">想用桌面界面？在 Linux x86_64 上<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#试用-kernelshark-桌面包">试用 KernelShark 桌面包</a>，打开内置示例或自己的 <code>trace.dat</code>。</p>
 </div></header>
 
 <main class="wrap">
@@ -104,14 +105,23 @@
     <div><b>对比和导出</b><p>两份 trace 按函数对比；JSON/CSV 导出，便于脚本和 CI 使用。</p></div>
   </div>
 
-  <h2 lang="en">Try it</h2>
-  <h2 lang="zh">快速上手</h2>
-<pre><span lang="en"># on the target, as root: capture one command with the timeline options</span><span lang="zh"># 在目标机上（root）：采集一条命令，打开时间轴需要的选项</span>
-fgcapture.sh --sched --calibrate -o trace.txt -- cat /etc/hostname
+  <section id="quick-start">
+  <h2 lang="en">Record a trace and open your report</h2>
+  <h2 lang="zh">录制 trace 并打开报告</h2>
+  <p lang="en"><a href="https://github.com/pengdonglin137/FuncGraph#install">Install the command-line tools</a> first.
+    Already have a <code>function_graph</code> text file? Skip capture and use its path in the second command.
+    No root access? <a href="sample_mixed.html">Open a ready-made report</a> instead.</p>
+  <p lang="zh">先<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#安装">安装命令行工具</a>。
+    已有 <code>function_graph</code> 文本？跳过采集，把文件路径传给第二条命令。
+    没有 root 权限也可以<a href="sample_mixed.html">直接打开现成报告</a>。</p>
+<pre><span lang="en"># On the Linux target, with root access and idle tracefs</span><span lang="zh"># 在 Linux 目标机上采集：需要 root 权限，且 tracefs 空闲</span>
+sudo "$(command -v fgcapture)" -o trace.txt -- cat /etc/hostname
 
-<span lang="en"># on the host</span><span lang="zh"># 在主机上</span>
-python3 funcgraph.py --timeline --enable-fold --filter --fast \
-    --vmlinux vmlinux --kernel-src linux --output report.html trace.txt</pre>
+<span lang="en"># As a regular user: generate and open trace.html</span><span lang="zh"># 用普通用户生成并打开 trace.html</span>
+fgreport -P --open trace.txt -- --no-config</pre>
+  <p lang="en">This produces an offline HTML report without a kernel image or source tree. On a headless target, omit <code>--open</code> and copy <code>trace.html</code> to a computer with a browser.</p>
+  <p lang="zh">这会生成离线 HTML，不需要内核镜像或源码树。目标机没有浏览器时，去掉 <code>--open</code>，再把 <code>trace.html</code> 拷到能打开浏览器的机器。</p>
+  </section>
 
   <footer>FuncGraph · <a href="https://github.com/pengdonglin137/FuncGraph">github.com/pengdonglin137/FuncGraph</a></footer>
 </main>

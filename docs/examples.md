@@ -9,7 +9,9 @@ requires the appropriate target, instrumented program and privileges.
 
 | Goal | Example | Requirements |
 | --- | --- | --- |
+| Find where one call spent its time | [Go from elapsed time to evidence](#go-from-elapsed-time-to-evidence) | Browser only |
 | Explore kernel and mixed calls without recording | [Offline replay](#offline-replay) | Python package and the sample files in this checkout |
+| Check whether a change in total time came from the function itself | [Read calls and durations in Compare](#read-calls-and-durations-in-compare) | Python package and two sample traces |
 | Trace the kernel without rebuilding the application | [Kernel-only case](capture.md#case-3-kernel-only-recording-without-rebuilding-an-application) | Root and idle tracefs |
 | Inspect layered user calls, arguments, returns and callers | [File copy and UDP](capture.md#case-1-user-file-copying-and-udp-calls) | Instrumentation, debug information and patched uftrace |
 | Observe exec → user → kernel → exit in one run | [Mixed capture](capture.md#case-2-same-run-exec--user--kernel--exit) | User requirements plus root and dedicated tracefs |
@@ -33,6 +35,16 @@ Only native Linux x86_64 / aarch64 wheels include the recorder and libmcount;
 Python-only wheels and source distributions do not. See
 [installation](uftrace.md#install-and-select-the-recorder) for architecture,
 runtime libraries and explicit recorder overrides.
+
+## Go from elapsed time to evidence
+
+Open the [kernel-only sample](https://pengdonglin137.github.io/FuncGraph/sample.html). Ask: did this 73-microsecond `sendto` spend most of its time in the syscall's own code?
+
+1. In **Timeline**, enter `^__x64_sys_sendto$` in **Find function** and press Enter. `1 / 1 calls` means the sample has one match.
+2. Read **Where the time went** in the details. In the default measured mode, the total is about **73.43 µs**: **877 ns** in its own code, **40.49 µs** in traced callees, and **32.07 µs** in interrupts or softirqs. The whole 73.43 µs is not self time; about 44% is attributed to interrupt work.
+3. To verify the evidence, click `line 276` or `line 644` under **trace lines**. **Text** shows the entry or return of the same invocation. The recorded return is `512`; a longer call is not necessarily a failure.
+
+For your own trace, check the report's notes about missing data first. The breakdown uses recorded evidence; it is not complete CPU sampling. **Tracing overhead** is estimated within own code and callee time, not an extra term to add to the total. If you need to explain blocking and wakeups, check whether you recorded [scheduler events](guide.en.md#check-what-was-recorded).
 
 ## Offline replay
 
@@ -80,6 +92,12 @@ fgreport -P -c samples/sample_io.txt samples/sample_io_slow.txt \
 the wrapper's own option list. Compare uses `sample_io.txt` as the baseline and
 `sample_io_slow.txt` as the current trace. Different kernels and recording overhead
 make these an interaction demo, not evidence of a performance regression.
+
+### Read calls and durations in Compare
+
+1. Open `build/examples/compare.html` from the preceding example and select **Compare**. Filter function names with `^__x64_sys_read$` and press Enter. In a narrow window, expand **Filters** first.
+2. Verify that **Calls** is `1` in both Base and Current. With the default measured values, **Self time** rises from `529 ns` to about `1.00 µs` (`+471 ns`), but **Total time** drops from `6.02 µs` to `5.84 µs` (`−182 ns`). In a narrow window, use the metric menu to show **Total time**.
+3. The two columns answer different questions: **Self** is **Total** minus time in traced callees, not CPU execution time. For a real comparison, check the direction (`Δ = Current − Base`) and the invocation count, then repeat the same workload with the same kernel and recording configuration. These two historical samples cannot isolate a change.
 
 ## Kernel presets
 

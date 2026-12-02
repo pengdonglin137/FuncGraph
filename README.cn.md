@@ -16,15 +16,16 @@
 - **第一次自己录制：** [安装](#安装)后，跟着[快速开始](#快速开始)采集、出报告、找调用。
 - **手里已有 trace：** [跳过采集，直接生成报告](#已有记录直接生成报告)。
 - **只想先看效果：** 打开[在线混合报告](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)，点 `dispatch_datagram` 查看参数和调用点。无需安装，也可看[纯内核报告](https://pengdonglin137.github.io/FuncGraph/sample.html)。
+- **想用桌面界面：** 在 Linux x86_64 上[试用 KernelShark 桌面包](#试用-kernelshark-桌面包)，打开内置示例或自己的 `trace.dat`。
 
 [![用户态与内核态混合 Timeline，展示记录的参数与源码](sample_mixed.png)](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)
 
 ## 安装
 
-需要 Python **3.8+**。从 [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases) 下载 wheel（不从 PyPI 安装），按用途选：
+命令行工具需要 Python **3.8+**。从 [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest) 下载 wheel（不从 PyPI 安装），按用途选：
 
-- **生成报告或只录内核：** 选 `py3-none-any.whl`；纯内核采集另需目标机的 Linux tracefs 和 root 权限。
-- **录用户态或混合模式，或读取 uftrace 采集目录：** 按架构选 `linux_x86_64.whl` 或 `linux_aarch64.whl`，内置补丁版 uftrace；已导出的 FuncGraph JSONL 不需要它。
+- **读取 ftrace 文本或导出的 FuncGraph JSONL，或只录内核：** 选 `py3-none-any.whl`。录内核需要目标机的 Linux tracefs 和 root 权限，打开报告不需要。
+- **录用户态或混合模式，或读取 uftrace 采集目录：** 在运行 uftrace 的机器上执行 `uname -m`，按架构选 `linux_x86_64.whl` 或 `linux_aarch64.whl`，两者都内置补丁版 uftrace。将 `.dat` 容器转成 HTML 则需要 [raw 解码器](docs/raw-input.cn.md)。
 
 例如安装通用 wheel，将 `<version>` 换成下载文件的版本号：
 
@@ -34,6 +35,18 @@ fgreport --help
 ```
 
 需要快速符号解析和源码高亮时，在引号内的 wheel 文件名后加 `[all]`。平台 wheel 的系统库要求和手动指定采集器的方法见[安装包选择与依赖](docs/capture.cn.md#选择安装包与采集模式)。
+
+### 试用 KernelShark 桌面包
+
+从 [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest) 下载 `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`。这是带示例的桌面包，不是 Python wheel。打开内置示例不需要检出仓库、编译或采集权限，但系统需具备[桌面运行依赖](integrations/kernelshark/README.md#local-demo--本机体验版)。
+
+```bash
+tar -xzf FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
+cd FuncGraph-Desktop-Preview
+./start
+```
+
+运行 `./start /path/to/trace.dat` 打开自己的 trace-cmd 记录。想试试 Events 随时间轴缩放、从内联帧跳到源码，或排查启动失败？请看[桌面上手指南](integrations/kernelshark/preview-guide.md)。要从源码构建或添加应用菜单入口，请看 [KernelShark 集成参考](integrations/kernelshark/README.md#application-menu--应用菜单)。
 
 ## 快速开始
 
@@ -73,7 +86,7 @@ fgreport --open kernel.txt
 | uftrace 采集目录 | `fgreport --open --uftrace capture.data`；目录不能当普通文件传入。 | FuncGraph 补丁版 uftrace；安装包内置时自动选用。 |
 | FuncGraph uftrace JSONL 导出 | `fgreport --open capture.jsonl` | 无需本机 uftrace；并非任意上游 JSON 格式。 |
 
-**想用桌面界面？** [一步构建仓库自带的 KernelShark 并添加应用菜单入口](integrations/kernelshark/README.md#application-menu--应用菜单)。源码已经在仓库里，无需单独下载 KernelShark。之后可从应用菜单或文件管理器打开记录，也可运行 `./fgreport kernelshark trace.dat`。
+对于 `.dat`，也可以[在 KernelShark 中直接打开原始记录](#试用-kernelshark-桌面包)，无需生成 HTML。
 
 ### 可选：保存内核预设
 
@@ -121,11 +134,11 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 
 | 你想确认什么 | 下一步 |
 | --- | --- |
-| 慢在哪里？ | 在 **Timeline** 选中慢调用，看调用树和 Total/Self 耗时。Self 不等于 CPU 执行时间；分析等待和唤醒需要调度事件。 |
+| 慢在哪里？ | 跟着[一次 `sendto` 的耗时分析](docs/examples.cn.md#从总耗时找到证据)，在 **Timeline** 拆分总耗时，再跳到 **Text** 核对原始记录。 |
 | 调用为什么失败？ | 在调用详情查看记录到的参数、返回值和调用点；跳到 **Text** 核对 trace 上下文。 |
 | 只看某个 CPU 或事件？ | 在 **Text → Filter → cpu** 勾选 CPU，或用 **Event type**（手机端在 **More** 中）勾选事件类型。控件需要报告中有相应记录；旧报告可重新生成。 |
 | trace 太大，只分析一个任务？ | 确认目标后再[另存小报告](#重放内置样例)，保留原始记录。界面筛选可以清除，生成前裁掉的数据不能恢复；uftrace 目录和 JSONL 使用界面筛选。 |
-| 改动前后有区别吗？ | 用同一工作负载和采集设置各录一次，再运行 `fgreport -c baseline.txt --open current.txt`。在 **Compare** 里先核对调用次数，再看单次耗时；不要用同一个 PID 筛不同运行。 |
+| 改动前后有区别吗？ | 用同一工作负载和采集设置各录一次，再运行 `fgreport -c baseline.txt --open current.txt`。跟着 [Compare 用例](docs/examples.cn.md#读-compare-的次数和耗时)先核对调用次数，再看耗时；不要用同一个 PID 筛不同运行。 |
 
 ## 采集用户态与内核态
 
@@ -189,6 +202,7 @@ fgreport --report-mode sidecar -o trace.report --open trace.txt
 | --- | --- |
 | 查每个命令的参数、默认值、限制和选项归属 | [命令行参数参考](docs/cli.cn.md) |
 | 了解控件、过滤、配色和分析面板 | [使用指南](docs/guide.cn.md) |
+| 命令跑不通，或报告缺少预期数据 | [按症状排查](docs/guide.cn.md#10-常见问题) |
 | 重放、预设、对比与 JSON/CSV 导出 | [场景用例](docs/examples.cn.md) |
 | 采集纯内核、纯用户或混合执行流 | [完整采集案例](docs/capture.cn.md) |
 | 编译并跟踪真实工具和依赖库 | [pigz + zlib](docs/pigz.cn.md) |

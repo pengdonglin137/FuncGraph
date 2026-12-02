@@ -1,163 +1,19 @@
 # FuncGraph User Guide
 
-Timeline's Tools and compact Notes panels adapt to short windows, opening upward
-when needed and scrolling internally so the final actions remain reachable.
-They paint above sticky view tabs without adding controls or changing trace
-data. Reopening Tools keeps its reading position and focuses a currently visible
-control, or the panel itself when only explanatory text is visible. Arrow,
-Home/End and paging keys in the panel do not move the underlying Timeline;
-inputs and selects retain native keyboard behavior. Regenerate old HTML; see
-[menu placement and validation boundaries](toolbar-overlays.md).
+[简体中文](guide.cn.md) · [Quick start](../README.md#quick-start) · [Command-line reference](cli.md)
 
-Timeline Help fits the visible viewport in both normal and full-screen mode,
-even after scrolling in a short window. It scrolls internally and closes
-without changing the selection, time range or reading position. Regenerate
-older reports; see [short-window full-screen validation](fullscreen-short-viewports.md).
+Start with the task you have now; you do not need to read the guide in order:
 
-Compact Find also keeps its input and navigation buttons separate from Full
-screen, wrapping existing action groups instead of overlapping touch targets.
-Counts remain exact and search semantics are unchanged. See
-[search toolbar layout](search-toolbar.md); regenerate older HTML to update it.
-
-The Text / Timeline tabs (and Compare when enabled) stay at the top while
-scrolling, with Text controls directly below them. Switching views retains
-Text's vertical/horizontal reading position and Timeline's selection, time
-range and filter; trace-line links still navigate to the requested record.
-Regenerate older HTML reports to receive these changes.
-See [view round-trip behavior and performance limits](performance-view-roundtrip.md).
-
-Switching back to Timeline after opening source in Text retains the source panels
-and reading position without unloading Text. Selected passages are suspended while
-Text is hidden and restored on return. Empty native caret ranges are cleared to
-avoid repeated browser scans of hidden Text delaying slice highlights and tooltips;
-editable controls retain their editing selection.
-
-When trace events are present, **Events: shown / hidden** in the Text toolbar (under **More** on phones) hides
-tracepoint and task-switch hint rows, not calls, loss warnings or recorded data.
-The choice persists; explicitly jumping to a hidden event shows events again.
-Full Text updates event rows without reprocessing unrelated open source panels.
-In single-file reports, toggling events does not construct the complete
-analysis/folding model if it has not been prepared yet.
-In windowed Text, event toggles also preserve a pending filter and reuse its
-complete matches. Cancellation, an order change or Full Text handoff cannot be
-overwritten by an old event-refresh retry; see [filter interaction details](windowed-filter-transactions.md#event-visibility-while-filtering).
-Focused buttons retain native Enter/Space activation; links, form controls and
-editable content keep their normal keyboard behavior rather than running Text
-row-navigation shortcuts. Regenerate older reports to receive these fixes.
-See [event visibility verification and performance limits](performance-text-events.md).
-Large single-file Text reuses exact browser-measured shown/hidden widths instead
-of measuring every chunk again on each toggle. Filter, fold or layout changes
-still require fresh measurements; long content is not clipped. See
-[native-width measurements and limits](performance-text-event-widths.md).
-
-When filtering is enabled and the report has named events, choose **Event type**
-in the Text toolbar (under **More** on phones). Browse event types by count, check
-one or more types and click **Apply**. Selected types match with OR and can be
-combined with CPU, PID and other conditions. Reopen the picker to change the
-selection or uncheck all types to remove it. Applying a selection reveals hidden events.
-Counts cover all named event rows in the report, regardless of display filters,
-folding or scroll position. Task-switch hint rows are not counted as extra events.
-This is the shared Text/Timeline line filter, not the event visibility toggle.
-Clear it to restore the full call view.
-
-Single-file reports with at least 4,096 rows briefly show **Preparing trace text…**
-on initial Text startup instead of repeatedly painting partial Text during parsing.
-All original rows remain; this does not automatically enable windowing or bound
-memory. See [large single-file startup behavior and limits](performance-text-startup.md).
-
-Text keyboard navigation, `#L<n>` anchors and Timeline → Text jumps now share a
-latest-request-wins path. Leaving Text or pressing Escape cancels a pending jump;
-late loads and delayed scrolling cannot pull focus back. Mounted rows still
-respond synchronously in the full renderer. New chunked sidecars default to
-**Windowed Text** at 65,536 records or 64 MiB of rendered Text HTML. Smaller
-chunked sidecars can opt in via **Windowed Text** or `?text=windowed`; use
-**Full Text** or `?text=full` for whole-document browser operations. The same
-toolbar button toggles between **Full Text** and **Windowed Text**, keeping your
-filter, order, and reading position.
-Windowed filters keep the last complete result and pending feedback through
-sorting and remote-block validation. Cancellation stops subsequent rebuilding;
-late replies cannot replace the old window, and failure permits Apply to retry.
-Matching and row-preparation progress appear in the existing Text status notice;
-cancellation clears stale feedback without adding toolbar controls.
-See [filter preparation and cancellation](windowed-filter-transactions.md).
-It mounts at most 160 trace rows while retaining complete filter/fold/order metadata.
-In task order, a caption below the toolbar preserves the viewport's current task
-across eviction and horizontal scrolling. Its count covers the complete task group,
-not filtered hits; time and duration order do not show this caption.
-Use **Full Text** for whole-document browser operations. See [windowed usage and
-limits](performance-text-window.md) and [the underlying row-access contract](performance-text-rows.md);
-regenerate older reports for the new renderer and presentation index.
-
-Windowed Text now reuses an unchanged complete duration order and navigation
-index when rebuilding after folds or filters. Scroll feedback cannot cancel
-an in-progress rebuild. Large-model work and scattered HTML parsing still cost
-time; see the [two-size interaction comparison](performance-text-rebuild.md).
-
-A complete duration order waiting for HTML blocks can also survive Events
-refreshes or row-loading retries. One extra prepared order is retained per
-renderer, keyed by exact complete-plan identity and direction; interrupted
-sorts are not reused. This saves duplicate sorting, not full-model work or
-memory. See [prepared-order reuse and limits](performance-text-prepared-ranking.md).
-
-Rebuilds also reuse original record ordinals in task/duration orders and compute
-heights alongside visible rows. Unfiltered folds reuse prepared scope ranges
-with a temporary one-byte-per-record mask, fixing entry visibility only inside
-those ranges; filtered reports keep the selective ancestor predicate. Complete
-fold semantics, original IDs and source pairing remain unchanged. Ordinal arrays
-still add up to eight bytes per record, separately from the mask. No mask is
-allocated without a matching enabled scope; full-model work can still block.
-See [fold-range measurements](performance-text-fold-visibility.md) and the
-[earlier ordinal comparison](performance-text-geometry.md).
-
-Navigation visibility is now updated once per windowed rebuild, with complete
-binary-mask validation before any change. Unchanged entries skip Set/Map work;
-local mounted-row updates and complete order checks remain. The private cache
-and temporary input each add one byte per record, separately from fold masks
-and ordinal arrays. See [navigation measurements and limits](performance-text-navigation-visibility.md).
-This does not eliminate cold reads or synchronous full-model work.
-
-On a duration-order cache miss above 16,384 records, windowed Text sorts stable
-numeric-position batches and yields between them. The previous window remains
-until a complete order is ready. A new rebuild, leaving Text, a width change or
-Full Text cancels outdated ranking; returning at the same width resumes the
-requested order. Failed preparation offers Retry; failed Full Text allows either
-retry. Small inputs and non-finite durations retain native sorting. Temporary
-typed buffers total `16 × N` bytes, excluding outputs; this is not a total-memory
-bound. Other full-model and scattered DOM work can still block. See
-[cooperative sorting and measurements](performance-text-cooperative-ranking.md).
-
-Windowed rebuilds also avoid per-row temporary entry pairs and a redundant task
-boundary index, retaining full identity, permutation and source checks. Hidden
-task/gap semantics remain unchanged. No new option or total-memory bound is
-introduced; see [allocation measurements and limits](performance-text-rebuild-allocation.md).
-
-Scattered window rows now share one verified read per HTML network resource,
-avoiding repeated download, checksum and decoding after small-cache eviction.
-Display order and full paint-block validation are unchanged; no new option is
-needed. See [grouped window reads and remaining costs](performance-text-block-locality.md).
-
-The offscreen-layout and complete-delivery notes below describe the **default
-complete renderer**. The explicit windowed renderer above follows a separate
-mounting path; their initial loading scope and DOM size are not interchangeable.
-
-New chunked sidecar Text uses browser-managed offscreen layout skipping when `content-visibility`, intrinsic block sizes and `:has()` are supported. Complete rows and analysis remain available; selected/focused blocks and expanded source panels retain normal layout, while filtering, folding and reordering refresh offscreen extent estimates. Previously visited blocks discard remembered sizes after content or narrow/wide breakpoint changes, avoiding stale blank space. Far jumps in this mode are immediate to avoid smooth-scroll targets drifting during layout changes; nearby navigation stays smooth. Unsupported browsers and printing use full layout. Horizontal extent can grow when longer rows become relevant. This reduces avoidable offscreen rendering, not the number of DOM/model records or a guaranteed memory limit; regenerate older reports to use it.
-
-Complete inline Text with **4,096 or more rows**, including headers/comments, now automatically uses the same browser offscreen-rendering mechanism to reduce repeated Timeline → Text repainting. Text-only reports benefit too, without new options. Inline mode additionally measures each block's real trace-row width in a batch, retaining the horizontal extent of long rows not yet visited rather than sizing from visible blocks alone. Filtering, folding, reordering and narrow/wide font changes refresh these cached widths; ordinary view round trips do not remeasure them, and expanded source retains normal layout. Initial preparation and size refreshes can still be expensive. Complete DOM, arguments, sources, selections, find and print remain available: this is neither on-demand downloading nor windowing, and it does not change single/sidecar output-selection thresholds. See [measurements and reproduction](performance-view-roundtrip.md).
-
-New large sidecar Text reports (more than 4,096 original records, including headers) use network resources of up to 4,096 records instead of downloading a monolithic `text.html` before preparation. Each chunk preserves complete rows/source placeholders and original order, with verification, loading progress, cancellation and retry. A separate HTML-resource cache retains at most 4 chunks and 16 MiB of verified UTF-8 bytes; oversized chunks load without being cached. Cancellation discards detached nodes; reentry reuses retained chunks but must refetch evicted ones. **All records still prepare before a complete mount: this is not viewport windowing or a bound on DOM/model memory.** Small/older sidecars keep their complete `text.html`; single output and auto at/below its byte threshold do not use these external chunks. Regenerate older reports to use this delivery.
-
-Sidecar resources of at least 1 MiB use up to two lazily started, reusable Workers for SHA-256 verification. Original byte buffers transfer back before main-thread decoding. Unsupported browsers retain full main-thread verification; a running Worker failure rejects active pool jobs and never caches unverified data, and Retry uses the main thread. The pool size is not a bound on queued resources or total memory. Text prefetches only the next chunk, overlapping download/verification with current-block parsing rather than loading every resource at once. Default single output, auto thresholds and complete analysis scope remain unchanged. See [parallel checksum measurements](performance-checksum-workers.md) and the earlier [Text delivery measurements](performance-text-delivery.md). Regenerate older reports to use this delivery.
-
-**Raw capture files:** binary trace-cmd containers are auto-detected: `funcgraph trace.dat --timeline --output trace.html`. Native dependencies, pinned submodules, buffer selection and limitations are documented in [Binary raw input](raw-input.md); bare trace_pipe_raw pages are not supported.
-
-Report loading: ordinary reports remain self-contained and work offline. Use `funcgraph TRACE --timeline --report-mode sidecar --output REPORT_DIRECTORY` and `fgview REPORT_DIRECTORY` to defer Text and source loading. Timeline opens without Text rows; Compare loads on demand. Unified filtering reads a complete Text index without mounting the Text DOM. When Text first opens, windowed mode uses the complete index and loads only the rows it needs. Full mode prepares all rows in detached batches; final layout can still block and the complete DOM stays mounted. Saved Text preferences and line anchors override the initial Timeline view. Sidecar source bodies load on demand in verified chunks of up to 64 records, with progress, retry and cancellation. The source cache retains up to 8 chunks and 16 MiB of verified UTF-8 JSON bytes, not a complete-report memory bound. Compact resolved hover positions need no source-body request. Single-file sources remain embedded. Optional `--report-mode auto --sidecar-threshold BYTES` selects sidecar strictly above the explicit complete-HTML byte threshold. See the [viewer guide](viewer.md) for sharing, updates and error recovery.
-
-This guide covers the whole workflow from capturing a trace to reading the report, and explains every field and color in each view. For the full option list run `python3 funcgraph.py --help`; for implementation details see [design.md](design.md). 中文版：[guide.cn.md](guide.cn.md).
+| I want to… | Start here |
+| --- | --- |
+| Try a real example without installing or recording | Open the [live mixed report](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html) and select `dispatch_datagram` for its arguments and call site. To replay saved traces locally, follow the [offline examples](examples.md). |
+| Open a trace I already have | See [accepted inputs](#43-input) or [pick a command by format](../README.md#already-have-a-trace-generate-a-report-directly). The [KernelShark preview](../README.md#try-the-kernelshark-desktop-preview) can open `.dat` directly. |
+| Record my own workload | Decide whether you need [kernel calls, user calls, or both](capture.md#choose-a-package-and-capture-mode), then follow the matching capture recipe. |
+| Find out why a call was slow | Try the [timing walkthrough](examples.md#go-from-elapsed-time-to-evidence) before reading the [time breakdown](#65-tooltip-and-detail-panel) of your own trace. For off-CPU segments, see [wait chains and scheduling latency](#7-analysis-panels). |
+| Find an event in a large report or compare two runs | [Filter Text](#57-unified-filter) by CPU, task, or event type; use [Compare](#8-compare-view) for two recordings. |
+| Understand why source, arguments, or scheduling details are missing | Start with the [FAQ](#10-faq), then check [capture options](#33-what-each-option-contributes) and [report options](#42-options-by-topic). |
 
 ## Contents
-
-For a first run, use the [scenario examples](examples.md) to replay saved data,
-then choose kernel-only, user-only or mixed recording.
 
 1. [Overview](#1-overview)
 2. [Installation](#2-installation)
@@ -169,6 +25,7 @@ then choose kernel-only, user-only or mixed recording.
 8. [Compare view](#8-compare-view)
 9. [Export and automation](#9-export-and-automation)
 10. [FAQ](#10-faq)
+11. [Report behavior and implementation notes](#11-report-behavior-and-implementation-notes)
 
 ---
 
@@ -200,14 +57,17 @@ python3 funcgraph.py --timeline --enable-fold --filter --fast \
 
 ## 2. Installation
 
-For report-only use, run `funcgraph.py` from the checkout. For user/mixed
-recording, prefer the Release wheel matching the recording host:
-`linux_x86_64` or `linux_aarch64`. It includes patched uftrace and five libmcount
-libraries, automatically selected by `fgcapture --user/--mixed` without a path
-option. The generic `py3-none-any` wheel / sdist does not include native binaries.
-Platform wheels still require compatible glibc and system shared libraries; see
-the [installation and mode selection table](capture.md). Saved JSONL needs no
-uftrace. The table below primarily describes report-generation dependencies.
+Already have a single-file HTML report? Open it in your browser; no FuncGraph
+installation is needed. To generate HTML from a trace, follow the
+[README installation steps](../README.md#install) for `fgreport`. From a
+checkout, you can also run `python3 funcgraph.py` directly.
+
+- **ftrace text, exported FuncGraph JSONL, or kernel-only capture:** Use the portable `py3-none-any` wheel.
+- **User or mixed recording, or a uftrace recording directory:** Choose a native wheel for your architecture to use its bundled patched uftrace automatically. See [runtime libraries and capture modes](capture.md#choose-a-package-and-capture-mode).
+- **trace-cmd `.dat`:** [Set up the raw decoder](raw-input.md#optional-dependencies) before generating HTML, or open the recording in the [KernelShark desktop preview](../README.md#try-the-kernelshark-desktop-preview).
+
+The table below lists dependencies for report generation. To view the call
+structure from ftrace text alone, you do not need a kernel image or source tree.
 
 | Dependency | Used for | Required |
 |---|---|---|
@@ -287,15 +147,19 @@ After capturing, the script checks for lost events. `WARNING: events were lost` 
 
 ### 3.2 By hand
 
+Use this only on a dedicated test host after confirming that no one is using the top-level tracefs. These commands change the shared tracer and options and do not restore every setting. Prefer `fgcapture` for routine recordings. If you cannot confirm who owns the session, do not run these commands.
+
 ```bash
-cd /sys/kernel/tracing
-echo 0 > tracing_on
-for o in funcgraph-abstime funcgraph-proc funcgraph-retval funcgraph-retaddr \
-         funcgraph-tail latency-format; do echo 1 > options/$o; done
-echo function_graph > current_tracer
-echo 1 > tracing_on; sleep 1; echo 0 > tracing_on
-cat trace > ~/ftrace.txt
-echo nop > current_tracer
+(
+    cd /sys/kernel/tracing || exit 1
+    test "$(cat tracing_on)" = 0 || { echo 'tracefs is not idle; stop here' >&2; exit 1; }
+    for option in funcgraph-abstime funcgraph-proc funcgraph-retval funcgraph-retaddr \
+                  funcgraph-tail latency-format; do echo 1 > "options/$option"; done
+    echo function_graph > current_tracer
+    echo 1 > tracing_on; sleep 1; echo 0 > tracing_on
+    cat trace > ~/ftrace.txt
+    echo nop > current_tracer
+)
 ```
 
 ### 3.3 What each option contributes
@@ -1758,9 +1622,60 @@ EOF
 
 ## 10. FAQ
 
-**The report is too large; the browser is slow or does not open it**
+| Symptom | Start here |
+| --- | --- |
+| A command is missing, capture is refused, or a trace won't import | [Installation, capture and input](#installation-capture-and-input) |
+| The report picked the wrong preset or omits expected calls | [Generate a clean report from the same trace](#generate-a-clean-report-from-the-same-trace) |
+| Timeline has no gaps; wakeups or arguments are missing | [Check what was recorded](#check-what-was-recorded) |
+| Source is missing or off by lines; a return value looks like a false error | [Check source and types](#check-source-and-types) |
+| The report is slow or stops working after being copied | [Choose a format for a large report](#choose-a-format-for-a-large-report) |
 
-The text view creates DOM for every line; above ~150k lines the console warns. Either narrow the trace with a pre-filter (`--pid`, `--comm`, `--graph`, `--time-range`) or build only the timeline with `--timeline --no-text-view` (measured: 362k lines → 15.7 MB, opens in about a second).
+### Installation, capture and input
+
+- **`fgreport` or `fgcapture` not found:** Run `python3 -m pip show funcgraph` in the same environment where you installed the wheel. If you installed into a virtual environment, activate it or use the full path to its command. A single-file HTML report already opens in a browser without these tools.
+- **`tracing is active` or `another fgcapture session owns tracefs`:** The recorder is protecting tracefs while it is in use. Do not write to `tracing_on` or remove a lock file to bypass the check. Identify who owns the session, use an idle test environment, or [replay an example](examples.md). Only kernel or mixed capture needs root; generating and viewing reports do not.
+- **A `.dat` or `.data` input won't import:** For a trace-cmd `.dat` container, [set up the raw decoder](raw-input.md#optional-dependencies) to generate HTML or open the recording directly in [KernelShark](../README.md#try-the-kernelshark-desktop-preview). Use `fgreport --uftrace capture.data` for a uftrace **directory** and [check the patched recorder](uftrace.md#install-and-select-the-recorder). An exported FuncGraph JSONL file opens directly, without uftrace. If you have one ftrace text file per CPU, pass all files to the same `fgreport` command to merge them by timestamp.
+
+### Generate a clean report from the same trace
+
+Check for an active shared filter first. Clear it in Timeline's **Tools → Filter calls**, then use **Fit calls** to return to the recorded call range. Filters such as `--pid` or `--graph` applied when generating the report cannot be undone in the browser. Keep the original report and generate a separate one without presets or config defaults:
+
+```bash
+fgreport -P -n -o diagnostic.html trace.txt -- --no-config
+fgreport -P -o diagnostic.html trace.txt -- --no-config
+```
+
+Replace `trace.txt` with your ftrace text file; see [commands for other input formats](../README.md#already-have-a-trace-generate-a-report-directly). The first command shows the invocation without writing a report; the second runs it. `-P` skips preset selection in the wrapper; `-- --no-config` tells the converter to ignore config defaults. If records are still missing, check the capture scope and any loss warnings; the report cannot recover data that was never recorded.
+
+### Check what was recorded
+
+| Symptom | Check and next step |
+| --- | --- |
+| Timeline says `compressed time` | No usable event timestamps are available; calls are packed by duration within a task. Don't infer real gaps or cross-task ordering. If you need either, recapture with kernel support for `funcgraph-abstime`. |
+| No off-CPU wait chains, or the waker is `<idle>` | Look for `sched_switch`, `sched_waking`, or `sched_wakeup` in the recording. A wakeup might come from an interrupt, or the trace may only contain `sched_wakeup` on the target CPU; `<idle>` does not identify a confirmed application thread. Add `--sched` for a new kernel text capture to enable available scheduler events. |
+| Interrupts or critical sections are `(inferred)`, or IRQ-off and scheduling latency are missing | Check for the flags column (`latency-format`) in the raw text. Inference from function names is not equivalent to observed flags. See [capture options](#33-what-each-option-contributes) before recording again. |
+| Arguments or return values are missing | For kernel traces, check the raw text for arguments and `ret=`. Some kernels omit arguments when `funcgraph-args` and `funcgraph-retaddr` are both enabled; `--args` does not change that combination. For user capture, `fgcapture` requests automatic argument and return capture by default. If fields are missing without `--no-args`, check the [recording requirements and explicit specifications](capture.md). A report cannot add values that were never recorded. |
+
+### Check source and types
+
+- **Missing source:** Check that the recording has call-site or debug positions, then supply matching files using the [report options](#42-options-by-topic). Use `--vmlinux` and `--kernel-src` for the kernel, or use `--source-url` with a pinned `--source-rev` to retrieve kernel source while building. A single-file report remains offline. For user code, set `--user-src` to the matching directory instead. A function entry is not a call site when call-site evidence is missing.
+- **The file is right but the lines are wrong:** Check **Source** in the report's ⓘ panel and verify that the image and source revision match the kernel **at capture time**. Use `--source-rev` for embedded content; changing only the web link revision won't correct it.
+- **An implausible error like `do_raw_spin_unlock = -1`:** This could be a stale register value from a `void` function, not a confirmed error. Supply a matching image with `.BTF`, or pass the target's copied `/sys/kernel/btf/vmlinux` with `--btf`, then check the [Errors panel](#74-error-summary-errors) again.
+
+### Choose a format for a large report
+
+| Need or symptom | What to use |
+| --- | --- |
+| Share one offline HTML file and keep Text | Start with the default single file; newly generated large reports normally window Text automatically. To choose it explicitly, use `fgreport --report-mode single-windowed trace.txt`. Switch to **Full Text** only for browser-wide Find or printing; it mounts more content. |
+| Load Text from disk as needed, or see `Sidecar data needs HTTP` | Use a [sidecar report](viewer.md). Open it with `fgview trace.report --open`, not by double-clicking `index.html`, and keep the whole directory together when moving or sharing it. |
+| Inspect only one time range, task, or call tree | Keep the original trace and narrow a separate report with `--pid`, `--comm`, `--graph`, or `--time-range`. Use `--no-text-view` for Timeline only; add `--keep-source` and matching debug artifacts if you still need source. |
+| Timeline stays in preparation for a long time | Use **Back to Text** or `Escape` to cancel and retry. For display issues in older HTML, first regenerate from the original trace with the current tools. For failed generation or missing directory resources, see [viewer troubleshooting](viewer.md#troubleshooting). |
+
+## 11. Report behavior and implementation notes
+
+Use these notes to troubleshoot differences in older reports or learn the rendering and performance limits of large reports.
+
+### Large report preparation and delivery
 
 To keep source analysis without Text rows, use `--timeline --no-text-view --keep-source --vmlinux vmlinux --kernel-src /path/to/linux`. The ordinary lightweight `--no-text-view` behavior stays unchanged. The opt-in retains the complete resolved source pool, inline chains and original trace-line IDs, but not the per-line Text DOM; Text jumps still report that the view was omitted. The source panel has its own **Source: chain/flat** button, accessible by click, Enter or Space without collapsing the panel; it stays synchronized with the Text toolbar. Source resolution can increase generation time and report size. This remains an embedded, offline-compatible report, not asynchronous source chunk loading, Text virtualization or automatic sidecar output.
 
@@ -1772,48 +1687,162 @@ When the embedded **Timeline JSON is at least 1 MiB**, the first opening also us
 
 The screenshot pauses the real sample's first preparation stage; it does not depict an already usable Timeline. **Back to Text** or **Escape** returns to the previous Text scroll position and focuses its tab. Switching to Text or Compare also cancels pending preparation; reopening starts fresh rather than reusing an incomplete model. Alt-clicking a Text line waits for completion before selecting it, and a canceled request cannot later switch the view back. Preparation failures show a safe error message and the same return button. Native buttons support Enter/Space, including before Timeline shortcuts are installed.
 
-Preparation stays on the **main thread**. New reports cooperatively batch inline/untraced-frame scans, deep expansion, column copies and filling, and track grouping/sorting. Rows already ordered by time/original identity are not resorted; long unordered rows use chunk sorting and merging. Batching does not drop calls, alter synthetic frames or publish a partial canvas; cancellation still rebuilds from complete original data. The cooperative 8 ms work budget is not a hard limit: JSON parsing, allocation, individual native operations, style/layout and garbage collection can still block. Painting the status and allowing cancellation do **not** mean the canvas is ready; finer batching can increase total preparation time. This is not a Worker, windowing or a memory bound. The full Text DOM is still present. For a large report without saved state, pre-filtering or `--no-text-view` remains recommended. Regenerate older reports to use this behavior; see the [Timeline preparation measurements](performance-timeline-preparation.md) for reproduction and comparisons.
+Preparation stays on the **main thread**. New reports cooperatively batch inline/untraced-frame scans, deep expansion, column copies and filling, and track grouping/sorting. Rows already ordered by time/original identity are not resorted; long unordered rows use chunk sorting and merging. Batching does not drop calls, alter synthetic frames or publish a partial canvas; cancellation still rebuilds from complete original data. The cooperative 8 ms work budget is not a hard limit: JSON parsing, allocation, individual native operations, style/layout and garbage collection can still block. Painting the status and allowing cancellation do **not** mean the canvas is ready; finer batching can increase total preparation time. This mechanism neither determines whether Text is windowed nor puts a bound on memory. Regenerate older reports to use this behavior; see the [Timeline preparation measurements](performance-timeline-preparation.md) for reproduction and comparisons.
 
 CPU run collection, stable sorting, clipping, column filling and interrupt-root scans are now batched too. Equal-start ordering, nested interrupts and complete CPU data are preserved; these stages can be canceled and reopened. This improves uninterrupted-work and cancellation behavior, but unordered long histories can take longer overall; it does not guarantee faster opening. See [CPU preparation measurements and trade-offs](performance-cpu-preparation.md).
 
 Default single-file generation streams UTF-8 sections and atomically publishes after rendering; failures preserve the previous file. Its output must be a regular file (not `/dev/null`, a FIFO or a directory); the destination directory must be writable. Existing file permissions/output symlinks are preserved. The legacy `generate_html()` string API remains available. Explicit `--report-mode sidecar` instead publishes a dedicated directory with deferred Text delivery. Optional `--timeline --report-mode auto --sidecar-threshold BYTES --output DIRECTORY` selects sidecar only when the complete uncompressed UTF-8 HTML strictly exceeds the explicit byte threshold; otherwise that directory contains an offline `index.html`. This format-selection threshold has no default and is independent of the Text renderer. The CLI reports its decision; `fgview DIRECTORY` opens either result, and `fgreport --open` serves directory modes until Ctrl+C. See the [viewer guide](viewer.md) for configuration, safe updates and temporary disk requirements. Generation still resolves the complete trace; see the [generation measurements](design.md#83-分段写出的生成阶段内存2026-11-10), including near-unchanged peak RSS with kernel symbols.
 
-**The timeline has no gaps and says compressed time**
+### Renderer and interaction details
 
-The trace was captured without `funcgraph-abstime`.
+Timeline's Tools and compact Notes panels adapt to short windows, opening upward
+when needed and scrolling internally so the final actions remain reachable.
+They paint above sticky view tabs without adding controls or changing trace
+data. Reopening Tools keeps its reading position and focuses a currently visible
+control, or the panel itself when only explanatory text is visible. Arrow,
+Home/End and paging keys in the panel do not move the underlying Timeline;
+inputs and selects retain native keyboard behavior. Regenerate old HTML; see
+[menu placement and validation boundaries](toolbar-overlays.md).
 
-**No interrupts, irqs-off or scheduling latency**
+Timeline Help fits the visible viewport in both normal and full-screen mode,
+even after scrolling in a short window. It scrolls internally and closes
+without changing the selection, time range or reading position. Regenerate
+older reports; see [short-window full-screen validation](fullscreen-short-viewports.md).
 
-`latency-format` was off. Without the flags column the context is inferred from interrupt entry functions and marked `(inferred)`.
+Compact Find also keeps its input and navigation buttons separate from Full
+screen, wrapping existing action groups instead of overlapping touch targets.
+Counts remain exact and search semantics are unchanged. See
+[search toolbar layout](search-toolbar.md); regenerate older HTML to update it.
 
-**Lots of bogus errors such as `do_raw_spin_unlock = -1`**
+The Text / Timeline tabs (and Compare when enabled) stay at the top while
+scrolling, with Text controls directly below them. Switching views retains
+Text's vertical/horizontal reading position and Timeline's selection, time
+range and filter; trace-line links still navigate to the requested record.
+Regenerate older HTML reports to receive these changes.
+See [view round-trip behavior and performance limits](performance-view-roundtrip.md).
 
-Leftover register values of void functions. Give a vmlinux with a `.BTF` section (`CONFIG_DEBUG_INFO_BTF=y`) or `--btf` with `/sys/kernel/btf/vmlinux` copied from the target, and return types filter them out. Kernels with BTF-aware retval do not print `ret=` for void functions at all.
+Switching back to Timeline after opening source in Text retains the source panels
+and reading position without unloading Text. Selected passages are suspended while
+Text is hidden and restored on return. Empty native caret ranges are cleared to
+avoid repeated browser scans of hidden Text delaying slice highlights and tooltips;
+editable controls retain their editing selection.
 
-**`funcgraph-args` is on but no arguments appear**
+When trace events are present, **Events: shown / hidden** in the Text toolbar (under **More** on phones) hides
+tracepoint and task-switch hint rows, not calls, loss warnings or recorded data.
+The choice persists; explicitly jumping to a hidden event shows events again.
+Full Text updates event rows without reprocessing unrelated open source panels.
+In single-file reports, toggling events does not construct the complete
+analysis/folding model if it has not been prepared yet.
+In windowed Text, event toggles also preserve a pending filter and reuse its
+complete matches. Cancellation, an order change or Full Text handoff cannot be
+overwritten by an old event-refresh retry; see [filter interaction details](windowed-filter-transactions.md#event-visibility-while-filtering).
+Focused buttons retain native Enter/Space activation; links, form controls and
+editable content keep their normal keyboard behavior rather than running Text
+row-navigation shortcuts. Regenerate older reports to receive these fixes.
+See [event visibility verification and performance limits](performance-text-events.md).
+Large single-file Text reuses exact browser-measured shown/hidden widths instead
+of measuring every chunk again on each toggle. Filter, fold or layout changes
+still require fresh measurements; long content is not clipped. See
+[native-width measurements and limits](performance-text-event-widths.md).
 
-The tested 6.18 environment prints no arguments with `funcgraph-retaddr` on.
-The script enables available args and retaddr together; `--args` does not change
-that combination or recover fields the kernel never prints. Check the target
-kernel's capabilities, configure tracefs yourself for different field combinations,
-or use a kernel supporting simultaneous output.
+When filtering is enabled and the report has named events, choose **Event type**
+in the Text toolbar (under **More** on phones). Browse event types by count, check
+one or more types and click **Apply**. Selected types match with OR and can be
+combined with CPU, PID and other conditions. Reopen the picker to change the
+selection or uncheck all types to remove it. Applying a selection reveals hidden events.
+Counts cover all named event rows in the report, regardless of display filters,
+folding or scroll position. Task-switch hint rows are not counted as extra events.
+This is the shared Text/Timeline line filter, not the event visibility toggle.
+Clear it to restore the full call view.
 
-**Source lines do not match**
+Single-file reports with at least 4,096 rows briefly show **Preparing trace text…**
+on initial Text startup instead of repeatedly painting partial Text during parsing.
+All original rows remain; this does not automatically enable windowing or bound
+memory. See [large single-file startup behavior and limits](performance-text-startup.md).
 
-The source is a different version than the vmlinux. Check the Source line in the ⓘ info panel, or use `--source-rev` with the revision the vmlinux was built from.
+Text keyboard navigation, `#L<n>` anchors and Timeline → Text jumps now share a
+latest-request-wins path. Leaving Text or pressing Escape cancels a pending jump;
+late loads and delayed scrolling cannot pull focus back. Mounted rows still
+respond synchronously in the full renderer. New chunked sidecars default to
+**Windowed Text** at 65,536 records or 64 MiB of rendered Text HTML. Smaller
+chunked sidecars can opt in via **Windowed Text** or `?text=windowed`; use
+**Full Text** or `?text=full` for whole-document browser operations. The same
+toolbar button toggles between **Full Text** and **Windowed Text**, keeping your
+filter, order, and reading position.
+Windowed filters keep the last complete result and pending feedback through
+sorting and remote-block validation. Cancellation stops subsequent rebuilding;
+late replies cannot replace the old window, and failure permits Apply to retry.
+Matching and row-preparation progress appear in the existing Text status notice;
+cancellation clears stale feedback without adding toolbar controls.
+See [filter preparation and cancellation](windowed-filter-transactions.md).
+It mounts at most 160 trace rows while retaining complete filter/fold/order metadata.
+In task order, a caption below the toolbar preserves the viewport's current task
+across eviction and horizontal scrolling. Its count covers the complete task group,
+not filtered hits; time and duration order do not show this caption.
+Use **Full Text** for whole-document browser operations. See [windowed usage and
+limits](performance-text-window.md) and [the underlying row-access contract](performance-text-rows.md);
+regenerate older reports for the new renderer and presentation index.
 
-**Some slices are blank in the overview and appear only when zooming in**
+Windowed Text now reuses an unchanged complete duration order and navigation
+index when rebuilding after folds or filters. Scroll feedback cannot cancel
+an in-progress rebuild. Large-model work and scattered HTML parsing still cost
+time; see the [two-size interaction comparison](performance-text-rebuild.md).
 
-A drawing bug of older versions, fixed. Regenerate the report.
+A complete duration order waiting for HTML blocks can also survive Events
+refreshes or row-loading retries. One extra prepared order is retained per
+renderer, keyed by exact complete-plan identity and direction; interrupted
+sorts are not reused. This saves duplicate sorting, not full-model work or
+memory. See [prepared-order reuse and limits](performance-text-prepared-ranking.md).
 
-**The waker in a wait chain is `<idle>`**
+Rebuilds also reuse original record ordinals in task/duration orders and compute
+heights alongside visible rows. Unfiltered folds reuse prepared scope ranges
+with a temporary one-byte-per-record mask, fixing entry visibility only inside
+those ranges; filtered reports keep the selective ancestor predicate. Complete
+fold semantics, original IDs and source pairing remain unchanged. Ordinal arrays
+still add up to eight bytes per record, separately from the mask. No mask is
+allocated without a matching enabled scope; full-model work can still block.
+See [fold-range measurements](performance-text-fold-visibility.md) and the
+[earlier ordinal comparison](performance-text-geometry.md).
 
-The wakeup came from an interrupt, or the trace has `sched_wakeup` but no `sched_waking`. Capture with `--sched`, which enables `sched_waking` too.
+Navigation visibility is now updated once per windowed rebuild, with complete
+binary-mask validation before any change. Unchanged entries skip Set/Map work;
+local mounted-row updates and complete order checks remain. The private cache
+and temporary input each add one byte per record, separately from fold masks
+and ordinal arrays. See [navigation measurements and limits](performance-text-navigation-visibility.md).
+This does not eliminate cold reads or synchronous full-model work.
 
-**One trace file per CPU**
+On a duration-order cache miss above 16,384 records, windowed Text sorts stable
+numeric-position batches and yields between them. The previous window remains
+until a complete order is ready. A new rebuild, leaving Text, a width change or
+Full Text cancels outdated ranking; returning at the same width resumes the
+requested order. Failed preparation offers Retry; failed Full Text allows either
+retry. Small inputs and non-finite durations retain native sorting. Temporary
+typed buffers total `16 × N` bytes, excluding outputs; this is not a total-memory
+bound. Other full-model and scattered DOM work can still block. See
+[cooperative sorting and measurements](performance-text-cooperative-ranking.md).
 
-Pass them all to funcgraph.py; they are merged by timestamp.
+Windowed rebuilds also avoid per-row temporary entry pairs and a redundant task
+boundary index, retaining full identity, permutation and source checks. Hidden
+task/gap semantics remain unchanged. No new option or total-memory bound is
+introduced; see [allocation measurements and limits](performance-text-rebuild-allocation.md).
 
-**Source code on a machine without a kernel tree**
+Scattered window rows now share one verified read per HTML network resource,
+avoiding repeated download, checksum and decoding after small-cache eviction.
+Display order and full paint-block validation are unchanged; no new option is
+needed. See [grouped window reads and remaining costs](performance-text-block-locality.md).
 
-Use `--source-url` with `--source-rev`. Building the report needs network access (downloads are cached); the report itself is a single offline file.
+The offscreen-layout and complete-delivery notes below describe the **default
+complete renderer**. The explicit windowed renderer above follows a separate
+mounting path; their initial loading scope and DOM size are not interchangeable.
+
+New chunked sidecar Text uses browser-managed offscreen layout skipping when `content-visibility`, intrinsic block sizes and `:has()` are supported. Complete rows and analysis remain available; selected/focused blocks and expanded source panels retain normal layout, while filtering, folding and reordering refresh offscreen extent estimates. Previously visited blocks discard remembered sizes after content or narrow/wide breakpoint changes, avoiding stale blank space. Far jumps in this mode are immediate to avoid smooth-scroll targets drifting during layout changes; nearby navigation stays smooth. Unsupported browsers and printing use full layout. Horizontal extent can grow when longer rows become relevant. This reduces avoidable offscreen rendering, not the number of DOM/model records or a guaranteed memory limit; regenerate older reports to use it.
+
+Complete inline Text with **4,096 or more rows**, including headers/comments, now automatically uses the same browser offscreen-rendering mechanism to reduce repeated Timeline → Text repainting. Text-only reports benefit too, without new options. Inline mode additionally measures each block's real trace-row width in a batch, retaining the horizontal extent of long rows not yet visited rather than sizing from visible blocks alone. Filtering, folding, reordering and narrow/wide font changes refresh these cached widths; ordinary view round trips do not remeasure them, and expanded source retains normal layout. Initial preparation and size refreshes can still be expensive. Complete DOM, arguments, sources, selections, find and print remain available: this is neither on-demand downloading nor windowing, and it does not change single/sidecar output-selection thresholds. See [measurements and reproduction](performance-view-roundtrip.md).
+
+New large sidecar Text reports (more than 4,096 original records, including headers) use network resources of up to 4,096 records instead of downloading a monolithic `text.html` before preparation. Each chunk preserves complete rows/source placeholders and original order, with verification, loading progress, cancellation and retry. A separate HTML-resource cache retains at most 4 chunks and 16 MiB of verified UTF-8 bytes; oversized chunks load without being cached. Cancellation discards detached nodes; reentry reuses retained chunks but must refetch evicted ones. **All records still prepare before a complete mount: this is not viewport windowing or a bound on DOM/model memory.** Small/older sidecars keep their complete `text.html`; single output and auto at/below its byte threshold do not use these external chunks. Regenerate older reports to use this delivery.
+
+Sidecar resources of at least 1 MiB use up to two lazily started, reusable Workers for SHA-256 verification. Original byte buffers transfer back before main-thread decoding. Unsupported browsers retain full main-thread verification; a running Worker failure rejects active pool jobs and never caches unverified data, and Retry uses the main thread. The pool size is not a bound on queued resources or total memory. Text prefetches only the next chunk, overlapping download/verification with current-block parsing rather than loading every resource at once. Default single output, auto thresholds and complete analysis scope remain unchanged. See [parallel checksum measurements](performance-checksum-workers.md) and the earlier [Text delivery measurements](performance-text-delivery.md). Regenerate older reports to use this delivery.
+
+**Raw capture files:** binary trace-cmd containers are auto-detected: `funcgraph trace.dat --timeline --output trace.html`. Native dependencies, pinned submodules, buffer selection and limitations are documented in [Binary raw input](raw-input.md); bare trace_pipe_raw pages are not supported.
+
+Report loading: ordinary reports remain self-contained and work offline. Use `funcgraph TRACE --timeline --report-mode sidecar --output REPORT_DIRECTORY` and `fgview REPORT_DIRECTORY` to defer Text and source loading. Timeline opens without Text rows; Compare loads on demand. Unified filtering reads a complete Text index without mounting the Text DOM. When Text first opens, windowed mode uses the complete index and loads only the rows it needs. Full mode prepares all rows in detached batches; final layout can still block and the complete DOM stays mounted. Saved Text preferences and line anchors override the initial Timeline view. Sidecar source bodies load on demand in verified chunks of up to 64 records, with progress, retry and cancellation. The source cache retains up to 8 chunks and 16 MiB of verified UTF-8 JSON bytes, not a complete-report memory bound. Compact resolved hover positions need no source-body request. Single-file sources remain embedded. Optional `--report-mode auto --sidecar-threshold BYTES` selects sidecar strictly above the explicit complete-HTML byte threshold. See the [viewer guide](viewer.md) for sharing, updates and error recovery.

@@ -25,6 +25,9 @@ ROOT = Path(helpers.ROOT)
 GUIDES = (ROOT / 'docs/examples.cn.md', ROOT / 'docs/examples.md')
 READMES = (ROOT / 'README.cn.md', ROOT / 'README.md')
 CLI_DOCS = (ROOT / 'docs/cli.cn.md', ROOT / 'docs/cli.md')
+USER_GUIDES = (ROOT / 'docs/guide.cn.md', ROOT / 'docs/guide.en.md')
+DESKTOP_GUIDES = (ROOT / 'integrations/kernelshark/preview-guide.md',
+                  ROOT / 'integrations/kernelshark/preview-guide.en.md')
 OPTION = re.compile(r'(?<![\w-])--?[a-zA-Z][\w-]*')
 
 
@@ -40,15 +43,52 @@ class UsageExamplesTest(unittest.TestCase):
     def test_bilingual_readme_recipes_stay_identical(self):
         self.assertEqual(shell_blocks(READMES[0]), shell_blocks(READMES[1]))
 
+    def test_bilingual_desktop_recipes_stay_identical(self):
+        self.assertEqual(shell_blocks(DESKTOP_GUIDES[0]), shell_blocks(DESKTOP_GUIDES[1]))
+
+    def test_troubleshooting_recipe_ignores_preset_and_restores_report_scope(self):
+        recipes = []
+        for document in USER_GUIDES:
+            faq = re.split(r'^## 1[01]\. .+$', document.read_text(encoding='utf-8'), flags=re.M)[1]
+            recipes.append(re.search(r'^```bash\n(.*?)^```', faq, re.M | re.S).group(1).splitlines())
+        self.assertEqual(recipes[0], recipes[1])
+        dry_run, generate = recipes[0]
+        with tempfile.TemporaryDirectory(prefix='fg-docs-diagnostic-') as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / 'samples/sample_io.txt', root / 'trace.txt')
+            config = root / 'config.ini'
+            config.write_text('[default]\ngraph = ^__x64_sys_read$\n', encoding='utf-8')
+            environment = dict(os.environ, FG_CONFIG=str(config), FG_PRESET='missing-target')
+
+            def run(arguments):
+                result = subprocess.run([sys.executable, str(ROOT / 'fgreport'), *arguments], cwd=root,
+                                        env=environment, text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            run(['-P', '-o', 'filtered.html', 'trace.txt'])
+            filtered = helpers.json_script((root / 'filtered.html').read_text(encoding='utf-8'), 'tlData')
+            report = root / 'diagnostic.html'
+            run(shlex.split(dry_run)[1:])
+            self.assertFalse(report.exists())
+            run(shlex.split(generate)[1:])
+            diagnostic = helpers.json_script(report.read_text(encoding='utf-8'), 'tlData')
+            filtered_names = {filtered['strings'][name] for name in filtered['cols']['name']}
+            diagnostic_names = {diagnostic['strings'][name] for name in diagnostic['cols']['name']}
+            self.assertIn('__x64_sys_read', filtered_names)
+            self.assertNotIn('__x64_sys_sendto', filtered_names)
+            self.assertIn('__x64_sys_sendto', diagnostic_names)
+            self.assertGreater(diagnostic['n'], filtered['n'])
+            self.assertEqual(invariant_errors(diagnostic), [])
+
     def test_shell_blocks_have_valid_syntax(self):
-        for document in GUIDES + READMES:
+        for document in GUIDES + READMES + USER_GUIDES + DESKTOP_GUIDES:
             for index, block in enumerate(shell_blocks(document)):
                 with self.subTest(document=document.name, block=index):
                     result = subprocess.run(['bash', '-n'], input=block, text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_local_links_and_section_anchors_resolve(self):
-        for document in GUIDES + READMES + CLI_DOCS + (ROOT / 'docs/capture.cn.md',):
+        for document in GUIDES + READMES + CLI_DOCS + USER_GUIDES + (ROOT / 'docs/capture.cn.md',):
             targets = re.findall(r'\[[^\]\n]+\]\(([^)\s]+)\)', document.read_text(encoding='utf-8'))
             for target in targets:
                 parsed = urlsplit(target)
