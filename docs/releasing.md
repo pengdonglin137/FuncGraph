@@ -406,6 +406,36 @@ Pages deployment commit, seven-file comparisons and hashes:
 Uncovered cases, failures and retry reasons, if any:
 ```
 
+### Verified: v0.9.8
+
+| Item | Verified result |
+| --- | --- |
+| Publication | December 2, 2026, 15:04:51 UTC; [stable latest release at acceptance](https://github.com/pengdonglin137/FuncGraph/releases/tag/v0.9.8) |
+| Release commit and tag | `aaf23b19ecb942c8556485262f2674818c3fa9e5`; annotated tag object `2e712be7bb055faa01cede0324d5e9e7258c2991` resolves to that commit |
+| CI / Pages | [Run 46903752246](https://github.com/pengdonglin137/FuncGraph/actions/runs/46903752246): all 14 jobs passed, including Pages deployment from the release commit. All seven online files matched byte-for-byte; hashes below |
+| Release | [Run 46906910299](https://github.com/pengdonglin137/FuncGraph/actions/runs/46906910299): all 14 jobs passed for the same commit, including `publish` |
+| Local regression | `FG_TEST_SHARD=N/6 bash tests/run.sh` for `N=0` through `5`: 2,451 tests, 4 optional skips; separate raw suite: 54 passed; Ubuntu 24.04 non-root desktop CI checks passed |
+| Optional skips | Real-kernel BTF (`FG_VMLINUX`), kernel clone/prototype sample (`FG_SAMPLE_VMLINUX`), the `scripts/faddr2line` comparison (`FG_VMLINUX` / `FG_KERNEL_SRC`), and extra traces (`FG_TRACES`) were not part of the local run |
+| Published attachments | All seven downloaded and matched GitHub's SHA-256 digests and all six entries in `SHA256SUMS` passed. Both native wheels passed manifest hash, ELF architecture and upstream pin checks; each embedded corresponding-source archive matched the standalone attachment byte-for-byte |
+| Isolated install | Downloaded x86_64 wheel with `[all]`: `python -I tests/smoke_installed.py --with-extras --with-raw --with-uftrace` passed all 15 tests, with uftrace v0.20. Universal wheel and sdist with `[all]` and `--with-extras --with-raw` each passed 14 tests and skipped the bundled recorder check. ARM64 runtime was validated on its CI runner, not locally |
+| Downloaded desktop preview | On Ubuntu 24.04 x86_64 as a non-root user, `./start --app --check-launch` and `./start --inline-demo --check-launch` passed. KernelShark 2.2.1 started under Xvfb, and the offline HTML report generated without a compiler |
+| Pre-tag fixes | Fixed the build without the `trace-cmd` recorder and the reparented Events actions' teardown crash. Prevented a marker shortcut test from starting a real recording, and corrected the viewport fixtures for the desktop checks |
+
+<details>
+<summary>v0.9.8 deployed Pages SHA-256</summary>
+
+| File | SHA-256 |
+| --- | --- |
+| `.nojekyll` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `index.html` | `9ac86b4bb3a0f824d8052831578dd5e926ce6eadabb5921e511a4452b1c4ce29` |
+| `sample.html` | `78e78c7554bebc7ac12fcb05dd7b6f58e8865bfe9a7963c0b69ecf209a467f64` |
+| `sample.png` | `202c22af5aa885e248b719ce53234cc62e3fa774c6ecb4e45e3b18506091c4c1` |
+| `sample_mixed.html` | `56695b8eadb9931997740add709941b58fbe380ce4456b106b36a1ac7ac2fc56` |
+| `sample_mixed.png` | `238935e0673b279de71c2f2c323bbc28a78a050d21471dd8687cbdad0e239279` |
+| `sample_text.png` | `e364b5b7eb19d8a7fd131255ad116c7afa2e27aa97f8430f9ecaf13b64a8b184` |
+
+</details>
+
 ### Verified: v0.9.4
 
 | Item | Verified result |

@@ -375,6 +375,36 @@ Pages 部署提交、七文件比较和哈希结果：
 未覆盖项、失败及重试原因（若有）：
 ```
 
+### 已验证：v0.9.8
+
+| 项目 | 已验证结果 |
+| --- | --- |
+| 发布时间 | 2026-12-02 15:04:51 UTC；验收时为[最新正式版](https://github.com/pengdonglin137/FuncGraph/releases/tag/v0.9.8) |
+| 发布提交与标签 | `aaf23b19ecb942c8556485262f2674818c3fa9e5`；附注标签对象 `2e712be7bb055faa01cede0324d5e9e7258c2991` 解析到该提交 |
+| CI / Pages | [运行 46903752246](https://github.com/pengdonglin137/FuncGraph/actions/runs/46903752246)：14 个 job 全部通过，包含发布提交的 Pages 部署；线上七个文件逐字节一致，哈希见下 |
+| Release | [运行 46906910299](https://github.com/pengdonglin137/FuncGraph/actions/runs/46906910299)：同一提交的 14 个 job 全部通过，包含 `publish` |
+| 本地回归 | `FG_TEST_SHARD=N/6 bash tests/run.sh`（`N` 为 `0` 到 `5`）：2,451 项，4 项可选测试跳过；独立 raw 套件 54 项通过；Ubuntu 24.04 普通用户环境的桌面 CI 检查通过 |
+| 可选跳过项 | 本地未运行真实内核 BTF（`FG_VMLINUX`）、内核 clone/原型样例（`FG_SAMPLE_VMLINUX`）、`scripts/faddr2line` 对照（`FG_VMLINUX` / `FG_KERNEL_SRC`）和额外 trace（`FG_TRACES`） |
+| 发布附件 | 下载全部七个附件，与 GitHub 公布的 SHA-256 一致，`SHA256SUMS` 中的六项均通过；两种 native wheel 的清单哈希、ELF 架构、上游 pin 均通过，内嵌对应源码均与单独附件逐字节一致 |
+| 隔离安装 | 下载的 x86_64 wheel 安装 `[all]` 后，`python -I tests/smoke_installed.py --with-extras --with-raw --with-uftrace` 15 项全部通过，内置 uftrace v0.20；通用 wheel 与 sdist 安装 `[all]` 后，以 `--with-extras --with-raw` 验证，各通过 14 项、跳过 1 项内置录制器测试。ARM64 运行验证由对应 CI runner 完成，未在本机运行 |
+| 下载的桌面预览包 | Ubuntu 24.04 x86_64 普通用户环境下，`./start --app --check-launch` 和 `./start --inline-demo --check-launch` 均通过；KernelShark 2.2.1 可在 Xvfb 下启动，无编译器时也能生成离线 HTML 报告 |
+| 打标签前的修复 | 修复缺少 `trace-cmd` 录制器时的构建错误和 Events 操作重挂载后的退出崩溃；防止标记快捷键测试误启真实录制，并修正桌面检查所用的视口测试数据 |
+
+<details>
+<summary>v0.9.8 已部署的 Pages 文件 SHA-256</summary>
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `.nojekyll` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `index.html` | `9ac86b4bb3a0f824d8052831578dd5e926ce6eadabb5921e511a4452b1c4ce29` |
+| `sample.html` | `78e78c7554bebc7ac12fcb05dd7b6f58e8865bfe9a7963c0b69ecf209a467f64` |
+| `sample.png` | `202c22af5aa885e248b719ce53234cc62e3fa774c6ecb4e45e3b18506091c4c1` |
+| `sample_mixed.html` | `56695b8eadb9931997740add709941b58fbe380ce4456b106b36a1ac7ac2fc56` |
+| `sample_mixed.png` | `238935e0673b279de71c2f2c323bbc28a78a050d21471dd8687cbdad0e239279` |
+| `sample_text.png` | `e364b5b7eb19d8a7fd131255ad116c7afa2e27aa97f8430f9ecaf13b64a8b184` |
+
+</details>
+
 ### 已验证：v0.9.4
 
 | 项目 | 已验证结果 |
