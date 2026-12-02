@@ -454,6 +454,8 @@ class NativeRawTest(unittest.TestCase):
         actual = helpers.json_script(html, 'tlData')
         self.assertIn('data-default-view="timeline"', html)
         self.assertEqual(actual.pop('initial_cpu'), 1)
+        for model in (actual, baseline):
+            model['stats'].pop('build_time')
         self.assertEqual(actual, baseline)
         invalid = subprocess.run([*command, '--initial-timeline-cpu=-1'], capture_output=True, text=True)
         self.assertEqual(invalid.returncode, 1)
@@ -473,6 +475,8 @@ class NativeRawTest(unittest.TestCase):
         actual = helpers.json_script(html, 'tlData')
         self.assertIn('data-default-view="timeline"', html)
         self.assertEqual(actual.pop('initial_depth'), 0)
+        for model in (actual, baseline):
+            model['stats'].pop('build_time')
         self.assertEqual(actual, baseline)
 
     def test_initial_raw_call_distinguishes_identical_entries_and_respects_filters(self):
