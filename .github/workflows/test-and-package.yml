@@ -55,7 +55,11 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q build-essential pkg-config flex bison linux-libc-dev libzstd-dev zlib1g-dev
-          pip install build
+          pip install build pyelftools
+      - name: Install desktop build prerequisites
+        run: |
+          sudo apt-get install -y -q cmake libboost-test-dev libjson-c-dev freeglut3-dev libxmu-dev \
+            libxi-dev qtbase5-dev fontconfig fonts-freefont-ttf xvfb xauth
       - name: Build pinned decoder libraries without system installation
         run: third_party/build.sh "$RUNNER_TEMP/funcgraph-raw"
       - name: Verify native raw decoding and installed distributions
@@ -77,6 +81,367 @@ jobs:
             python -m venv "$virtualenv"
             "$virtualenv/bin/python" -m pip install "$package"
             "$virtualenv/bin/python" -I "$workspace/tests/smoke_installed.py" --with-raw
+          done
+      - name: Build bundled KernelShark from the source distribution
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/funcgraph-raw/lib/pkgconfig
+          LD_LIBRARY_PATH: ${{ runner.temp }}/funcgraph-raw/lib
+        run: |
+          source_dir="$(mktemp -d)"
+          tar -xf dist/*.tar.gz -C "$source_dir"
+          cd "$source_dir"/funcgraph-*
+          test ! -e .git
+          test ! -e third_party/kernelshark
+          test ! -e patches/kernelshark
+          test -d third_party/kernel-shark/LICENSES
+          bash integrations/kernelshark/build.sh
+          for library in TraceCmd TraceEvent TraceFS; do
+            path=$(sed -n "s/^${library}_LIBRARY:FILEPATH=//p" build/kernelshark/CMakeCache.txt)
+            test "$(dirname "$path")" = "$RUNNER_TEMP/funcgraph-raw/lib"
+          done
+          test -s build/kernelshark/lib/plugin-funcgraph.so
+          test ! -e build/kernelshark/plugin/plugin-funcgraph.so
+          ./fgreport kernelshark --check-launch
+          xvfb-run -a python tests/smoke_kernelshark_plugin_abi.py build/kernelshark
+          preview_dir="$RUNNER_TEMP/desktop preview"
+          bash integrations/kernelshark/package.sh "$preview_dir"
+          (
+            cd "$preview_dir"
+            sha256sum -c -- ./*.sha256
+            tar -xzf ./*.tar.gz
+            cd FuncGraph-Desktop-Preview
+            ./start --app --check-launch
+            ./start --inline-demo --check-launch
+            test -s Demo/events-browsing.dat
+            test -s Demo/incomplete-task.dat
+            export LD_LIBRARY_PATH="$PWD/build/kernelshark/lib"
+            xvfb-run -a ./build/kernelshark/bin/kernelshark -v
+            PATH=/nonexistent CC=/nonexistent "$(command -v python3)" ./funcgraph.py \
+              --timeline --output smoke.html Demo/trace.dat
+            grep -q read_value smoke.html
+          )
+          ks="$PWD/build/kernelshark"
+          cmake -S integrations/kernelshark -B "$ks/plugin" -DFG_KERNELSHARK_SMOKE=ON \
+            -DKERNELSHARK_SOURCE="$PWD/third_party/kernel-shark" \
+            -DKERNELSHARK_GENERATED_DIR="$ks/src" -DKERNELSHARK_LIBRARY_DIR="$ks/lib"
+          cmake --build "$ks/plugin" --parallel 2 --target model-smoke calltree-smoke range-analysis-smoke
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/trace-reader.dat").write_bytes(container(args=False, dense_pages=2, dense_cpus=2, dense_interleaved=True))'
+          "$ks/plugin/model-smoke" "$PWD/build/trace-reader.dat"
+          QT_QPA_PLATFORM=offscreen "$ks/plugin/range-analysis-smoke"
+          "$ks/plugin/calltree-smoke" --native-bin-search
+          "$ks/plugin/calltree-smoke" --native-task-bounds
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/hidden-event.dat").write_bytes(container(retaddr=True, sched=True, child_name="read_value"))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/inspect-event.dat").write_bytes(container(retaddr=True, sched=True, interleaved_task=True, warmup_pages=1))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/source-toolbar.dat").write_bytes(container(retaddr=True))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/inline-sites.dat").write_bytes(container(retaddr=True, shared_inline_site=True))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/inline-branches.dat").write_bytes(container(retaddr=True, mixed_inline_branches=True))'
+          for variant in shared distinct recursive; do
+            PYTHONPATH=tests python -c 'import sys; from pathlib import Path; from raw_fixture import container; variant = sys.argv[1]; Path(f"build/inline-tail-{variant}.dat").write_bytes(container(retaddr=True, inline_tail=variant))' "$variant"
+          done
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/inspect-event.dat" --inspect-event
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/hidden-event.dat" --inspect-hidden-event
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/hidden-event.dat" --compact-event-columns
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/hidden-event.dat" --event-column-append
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/source-toolbar.dat" --function-details=preset
+            for inline in inline-auto inline-site-cache inline-prefix; do
+              QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+                "$ks/lib/plugin-funcgraph.so" "$PWD/build/inline-sites.dat" "--$inline"
+            done
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/inline-branches.dat" --inline-branches
+            for variant in shared distinct recursive; do
+              QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+                "$ks/lib/plugin-funcgraph.so" "$PWD/build/inline-tail-$variant.dat" "--inline-tail=$variant"
+            done
+          done
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/empty-task.dat").write_bytes(container(args=False, warmup_pages=1))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/empty-task-picker.dat").write_bytes(container(args=False, sched=True, sched_only=True))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/task-picker.dat").write_bytes(container(interleaved_task=True, extra_graph_tasks=4, sched=True, blocked_reason=True, gap_wait=True))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/entry-only.dat").write_bytes(container(args=False, warmup_pages=1, lost=3)); Path("build/entry-only-waits.dat").write_bytes(container(args=False, sched=True, wait_search=True, warmup_pages=1, warmup_pid=43))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/entry-only.dat" --entry-only-timeline
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/entry-only-waits.dat" --entry-only-timeline=wait
+          for scale in 1 1.25; do
+            for notice in empty collapsed; do
+              QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+                "$ks/lib/plugin-funcgraph.so" "$PWD/build/empty-task.dat" "--timeline-notice=$notice"
+            done
+            for notice in picker picker-collapsed picker-keep-events-focus; do
+              QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+                "$ks/lib/plugin-funcgraph.so" "$PWD/build/empty-task-picker.dat" "--timeline-notice=$notice"
+            done
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/task-picker.dat" --task-picker
+          done
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/analysis-groups.dat").write_bytes(container(analysis_ranking_groups=360))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/analysis-groups.dat" --analysis-ranking
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/analysis-instance-pages.dat").write_bytes(container(args=False, dense_pages=16))'
+          PYTHONPATH=tests python - <<'PY'
+          from pathlib import Path
+          from raw_fixture import container
+          for name, trace in (("compact", container(repeated_child=True)),
+                              ("wide", container(args=False, dense_pages=1, dense_cpus=256))):
+              Path(f"build/native-reindex-{name}.dat").write_bytes(trace)
+              Path(f"build/native-reindex-{name}.dat.other.dat").write_bytes(container(retaddr=True))
+          PY
+          for layout in compact wide; do
+            QT_SCALE_FACTOR=1.25 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/native-reindex-$layout.dat" --native-filter-visibility
+          done
+          QT_SCALE_FACTOR=1.25 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/native-reindex-compact.dat" --trace-loading-truncated
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/recording-identity.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000, instance="session-wait"))'
+          for check in trace-drop trace-loading recent-traces; do
+            fixture=analysis-instance-pages.dat
+            if [ "$check" = recent-traces ]; then fixture=recording-identity.dat; fi
+            QT_SCALE_FACTOR=1.25 xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/$fixture" "--$check"
+          done
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/analysis-instance-pages.dat" --analysis-instance-pages
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/argument-cache.dat").write_bytes(container(retaddr=True, dynamic_args=True, repeated_child=True, child_spacing=1000, distinct_child_sites=True))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/argument-cache.dat" --argument-cache
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/linked-calls.dat").write_bytes(container(repeated_child=True, child_duration=1800, child_spacing=20000))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/adjacent-slices.dat").write_bytes(container(adjacent_calls=True, args=False))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/long-linked-calls.dat").write_bytes(container(repeated_child=True, child_duration=1800, child_spacing=20000, child_name="vfs_read_into_readahead_window_with_accounting_and_a_long_function_name"))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/selection-header.dat").write_bytes(container(retaddr=True, child_name="child_with_a_long_kernel_symbol_and_suffix"))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/events-cursor.dat").write_bytes(container(repeated_child=True, child_duration=6)); Path("build/events-hover-dense.dat").write_bytes(container(args=False, dense_pages=1300))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/dense-calls.dat").write_bytes(container(args=False, dense_pages=2500))'
+          PYTHONPATH=tests python - <<'PY'
+          from pathlib import Path
+          from raw_fixture import container
+
+          Path("build/linked-calls-be32.dat").write_bytes(container(
+              endian=">", width=4, repeated_child=True, child_duration=1800, child_spacing=20000))
+          Path("build/retaddr-calls-be32.dat").write_bytes(container(
+              endian=">", width=4, retaddr=True, dynamic_args=True,
+              entry_flags=4, exit_flags=34, entry_preempt=0xa3, exit_preempt=0x40))
+          PY
+          xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls-be32.dat" --linked-call-selection
+          xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/retaddr-calls-be32.dat" --reschedule-markers=recorded
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/wait-hover.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True)); Path("build/wait-hover-tied.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, wake_at_switch_out=True))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/tree-layout.dat").write_bytes(container(sched=True, retaddr=True, interleaved_task=True, warmup_pages=1))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/stack-reading.dat").write_bytes(container(repeated_child=True, extra_graph_tasks=1))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/deep-stack.dat").write_bytes(container(args=False, stack_frames=1024))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/focus-call-branch.dat").write_bytes(container(args=False, stack_frames=128))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/call-tree-timestamps.dat").write_bytes(container(timestamp_base=1727000000999999898, args=False, repeated_child=True, child_spacing=2, child_duration=1))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/analysis-vertical-return.dat").write_bytes(container(stack_frames=128, args=False))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/call-tree-pause.dat").write_bytes(container(args=False, dense_pages=760, dense_tree=True))'
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/wide-tree-markers.dat").write_bytes(container(args=False, dense_pages=2600, dense_tree=True))'
+          xvfb-run -a -s '-screen 0 1800x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/wide-tree-markers.dat" --wide-tree-markers
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/tree-labels.dat").write_bytes(container(child_name="first_reader")); Path("build/tree-labels.dat.other.dat").write_bytes(container(child_name="second_reader"))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/tree-labels.dat" --call-tree-stream-labels
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/deep-stack.dat" --deep-stack-pages
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/tree-layout.dat" --inspect-tree
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/tree-layout.dat" --inspect-tree-columns
+            columns_settings=$(mktemp -d)
+            for mode in columns-write columns-read; do
+              FG_TEST_DISPLAY_ROOT="$columns_settings" QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+                "$ks/lib/plugin-funcgraph.so" "$PWD/build/tree-layout.dat" "--workspace-preferences=$mode"
+            done
+            rm -r -- "$columns_settings"
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/call-tree-pause.dat" --call-tree-pause
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/call-tree-pause.dat" --call-tree-pager-layout
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/focus-call-branch.dat" --focus-call-branch
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --event-table-keys
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/stack-reading.dat" --stack-reading
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/analysis-instance-pages.dat" --linked-events-reading-position
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/analysis-instance-pages.dat" --event-selection-scroll
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/analysis-vertical-return.dat" --analysis-vertical-return
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/analysis-vertical-return.dat" --analysis-layout
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --linked-call-selection
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --slice-reselection
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --wheel-pan
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1760x1050x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/adjacent-slices.dat" --adjacent-slices
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1760x1050x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/adjacent-slices.dat" --command-palette
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/call-tree-timestamps.dat" --call-tree-timestamps
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --cold-linked-call-selection
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/long-linked-calls.dat" --details-call-tree-link
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/selection-header.dat" --selection-header
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/events-cursor.dat" --cursor-time
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/events-cursor.dat" --track-column-events
+            for wait_fixture in wait-hover wait-hover-tied; do
+              QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+                "$ks/lib/plugin-funcgraph.so" "$PWD/build/$wait_fixture.dat" --wait-pixel
+            done
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/events-hover-dense.dat" --events-row-hover
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/events-hover-dense.dat" --events-live-window
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/dense-calls.dat" --dense-calls
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --sparse-pointer-hover
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --collapsed-cpu-events
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --details-sizing
+          done
+          QT_FONT_DPI=144 xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/long-linked-calls.dat" --details-call-tree-link
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/filtered-return.dat").write_bytes(container(tied_child_calls=35, nested_tied_child=True, args=False))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/filtered-return.dat" --filtered-original-event
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/wait-phase.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000))'
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/linked-calls.dat" --range-analysis=calls
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/wait-phase.dat" --range-analysis=waits
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/wait-phase.dat" --wait-details=recorded
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/wait-phase.dat" --inspect-wait
+          done
+          QT_FONT_DPI=144 xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/wait-phase.dat" --wait-details=recorded
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-follow-dispatch.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, migrate_wait=True))'
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-follow-dispatch.dat" --event-follow-dispatch
+          done
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-counts.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity="complete"))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts.dat" --event-counts=from-events
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-counts-with-calls.dat").write_bytes(container(sched=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity="complete"))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts-with-calls.dat" --event-counts=complete
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-time.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity="complete", sched_noise_pages=1))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-time.dat" --event-time-filter
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-search-refinement.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=125, dense_wait_cpus=32))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-search-refinement.dat" --event-search-refinement
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-type-counts.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=64, dense_wait_cpus=8))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-counts.dat" --event-count-projection
+          QT_SCALE_FACTOR=1.25 xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-time.dat" --clear-event-filter
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-time-projection.dat").write_bytes(container(sched=True, sched_only=True, migrate_wait=True, sched_scale=1000, cpu_activity="complete", sched_noise_pages=24000, sched_noise_lost=2, sparse_event_cpu_pages=1))'
+          QT_SCALE_FACTOR=1.25 xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-time-projection.dat" --event-drilldown
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-time-projection.dat" --event-time-projection
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-time-projection.dat" --repeated-range-fit
+          PYTHONPATH=tests python - <<'PY'
+          from pathlib import Path
+          from raw_fixture import container
+
+          Path("build/event-type-filter.dat").write_bytes(container(repeated_child=True))
+          Path("build/event-type-filter.dat.other.dat").write_bytes(container(retaddr=True))
+          Path("build/wide-cpu-filter.dat").write_bytes(container(args=False, dense_pages=1, dense_cpus=256, dense_cpu_step=255))
+          Path("build/dense-stream-event-filters.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=128))
+          Path("build/dense-stream-event-filters.dat.other.dat").write_bytes(container(repeated_child=True, lost=2))
+          Path("build/live-event-search.dat").write_bytes(container(sched=True, sched_only=True, dense_wait_pages=750, dense_wait_cpus=4))
+          Path("build/event-return-scroll.dat").write_bytes(container(args=False, dense_pages=8))
+          Path("build/combo-viewport.dat").write_bytes(container(args=False, dense_pages=800, dense_interleaved=True))
+          PY
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --event-type-filter
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --adaptive-workspace
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --events-empty-navigation
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1400x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/events-cursor.dat" --multi-stream-event-layout
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --workspace-width
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/combo-viewport.dat" --combo-viewport
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/combo-viewport.dat" --session-projection
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/live-event-search.dat" --timeline-first-frame
+          done
+          QT_SCALE_FACTOR=1 xvfb-run -a -s '-screen 0 1280x800x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --adaptive-workspace
+          QT_FONT_DPI=144 xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --workspace-width
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/renamed-task.dat").write_bytes(container(task_name=b"recorded-long-name", timestamp_base=2000000000))'
+          xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/hidden-event.dat" "--task-track-labels=$PWD/build/renamed-task.dat"
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/hidden-event.dat" --details-page-shortcuts
+          done
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/wide-cpu-filter.dat" --wide-event-cpu-filter
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/dense-stream-event-filters.dat" --dense-stream-event-filters
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/dense-stream-event-filters.dat" --cold-multi-event-projection
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/dense-stream-event-filters.dat" --event-name-search
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/live-event-search.dat" --compact-event-search
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-return-scroll.dat" --event-return-scroll
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-return-scroll.dat" --events-session-options
+          PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/named-events.dat").write_bytes(container(sched=True, sched_only=True, sched_scale=1000, instance="sched-debug", empty_top=True))'
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/named-events.dat" --event-counts=named
+          PYTHONPATH=tests python - <<'PY'
+          from pathlib import Path
+          from raw_fixture import container
+
+          for name, step in [("recorded-cpus.dat", 3), ("recorded-cpus.dat.other.dat", 4)]:
+              Path("build", name).write_bytes(container(args=False, dense_pages=1, dense_cpus=9, dense_cpu_step=step))
+          PY
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$PWD/build/recorded-cpus.dat" --event-counts=recorded-cpus
+          for coverage in complete lost; do
+            PYTHONPATH=tests python - "$coverage" <<'PY'
+          from pathlib import Path
+          from sys import argv
+          from raw_fixture import container
+
+          coverage = argv[1]
+          Path(f"build/event-counts-{coverage}.dat").write_bytes(container(
+              sched=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity=coverage,
+          ))
+          PY
+            xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts-$coverage.dat" "--event-counts=$coverage"
           done
 
   uftrace:
