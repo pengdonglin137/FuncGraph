@@ -117,10 +117,15 @@ jobs:
           test ! -e third_party/kernelshark
           test ! -e patches/kernelshark
           test -d third_party/kernel-shark/LICENSES
-          bash integrations/kernelshark/build.sh
+          competing=$(mktemp -d)
+          touch "$competing"/{libtracecmd.so,libtraceevent.so,libtracefs.so,trace-cmd.h,event-parse.h,tracefs.h}
+          CMAKE_LIBRARY_PATH="$competing" CMAKE_INCLUDE_PATH="$competing" \
+            bash integrations/kernelshark/build.sh
           for library in TraceCmd TraceEvent TraceFS; do
             path=$(sed -n "s/^${library}_LIBRARY:FILEPATH=//p" build/kernelshark/CMakeCache.txt)
             test "$(dirname "$path")" = "$RUNNER_TEMP/funcgraph-raw/lib"
+            path=$(sed -n "s/^${library}_INCLUDE_DIR:PATH=//p" build/kernelshark/CMakeCache.txt)
+            test "$(dirname "$path")" = "$RUNNER_TEMP/funcgraph-raw/include"
           done
           test -s build/kernelshark/lib/plugin-funcgraph.so
           test ! -e build/kernelshark/plugin/plugin-funcgraph.so
@@ -133,6 +138,8 @@ jobs:
             sha256sum -c -- ./*.sha256
             tar -xzf ./*.tar.gz
             cd FuncGraph-Desktop-Preview
+            cmp README.md "$source_dir"/funcgraph-*/integrations/kernelshark/preview-guide.en.md
+            cmp 打开说明.md "$source_dir"/funcgraph-*/integrations/kernelshark/preview-guide.md
             ./start --app --check-launch
             ./start --inline-demo --check-launch
             test -s Demo/events-browsing.dat

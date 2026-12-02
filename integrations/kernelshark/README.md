@@ -4,14 +4,27 @@ Open a `trace.dat` in the bundled KernelShark to inspect function calls and jump
 
 在仓库版 KernelShark 里直接看调用树、跳转源码，和 CPU／任务图、事件列表联动。需要等待链或离线分享时，再生成浏览器报告。两个入口都读同一份 `trace.dat`，不需要转换。
 
+**First run / 第一次使用：** Start with the short [desktop walkthrough](preview-guide.en.md) or [桌面上手指南](preview-guide.md). Both are included in the archive and cover the sample, Events time range, and inline source. This document is the detailed integration reference.
+
 ## Local demo / 本机体验版
+
+**Use a release build / 使用发布包：** On Linux x86_64, download
+`FuncGraph-Desktop-Preview-linux-x86_64.tar.gz` from [Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest),
+extract it, and run `./start` from `FuncGraph-Desktop-Preview`. `./start --app --check-launch`
+checks the launch files but does not start Qt; run `./start --app` to diagnose runtime errors.
+The preview needs compatible host Linux libraries,
+Qt 5, OpenGL/GLUT, json-c and Python 3.8+. No compilation or root access is needed to view a recording.
+
+在 Linux x86_64 上，从发行页下载上面的桌面包，解压后进入 `FuncGraph-Desktop-Preview`，运行
+`./start`。`./start --app --check-launch` 只检查启动文件，不启动 Qt；运行时错误请用 `./start --app` 检查。系统需有兼容的 Linux 运行库、
+Qt 5、OpenGL/GLUT、json-c 和 Python 3.8+；打开记录不必编译，也不需要 root 权限。
 
 **Build a runnable preview / 构建可运行的体验包：** After building the bundled desktop UI, run
 `bash integrations/kernelshark/package.sh [output-directory]`. It writes a `.tar.gz` and a SHA-256
 checksum (default: `dist/`). Unpack it and run `./start` to open the synthetic recording in the
 native Timeline, or open `离线交互报告.html` in a browser. Use `./start /path/to/trace.dat` for your
 own recording. The preview does not install anything or contain a recording from the build machine.
-It relies on compatible host Linux runtime libraries, Qt 5, OpenGL/GLUT, json-c and Python 3.8+.
+It has the same runtime requirements as the release build.
 Before distributing the archive externally, include the matching third-party source and license materials.
 Packaging checks that the bundled decoder can reject a truncated recording without crashing. If the check fails, build the private decoder with `third_party/build.sh`, then rebuild KernelShark against that prefix before packaging again.
 

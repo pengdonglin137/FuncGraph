@@ -54,6 +54,7 @@ include integrations/kernelshark/range_analysis.cpp integrations/kernelshark/ran
 include integrations/kernelshark/timeline.qrc integrations/kernelshark/symbol_label.hpp integrations/kernelshark/trace_time.hpp
 include integrations/kernelshark/inline_pixel_hits.hpp
 include integrations/kernelshark/package.sh integrations/kernelshark/preview-start.sh integrations/kernelshark/preview-guide.md
+include integrations/kernelshark/preview-guide.en.md
 recursive-include integrations/kernelshark/demo *.py *.c
 recursive-include integrations/kernelshark/tests *.cpp
 include third_party/kernel-shark/CMakeLists.txt third_party/kernel-shark/README third_party/kernel-shark/FUNCGRAPH.md

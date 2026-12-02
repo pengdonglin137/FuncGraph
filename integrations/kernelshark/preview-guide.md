@@ -1,79 +1,60 @@
-# FuncGraph 桌面预览
+# FuncGraph 桌面预览：第一次打开
 
-在 Linux 图形桌面上解压整个包，在解压目录运行 `./start`。
-它会直接打开带函数调用与调度事件的合成演示，不需要自己采集、配置 preset 或使用 sudo。
+这是 Linux x86_64 的 KernelShark 桌面包，包含 FuncGraph 插件、trace-cmd 解码器和合成示例。不是 Python wheel，也不需要安装、编译、录制或使用 `sudo` 才能看示例。包内的英文说明是 `README.md`。
 
-- 在 **FuncGraph Timeline** 单击 `read_value` 切片，查看函数详情；用 **Call Tree** 看调用层级。
-- 要对照任务和 CPU，单击各自轨道标签右侧的图钉，最多固定三条。固定区在标尺下方，按固定顺序排列；滚动其他轨道时不动，折叠 CPU 组也不会隐藏已固定的 CPU。再点蓝色图钉即可单独取消，不会把当前查看的轨道或函数调用层滚走。固定任务只移动它的调度轨道。**Export Session** 会保存固定顺序，不会把临时任务加入常驻列表。
-- 按 `Ctrl+K` 或选 **Plots → Find track…**，输入任务名、`pid42` 或 `cpu 4`。用 `↑` / `↓` 和 `Enter` 定位；结果会区分录制流，目标标签短暂高亮。找不到任务时，勾选 **Include unplotted tasks**，选中结果后点 **Add and show track**；取消不会添加轨道。定位不改变时间窗、A/B 或 **Events** 筛选，定位折叠的 CPU 会展开 CPU 组。
-- 想直接看某个任务的调用和等待：在 `Ctrl+K` 的结果里选中任务，点 **Open FuncGraph Timeline** 或按 `Ctrl+Enter`。未绘制的任务也可以直接分析，不必添加到常驻轨道。对同一任务重复执行只回到它的调用轨道，不会收起。时间窗、A/B 和 **Events** 筛选保持不变；CPU 结果仍只有定位操作。
-- 窄窗中的 **Task** 会先缩短任务名，保留完整 PID；多流记录中 `S<n>` 是记录流编号。悬停或打开下拉框可查看完整名称。
-- 在 **Events** 悬停会高亮整行（包括右侧留白），时间轴标线同步指向事件。滚动列表或用键盘打开搜索导致列表移位后，高亮仍跟随鼠标下的行。若对应区间单独可见，还会描边标出函数调用、阻塞阶段或唤醒后等待上 CPU 的阶段。悬停不改变选中项、A/B 或切片底色；鼠标移出表格后清除。事件不在当前时间窗时，仅高亮列表行。
-- 试用跨 CPU 唤醒：运行 `./start Demo/wake-flow.dat --no-preset`，打开 **FuncGraph Timeline**，点选 PID 42 的 **Off-CPU** 切片。紫色虚线从唤醒请求到实际唤醒，实线从实际唤醒到上 CPU。悬停 CPU 轨道的紫色圆点可看事件摘要，单击打开原始行；圆点重叠时从菜单选择。也可在 **Selection Details → Related events** 打开原始行。只记录请求时不推测就绪时间。
-- 把鼠标放在时间轴或上方标尺：触控板横滑或 `Shift` 加滚轮可左右平移，`Ctrl` 加滚轮围绕鼠标缩放，普通纵向滚轮仍上下滚动轨道。平移不改变缩放、选中项或 A/B 标记。
-- 右击上方标尺，选 **Copy cursor time** 复制标线上显示的时间，或选 **Copy visible time range** 复制当前窗口的起止时间。复制结果以秒为单位，保留九位小数；范围用制表符分隔，可直接粘贴到 Events 的 **Custom range… → Paste range**。
-- 只想看当前窗口里的事件：右击标尺，选 **Follow timeline in Events**，列表随缩放、平移更新；选 **Browse events in visible range** 则固定当前范围。两者都保留 CPU、类型等筛选。用 **Undo scope** 恢复旧范围；从其他页打开时，`Alt+←` 返回原页而不撤销筛选。
-- 开启 **Follow timeline** 后，若平移或缩放把选中事件移出时间窗，Events 会在列表外保留该事件的预览；回到原时间范围会恢复选中。点击预览里的 **Dismiss** 则不再恢复该事件。
-- 焦点在 **Events** 表格时，按 `C` 回到选中事件：如果只是滚出表格，只滚回该行；如果被时间范围等筛选隐藏，相当于点预览里的 **Locate**。不清除筛选、不移动 A/B。
-- 只分析一小段：在轨道上按住 `Shift` 拖动，松手后可选 **Browse Events in this range**、**Analyze function calls** 或 **Analyze off-CPU waits**。菜单会显示起止时间，并按已加载的任务数据提供分析项。即使没展开任务也能浏览区间事件；Events 会保留其他筛选，用 **Undo scope** 回到原范围。`Esc` 取消框选，不改缩放或 A/B。
-- 不必再次框选：在 **Analysis** 点 **Browse range in Events**，用分析结果的时间范围打开原始事件；反过来，在 **Events** 的时间菜单里选 **Analyze expanded task in this range**，按同一区间分析当前展开任务的函数调用或等待。其他 Events 筛选不变；任务分析使用时间轴的 CPU／深度设置。用 `Alt+←` 回到发起跳转的页面。
-- 想让自己打开的新记录一开始就只显示当前窗口里的事件：在 **Events** 的时间菜单底部勾选 **Start with visible time**。此选项不改变当前记录或已保存会话的范围。
-- 遇到灰色聚合块，右击可浏览挤在同一像素里的调用或等待阶段。条数较多时，在表格点 **Select longest**，只定位组内耗时最长的一项；点 **Inspect** 才打开该事件。时间窗和 A/B 不动。
-- 等待切片只露出一部分时，也可以直接点击查看详情，时间窗不跳。要看完整等待阶段，再点 **Locate**。
-- 在详情中用 **Events → Entry event / Return event**，或右击切片选 **Original events**，可查看原始记录而不移动时间轴。需要定位时，在 **Events** 里右击该行选 **Show in timeline**；如果该行被筛选隐藏，直接点预览中的 **Locate**（按钮放不下时选 **More → Show in timeline**），不用打开字段窗口或撤销筛选。
-- 选中时间轴上的调用或等待后，按 `Shift+F10` 或 `Menu` 打开操作菜单，不用移动鼠标；`Esc` 关闭菜单。从键盘菜单跳到原始事件或 **Call Tree** 后，按 `Alt+←` 返回时间轴并恢复原页签。
-- 点选切片后按 `Enter` 打开 **Selection Details**，仍可用时间轴快捷键。如果详情区原本收起，按 `Alt+←` 可以收回；如果还从详情打开了原始事件，则按两次逐步返回。反复按 `Enter` 不会多出返回步骤。
-- 再次点击同一个函数切片，可把键盘焦点交还时间轴。如果 **Events** 已打开且选中行滚出了屏幕，列表会滚回该行；不切换详情页，也不移动时间窗或 A/B 标记。
-- 想用某次调用或等待阶段做分析区间：点选切片后按 `R`，或右击切片选 **Set A/B to this interval**。A/B 使用记录中的真实起止时间，即使切片一端在屏幕外也不会被截断；不改变缩放或当前选中项。之后可在 **Events** 的时间菜单使用 A/B 范围。
-- 在 **Events** 选中函数入口或返回行，按 `Enter` 查看调用详情，时间轴不跳动。点详情区 **Locate** 才移动到切片。**Back to view** 恢复时间轴，**Back to Events** 回原始行。
-- 在 **Events** 中右击函数入口或返回行，选 **Go to return event** 或 **Go to entry event**，可直达同一次调用的另一端，不用打开调用详情或移动时间轴。如果另一端被筛选隐藏，Events 会显示预览；可从 **Fields… → Inspect** 跳回。
-- 想看一次调用期间记录了什么：在时间轴切片菜单选 **Browse events in this interval**，或右击 Events 里的入口、返回行，选 **Browse events in this call**。两者都按调用的真实时间范围筛选。从时间轴打开、且详情区原本收起时，用 **Back to Timeline**（`Alt+←`）恢复收起状态和时间轴焦点，保留筛选；要恢复原列表位置和筛选，用 **Undo scope**。
-- **Events** 右键菜单顶部是调用跳转；**Read event fields…** 打开原始字段。**Filter Events** 只筛选事件表；**Trace filters and plot tools** 展开后才加载原生筛选、绘图及标记操作，其中 **Clear native filters** 不会清除 Events 专属筛选。右击 `sched_switch` 时，展开 **Inspect wait in FuncGraph** 才读取切入、切出任务。统计入口在 **Analyze events**。
-- 用键盘操作 **Events**：选中一行，按 `Shift+F10` 或 `Menu` 键打开该行菜单，不受鼠标位置影响。方向键选择，`Enter` 执行，`Esc` 返回表格。
-- 收窄 **Call Tree** 时优先保留函数名和 **Duration**；悬停在列标题可确认它是 tracer 记录的耗时，悬停在行上可查看完整函数名、PID、入口 CPU 和时间。
-- 在 **Call Tree** 选中调用后，按 `Shift+F10` 或 `Menu` 打开菜单，可查入口和返回事件，或聚焦分支。从 **Events** 按 `Alt+←` 可回到原调用。
-- 在窄栏打开 **Events** 或 **Call Tree** 后，点 **Tools → Show all columns**，再横向滚动查看 PID、CPU、时间等列。再次点击恢复自动布局；两个页面各自记住这一设置，也可以右击表头切换。导出的会话会保存两页的列显示模式，恢复会话不会覆盖日常默认值。
-- 重新打开新版保存的会话时，会回到保存时的 **Events**、**Call Tree** 或 **Selection Details**，详情区的折叠状态也会恢复。索引完成后不会抢走当前页签；想继续读原来的函数或调用栈，切回 **Selection Details** 即可。**Analysis** 的临时结果不保存，恢复后可从 **Events** 重新开始。
-- 在 **Call Tree** 对完整调用按 `Enter` 或点 **Inspect call**。按切片在屏幕上的实际宽度判断：切片太窄或没完整显示时才调整时间窗；**Back to view** 返回原视图。**Events → Inspect** 仍只看详情，用 **Locate** 才移动时间轴。
-- 空任务恢复：运行 `./start --empty-task-demo`。时轴先显示 PID 7 没有完整调用，点 **Try PID 42** 就能切到有调用的任务，不移动时间窗口或 A/B 标记。
-- 分析大记录时，**Call Tree** 先显示 **Reading events** 和进度；**Preparing rows** 表示正在组装新页，旧页暂时只读。可以先切回 **Events**；范围与筛选不变时，再打开 **Call Tree** 会从暂停处继续。
-- 在时间轴、**Events** 表格、**Call Tree** 列表或 **Selection Details** 正文按 `?`，可查看对应的快捷键。也可点 Call Tree 工具栏的 **?**，或从 **Help → Timeline Shortcuts** 打开。用方向键切换页签，按 `Esc` 回到原控件。
-- 不知道操作在哪个菜单？按 `Ctrl+Shift+P` 或点 **Tools → Command Palette…**。试搜 `时间`、`CPU`、`类型` 或 `分析`；用方向键选择、`Enter` 执行，或用鼠标双击。
-- 只想看屏幕里的事件？在命令面板搜 `可见 时间`。**Follow visible time in Events** 随缩放、平移更新；**Capture visible time for Events** 固定当前区间。搜 `全部 时间` 可解除时间限制，保留其他事件筛选。
-- 选中函数切片后，按 `,` / `.` 沿同一深度轨道跳到上一条／下一条切片；用 `[` / `]` 则只在同一父调用下切换（根调用之间也可切换）。
-- 用 `Ctrl+Page Up` / `Ctrl+Page Down` 在 **Events**、**Call Tree**、**Selection Details** 和已打开的 **Analysis** 之间切换。鼠标入口是 **Tools → Previous Details Page / Next Details Page**。时间轴保留焦点、时间范围和 A/B；按 `F6` 可进入当前详情页。
-- **Selection Details** 会先尝试把完整标题和操作放在一行，空间不足时用图标和紧凑的 **Preset** 菜单。窗口更窄时，较高的详情区可以换行；较矮的详情区优先给调用栈留空间，标题可在中间省略。悬停可看全名，右键可复制全名。
-- 堆叠模式下，切换详情页仍按内容调整高度；当完整轨道都放得下时，时间轴无需重建画布。
-- 试用事件翻页：运行 `./start Demo/events-browsing.dat --no-preset`。切到 **Events**，点 **Tools → Show all columns**，再横向滚到 **Info**。可关掉 **Move timeline**，用 `↑` / `↓` 翻行或 `Page Up` / `Page Down` 翻页；右侧字段会留在原位。
-- 试用调用树跨页：运行 `./start Demo/call-tree-paging.dat --no-preset`，在 **Call Tree** 选中一次调用。按 `Alt+Page Down` 翻页，再按 `C` 或点 **Return to selected call** 回到刚才的调用，不移动时间轴。`C` 也能找回滚出视野或被折叠分支挡住的选中行。
-- 焦点留在 **Call Tree** 列表时，可用 `W` / `S` 缩放时间轴、`A` / `D` 平移、`0` 回到全图。方向键和 `+` / `-` 仍用于调用树导航和展开折叠。
-- 鼠标滚离已选中的事件后，点 **Events** 表格右下角的 **Bring selected event into view** 回到该行，不移动时间轴，也不重置当前查看的列。
-- 想让 **Events** 只显示时间轴中的可见事件，选 **All time → Follow visible timeline**。列表随缩放和平移更新，切回 **All time** 时不会跳回屏外选中项；CPU、类型等筛选仍有效。要固定当前范围，选 **Capture visible range**。**Move timeline** 只管选中事件时是否移动时间轴。点 **Bring selected event into view** 可回到屏外的选中项。
-- 手动打开的隐藏事件预览不受平移或缩放打断。预览会更新该事件的过滤原因；如果它重新符合筛选，会恢复为列表里的选中行，不会跳动时间轴或移动 A/B。
-- 时间范围菜单会显示当前事件数和精确起止时间，窄栏里也能直接查看。选 **Copy time range** 可复制起止两列（秒，保留九位小数，制表符分隔）。在 **Custom range… → Paste range** 可一次填入两个时间，核对后点 **Filter** 才生效。
-- 跟随时间轴时，如果当前范围没有匹配事件，点 **Previous match** 或 **Next match** 可平移到相邻匹配项，不用清筛选，也不改变缩放或 A/B 标记。缩回或切到 **All time** 后，如果之前读到的事件重新可见，表格会回到原来的阅读位置。
-- 试用字段预览：打开默认演示，切到 **Events** 并收窄详情栏。把鼠标停在显示省略号的 **Info** 单元格上，不用点选就能预览；双击可读完整字段。
-- 试用深栈筛选：在解压目录运行 `./start Demo/selection-filters.dat --no-preset`，展开 PID 42 的 FuncGraph 轨道。选中深度 30 的 `boundary` 切片后，将 **Call depth** 改为 **4 levels**。详情会说明选区为何隐藏；点 **Show on timeline** 显示它，再用 **Back to view** 恢复原视图和筛选。收窄右侧详情栏，按钮会自动移到提示下方。
-- 试用深栈分页：运行 `./start Demo/deep-stack.dat --no-preset`。在 **Events** 用 `#` 列搜索原始行 `1023`，选中后按 `Enter` 并打开 **Stack**。拖窄右侧详情栏，帧范围和翻页按钮会换行；点 **Frames …** 可在最外层与选中帧之间跳转。
-- 在 **Events** 先选 CPU、记录流或时间范围，再打开事件类型下拉框。时间窗改变时，打开的菜单会更新计数，保留搜索词和勾选项。先前可见、现在无匹配的选项可能仍留在菜单中；重开可查看精简列表。选 **All events** 仅清除类型筛选。
-- 打开多份记录时，窄窗优先把记录流、CPU 和事件类型排在一起，时间和任务放在下一行。拉宽窗口即可恢复一行，不会清除筛选。
-- 试用事件多选：运行 `./start --events-filter-demo`，在详情区打开 **Events → All events**。直接勾选 `ftrace/funcgraph_entry` 和 `ftrace/funcgraph_exit` 左侧的复选框，不用按 `Ctrl`。菜单保持打开，顶部显示已选数量；表格立即显示这两类事件，并保留 CPU、任务和时间筛选。点列表第一项 **All events** 仅清除类型筛选。也可按 `Space` 勾选、`Esc` 关闭。
-- 类型太多时，在菜单顶部的 **Find event types…** 输入名称片段（如 `funcgraph`）。输入只缩小菜单，不会取消已有勾选或重筛事件表；点输入框里的 × 恢复菜单。也可按 `Ctrl+F` 跳到搜索框、按 `↓` 到第一个匹配类型。
-- 找到一组想看的类型后，点 **Add N matches**（或在搜索框按 `Ctrl+Enter`）一次勾选，保留已有类型和其他筛选。可继续搜索另一组，无需重开菜单。
-- 如果选中的事件只被类型筛选隐藏，预览里的 **Include this type** 可直接把它的类型加入勾选。窄栏下也可从 **More** 找到；用 **Undo reveal** 撤销。
-- 不按 CPU、任务或时间范围筛选时，事件类型菜单通常在首次打开就显示精确数量。选中一份记录流后只显示该记录的数量；原生过滤启用时按当前可见事件重新计算。
-- 下拉菜单左侧是事件名，右侧是数量。收起后筛选按钮只显示事件名；窄栏优先保留名称后半部分，悬停可看完整事件名和数量。
-- **CPU** 菜单会根据当前记录流、任务、时间范围、事件类型和原生过滤排除没有匹配事件的 CPU。已选 CPU 不会被自动清除；若范围很大，菜单先打开再分批检查，检查完成后禁用无匹配项，下次打开时隐藏它们。
-- **Events 无结果时**，用表格里的 **Adjust filters…** 清除某一项，保留其他筛选；如果已确认是 CPU 冲突，可直接点 **Clear CPU filter**，旁边的箭头提供其他选项。跟随时间轴时，也可用 **Previous match / Next match** 平移到最近的匹配事件。宽度够时，这些操作排成一行，避免搜索栏打开后挤扁按钮。恢复操作不改动原生 **Filter** 菜单设定。可用 `./start --events-filter-demo` 试用：先选一个 CPU，再用 **All time → Custom range…** 输入 `100 s` 到 `101 s`，最后只清除时间筛选。
-- 在大记录中查看单个任务，可在 **Events → All tasks…** 选中任务，再用时间菜单的 **Custom range…** 微调范围。相邻的大区间可复用已检查的事件；表格始终只显示新范围内的匹配行。
-- 试用右键筛选：运行 `./start --events-filter-demo`，在 **Events** 右击一条记录，在 **Filter Events** 选 **This CPU**、**This event type** 或 **This CPU and event type**。这些操作（以及按任务和记录流筛选）可用 **Undo filter** 撤回，恢复原筛选和阅读位置，不移动时间轴或 A/B。若原来已有时间范围等分析区间，撤回右键筛选后仍可用 **Undo scope** 返回到区间之前。
-- 选中被筛选隐藏的事件时，预览会保留 **Fields…** 等常用操作。说明较长时，按钮先换行；只有一行放不下时，才把 **Copy event** 和 **Dismiss** 收进 **More**。
-- x86_64 包已带内联源码样例：运行 `./start --inline-demo`，在右侧 **Source** 点 **Inline tracks**（空间不足时在 **More**）。点击时间轴上的 `prepare` 或 `decode` 可定位源码。需 `addr2line`（binutils）和当前 Python 环境的 `pyelftools`，不用编译或配置 preset。
-- 内联帧位于同一个文件且源码重叠时，**Source** 只展示一份相同的上下文。点 **Inline chain**，可在内联链中跳到任意一帧的高亮行。
-- 在 **Source** 的右键菜单或窄栏的 **More** 中选择 **Wrap long lines**。关掉折行后回到之前的横向滚动位置，纵向仍停在当前读到的行。
-- 打开自己的记录：`./start /path/to/trace.dat`，或用 `./start --app` 打开启动页，再按 `Ctrl+O`。
-- 矮窗也能并排：将窗口调到约 1040 × 540，切到 **Events**。如果详情仍在底部，点 **Tools → Details on the right**。更窄时仍会自动上下排列；手动选择底部也会保留。
-- 想临时多看几行调用树或源码，按 `Ctrl+Shift+D` 放大详情区。上下布局会利用轨道下方的空白；再按一次恢复原来的分栏。
-- 不启动桌面应用：用浏览器直接打开 `离线交互报告.html`。
+## 一分钟：打开示例，找到一次调用
 
-预览包包含 KernelShark、FuncGraph 插件和 trace-cmd 解码器。运行仍需要主机提供 Python 3.8+、Qt 5、OpenGL/GLUT、json-c 和兼容的 Linux 运行库；它不是跨发行版通用安装包。源码功能还需针对录制内核配置对应镜像和源码。
+解压整个包，从 `FuncGraph-Desktop-Preview` 目录启动，后面的命令也都在这个目录运行：
+
+```bash
+tar -xzf FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
+cd FuncGraph-Desktop-Preview
+./start
+```
+
+1. 在 **FuncGraph Timeline** 选 `read_value`。切片很窄时先放大；悬停可以读完整名称，不必靠标签判断调用是否存在。
+2. 在 **Selection Details** 看这一次调用，再切到 **Call Tree** 看它的调用层级。需要核对原始记录时，回到详情，选 **Events → Entry event** 或 **Return event**。
+3. 要离开桌面应用查看同一示例，用浏览器直接打开包里的 `离线交互报告.html`。不需要运行本地服务。
+
+## 练习一：让 Events 跟随时间轴
+
+```bash
+./start Demo/events-browsing.dat --no-preset
+```
+
+1. 右击时间轴上方的标尺，选 **Follow timeline in Events**。也可以在 **Events** 的时间菜单选 **Follow visible timeline**。
+2. 把鼠标放在时间轴上，用 `Ctrl` 加滚轮缩小时间范围，或用 `Shift` 加滚轮平移。**Events** 应只列出当前可见范围内的匹配事件；悬停一行时，范围内的事件会在轴上显示标线，不会改选中项或 A/B 标记。
+3. 如果只想保留这一段供对照，改用 **Capture visible range**；之后缩放不会更新这一范围。选择 **All time** 只清除时间限制，CPU、类型和任务筛选不变。**Move timeline** 是反方向的控制：它决定选中事件时是否移动时间轴，不决定列表是否跟随缩放。
+
+还可在 Events 中按 `C` 回到选中项；表格太窄时用 **Tools → Show all columns** 横向查看完整字段。可见时间窗里没有匹配项时，先确认其他筛选是否仍生效。
+
+## 练习二：从内联切片跳到源码
+
+```bash
+./start --inline-demo
+```
+
+启动后会选中 `read_value` 并显示调用处源码。在 **Source** 点 **Inline tracks**（窄栏在 **More** 中），再点时间轴上的 `prepare` 或 `decode`，确认右侧跳到对应源码行。内联帧是由调试信息恢复的源码上下文，不是额外录到的函数调用，不要把它们再计入调用次数。
+
+这个示例使用随包附带的 DWARF 和源码。除普通桌面依赖外，还需主机提供 `addr2line`（binutils）和当前 `python3` 环境内的 `pyelftools`；不需要自己的内核镜像或预设。
+
+## 打开自己的记录
+
+```bash
+./start /path/to/trace.dat --no-preset
+```
+
+把路径换成现有的 trace-cmd 容器；ftrace 文本、uftrace 目录和 JSONL 应走 [HTML 报告入口](https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#已有记录直接生成报告)。只有调度事件的 `.dat` 可以看事件和等待，但不会有未录制的函数调用。按 `Ctrl+K` 查任务或 PID，从结果选 **Open FuncGraph Timeline**。如果正看的是 CPU 结果，请改选任务。
+
+需要源码时，按[内核预设说明](https://github.com/pengdonglin137/FuncGraph/tree/master/integrations/kernelshark#kernel-preset--内核预设)设置与采集匹配的镜像和源码。要分享当前分析，选 **HTML report…**（按钮放不下时用 **View → HTML report…**），把 **Output** 改成 **Save as…**，再点 **Generate Report**。分享之前检查报告中的参数、文件路径和源码。
+
+## 启动失败时先看哪里
+
+| 现象 | 下一步 |
+| --- | --- |
+| 窗口没出现、提示缺少共享库或 Qt 平台插件 | 在 Linux 图形会话的终端运行 `./start --app`，查看第一条错误。宿主需要兼容的 Linux 运行库、Python 3.8+、Qt 5、OpenGL/GLUT 和 json-c；包里带解码器，但不自带整个桌面运行环境。不要用 `sudo` 启动查看器。 |
+| 想确认包完整解压、入口和插件文件都在 | 运行 `./start --app --check-launch`。它检查启动所需文件，不会打开窗口，也不能证明主机的 Qt 或图形会话可用。 |
+| 普通示例能打开，但内联演示缺少源码 | 检查终端错误、`addr2line` 和 `python3` 能否导入 `pyelftools`，并确认 `Demo/Inline` 随包完整解压。 |
+| 文件可打开，但某任务没有完整调用 | 试 `./start --empty-task-demo`，点 **Try PID 42** 对比。自己的记录请核对所选任务、缓冲区和采集内容；加载调度事件不等于记录了 `function_graph`。 |
+
+想继续练习时，在 Events、Call Tree 或时间轴按 `?` 查看当前区域的快捷键；按 `Ctrl+Shift+P` 搜索操作。更多菜单、预设和构建选项见[桌面集成参考](https://github.com/pengdonglin137/FuncGraph/tree/master/integrations/kernelshark)。

@@ -43,12 +43,14 @@ set(TraceCmd_VERSION     ${PC_TraceCmd_VERSION})
 set(TraceCmd_DEFINITIONS ${PC_TraceCmd_CFLAGS_OTHER})
 
 find_path(TraceCmd_INCLUDE_DIR NAMES trace-cmd.h
-                               HINTS ${PC_TraceCmd_INCLUDE_DIRS}
-                                     ${PC_TraceCmd_INCLUDEDIR})
+                               HINTS ${PC_TraceCmd_INCLUDEDIR} ${PC_TraceCmd_INCLUDE_DIRS}
+                               NO_DEFAULT_PATH)
+find_path(TraceCmd_INCLUDE_DIR NAMES trace-cmd.h)
 
 find_library(TraceCmd_LIBRARY  NAMES tracecmd libtracecmd
-                               HINTS ${PC_TraceCmd_LIBDIR}
-                                     ${PC_TraceCmdLIBRARY_DIRS})
+                               HINTS ${PC_TraceCmd_LIBDIR} ${PC_TraceCmd_LIBRARY_DIRS}
+                               NO_DEFAULT_PATH)
+find_library(TraceCmd_LIBRARY  NAMES tracecmd libtracecmd)
 
 mark_as_advanced(TraceCmd_INCLUDE_DIR TraceCmd_LIBRARY)
 

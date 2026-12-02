@@ -27,6 +27,7 @@ install -m755 "$root/fgreport" "$root/funcgraph.py" "$root/fastfaddr2line.py" "$
 install -m755 "$build/bin/kernelshark" "$runtime/bin/"
 install -m644 "$integration/demo/preview.py" "$package/Demo/"
 install -m644 "$integration/preview-guide.md" "$package/打开说明.md"
+install -m644 "$integration/preview-guide.en.md" "$package/README.md"
 (cd -- "$root"; tar --exclude='__pycache__' --exclude='*.pyc' -cf - assets fglib) | tar -xf - -C "$package"
 cp -R -- "$root/third_party/kernel-shark/LICENSES" "$package/KernelShark-LICENSES"
 

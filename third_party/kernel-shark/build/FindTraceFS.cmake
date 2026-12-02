@@ -43,12 +43,14 @@ set(TraceFS_VERSION     ${PC_TraceFS_VERSION})
 set(TraceFS_DEFINITIONS ${PC_TraceFS_CFLAGS_OTHER})
 
 find_path(TraceFS_INCLUDE_DIR  NAMES tracefs.h
-                               HINTS ${PC_TraceFS_INCLUDE_DIRS}
-                                     ${PC_TraceFS_INCLUDEDIR})
+                               HINTS ${PC_TraceFS_INCLUDEDIR} ${PC_TraceFS_INCLUDE_DIRS}
+                               NO_DEFAULT_PATH)
+find_path(TraceFS_INCLUDE_DIR  NAMES tracefs.h)
 
 find_library(TraceFS_LIBRARY   NAMES tracefs libtracefs
-                               HINTS ${PC_TraceFS_LIBDIR}
-                                     ${PC_TraceFSLIBRARY_DIRS})
+                               HINTS ${PC_TraceFS_LIBDIR} ${PC_TraceFS_LIBRARY_DIRS}
+                               NO_DEFAULT_PATH)
+find_library(TraceFS_LIBRARY   NAMES tracefs libtracefs)
 
 mark_as_advanced(TraceFS_INCLUDE_DIR TraceFS_LIBRARY)
 

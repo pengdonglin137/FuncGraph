@@ -43,12 +43,14 @@ set(TraceEvent_VERSION     ${PC_TraceEvent_VERSION})
 set(TraceEvent_DEFINITIONS ${PC_TraceEvent_CFLAGS_OTHER})
 
 find_path(TraceEvent_INCLUDE_DIR  NAMES event-parse.h
-                                  HINTS ${PC_TraceEvent_INCLUDE_DIRS}
-                                        ${PC_TraceEvent_INCLUDEDIR})
+                                  HINTS ${PC_TraceEvent_INCLUDEDIR} ${PC_TraceEvent_INCLUDE_DIRS}
+                                  NO_DEFAULT_PATH)
+find_path(TraceEvent_INCLUDE_DIR  NAMES event-parse.h)
 
 find_library(TraceEvent_LIBRARY   NAMES traceevent libtraceevent
-                                  HINTS ${PC_TraceEvent_LIBDIR}
-                                        ${PC_TraceEventLIBRARY_DIRS})
+                                  HINTS ${PC_TraceEvent_LIBDIR} ${PC_TraceEvent_LIBRARY_DIRS}
+                                  NO_DEFAULT_PATH)
+find_library(TraceEvent_LIBRARY   NAMES traceevent libtraceevent)
 
 mark_as_advanced(TraceEvent_INCLUDE_DIR TraceEvent_LIBRARY)
 
