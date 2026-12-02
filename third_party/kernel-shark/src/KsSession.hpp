@@ -55,7 +55,7 @@ public:
 	void saveGraphs(kshark_context *kshark_ctx,
 			KsTraceGraph &graphs);
 
-	void prepareGraphs(kshark_context *kshark_ctx, KsGLWidget *graph);
+	void prepareGraphs(kshark_context *kshark_ctx, KsGLWidget *graph, const QVector<int> &loadedStreams);
 
 	void saveDataStreams(kshark_context *kshark_ctx);
 
@@ -66,9 +66,9 @@ public:
 
 	void loadMainWindowSize(KsMainWindow *window);
 
-	void saveSplitterSize(const QSplitter &splitter);
+	void saveSplitterSize(const QList<int> &sizes);
 
-	void loadSplitterSize(QSplitter *splitter);
+	QList<int> loadSplitterSize() const;
 
 	void saveDualMarker(KsDualMarkerSM *dm, const KsDataStore *data = nullptr);
 
@@ -79,7 +79,14 @@ public:
 	void loadUserPlugins(kshark_context *kshark_ctx, KsPluginManager *pm);
 
 	void saveTable(const KsTraceViewer &view);
-	QPair<int, QString> tableFilters() const;
+	struct TableFilters {
+		int cpu = -1;
+		int stream = -1;
+		QString eventType;
+		std::optional<KsTraceViewer::CapturedTime> time;
+		std::optional<KsFilterProxyModel::TaskKey> task;
+	};
+	TableFilters tableFilters(const QVector<int> &loadedStreams = {}) const;
 
 	void loadTable(KsTraceViewer *view, const KsDataStore &data);
 
@@ -89,18 +96,6 @@ public:
 
 private:
 	kshark_config_doc *_config;
-
-	void _savePlots(int sd, KsGLWidget *glw, bool cpu);
-
-	QVector<int> _getPlots(int sd, bool cpu);
-
-	void _saveCPUPlots(int sd, KsGLWidget *glw);
-
-	QVector<int> _getCPUPlots(int sd);
-
-	void _saveTaskPlots(int sd, KsGLWidget *glw);
-
-	QVector<int> _getTaskPlots(int sd);
 
 	void _saveComboPlots(KsGLWidget *glw);
 

@@ -12,6 +12,7 @@
 // C
 #include <cstring>
 #include <math.h>
+#include <GL/gl.h>
 
 // C++
 #include <algorithm>
@@ -19,6 +20,7 @@
 
 // KernelShark
 #include "KsPlotTools.hpp"
+#include "libkshark-tepdata.h"
 
 namespace KsPlot
 {
@@ -798,7 +800,8 @@ void Mark::setComboY(int yCombo)
  */
 Bin::Bin()
 : _idFront(KS_EMPTY_BIN),
-  _idBack(KS_EMPTY_BIN)
+  _idBack(KS_EMPTY_BIN),
+  _visMask(0)
 {}
 
 void Bin::_draw(const Color &col, float size) const
@@ -1064,12 +1067,58 @@ void Graph::setBin(int bin, int pidF, int pidB, const Color &col, uint8_t m)
  */
 void Graph::fillCPUGraph(int sd, int cpu)
 {
+	fillCPUGraph(sd, cpu, nullptr);
+}
+
+void Graph::fillCPUGraph(int sd, int cpu, DenseCpuEvents *hoverEvents)
+{
 	struct kshark_entry *eFront;
 	int pidFront(0), pidBack(0);
-	int pidBackNoFilter;
 	uint8_t visMask;
 	ssize_t index;
 	int bin;
+	kshark_context *context = nullptr;
+	auto *stream = hoverEvents && kshark_instance(&context) ? kshark_get_data_stream(context, sd) : nullptr;
+	if (hoverEvents)
+		hoverEvents->clear();
+	const bool linkedCpuRows = stream && kshark_is_tep(stream);
+	constexpr auto hoverMask = KS_GRAPH_VIEW_FILTER_MASK | KS_EVENT_VIEW_FILTER_MASK;
+	const auto rememberDenseEvent = [&](int column, ssize_t candidate) {
+		if (!linkedCpuRows || candidate < 0 || _histoPtr->bin_count[column] <= DirectHoverRowLimit)
+			return;
+		const auto *entry = _histoPtr->data[candidate];
+		if ((entry->visible & hoverMask) != hoverMask)
+			return;
+		const auto last = ksmodel_last_index_at_bin(_histoPtr, column);
+		if (last < candidate)
+			return;
+		const auto lastTime = _histoPtr->data[last]->ts;
+		size_t remaining = DirectHoverRowLimit;
+		for (const auto *next = entry->next; next && next->ts <= lastTime; next = next->next) {
+			if (!remaining || next->stream_id != sd || next->cpu != cpu || next->ts < entry->ts ||
+			    (next->visible & hoverMask) == hoverMask)
+				return;
+			--remaining;
+		}
+		hoverEvents->emplace_back(column, candidate);
+	};
+
+	const auto getBackPid = [&](int bin) {
+		if (cpu < 0)
+			return KS_EMPTY_BIN;
+
+		const auto *last = ksmodel_get_entry_back(_histoPtr, bin, false,
+							 kshark_match_cpu, sd, &cpu,
+							 _collectionPtr, nullptr);
+		if (!last)
+			return KS_EMPTY_BIN;
+		if (last->visible & KS_GRAPH_VIEW_FILTER_MASK)
+			return last->pid;
+
+		const int filtered = ksmodel_get_pid_back(_histoPtr, bin, sd, cpu, true,
+							    _collectionPtr, nullptr);
+		return filtered == last->pid ? filtered : KS_FILTERED_BIN;
+	};
 
 	auto lamGetPid = [&] (int bin)
 	{
@@ -1085,26 +1134,11 @@ void Graph::fillCPUGraph(int sd, int cpu)
 		if (index >= 0)
 			eFront = _histoPtr->data[index];
 
-		pidBack = ksmodel_get_pid_back(_histoPtr, bin,
-							  sd,
-							  cpu,
-							  true,
-							  _collectionPtr,
-							  nullptr);
-
-		pidBackNoFilter =
-			ksmodel_get_pid_back(_histoPtr, bin,
-							sd,
-							cpu,
-							false,
-							_collectionPtr,
-							nullptr);
-
-		if (pidBack != pidBackNoFilter)
-			pidBack = KS_FILTERED_BIN;
+		pidBack = getBackPid(bin);
 
 		visMask = 0x0;
 		if (eFront) {
+			ssize_t hoverRow = index;
 			if (!(eFront->visible & KS_EVENT_VIEW_FILTER_MASK) &&
 			    ksmodel_cpu_visible_event_exist(_histoPtr, bin,
 								       sd,
@@ -1112,9 +1146,11 @@ void Graph::fillCPUGraph(int sd, int cpu)
 								       _collectionPtr,
 								       &index)) {
 				visMask = _histoPtr->data[index]->visible;
+				hoverRow = index;
 			} else {
 				visMask = eFront->visible;
 			}
+			rememberDenseEvent(bin, hoverRow);
 		}
 	};
 
@@ -1143,38 +1179,8 @@ void Graph::fillCPUGraph(int sd, int cpu)
 		 */
 		lamSetBin(bin);
 	} else {
-		/*
-		 * No data from this CPU in the very first bin. Use the Lower
-		 * Overflow Bin to retrieve the Process Id (if any). First
-		 * get the Pid back, ignoring the filters.
-		 */
-		pidBackNoFilter = ksmodel_get_pid_back(_histoPtr,
-						       LOWER_OVERFLOW_BIN,
-						       sd,
-						       cpu,
-						       false,
-						       _collectionPtr,
-						       nullptr);
-
-		/* Now get the Pid back, applying filters. */
-		pidBack = ksmodel_get_pid_back(_histoPtr,
-					       LOWER_OVERFLOW_BIN,
-					       sd,
-					       cpu,
-					       true,
-					       _collectionPtr,
-					       nullptr);
-
-		if (pidBack != pidBackNoFilter) {
-			/* The Lower Overflow Bin ends with filtered data. */
-			setBinPid(bin, KS_FILTERED_BIN, KS_FILTERED_BIN);
-		} else {
-			/*
-			 * The Lower Overflow Bin ends with data which has
-			 * to be plotted.
-			 */
-			setBinPid(bin, pidBack, pidBack);
-		}
+		pidBack = getBackPid(LOWER_OVERFLOW_BIN);
+		setBinPid(bin, pidBack, pidBack);
 	}
 
 	/*
@@ -1189,6 +1195,33 @@ void Graph::fillCPUGraph(int sd, int cpu)
 		lamGetPid(bin);
 		lamSetBin(bin);
 	}
+}
+
+Graph::PlotBins Graph::savePlotBins() const
+{
+	PlotBins bins;
+	bins.reserve(_size);
+	for (int index = 0; index < _size; ++index) {
+		const auto &bin = _bins[index];
+		bins.push_back({bin._idFront, bin._idBack, -bin.mod(),
+				bin._color, bin._visMask});
+	}
+	return bins;
+}
+
+bool Graph::restorePlotBins(const PlotBins &bins)
+{
+	if (bins.size() != static_cast<size_t>(_size))
+		return false;
+
+	for (int index = 0; index < _size; ++index) {
+		const auto &bin = bins[index];
+		setBinPid(index, bin.front, bin.back);
+		setBinValue(index, bin.height);
+		setBinColor(index, bin.color);
+		setBinVisMask(index, bin.mask);
+	}
+	return true;
 }
 
 /**
@@ -1421,14 +1454,27 @@ void Graph::draw(float size)
 		drawLine(_bins[0]._base, _bins[_size - 1]._base, {}, size);
 	}
 
-	/* Draw as vartical lines all bins containing data. */
-	for (int i = 0; i < _size; ++i)
-		if (_bins[i]._idFront >= 0 || _bins[i]._idBack >= 0 ||
-		    _bins[i]._idFront == _idlePid || _bins[i]._idBack ==_idlePid)
-			if (_bins[i]._visMask & KS_EVENT_VIEW_FILTER_MASK) {
-				_bins[i]._size = size;
-				_bins[i].draw();
-			}
+	bool drawingEvents = false;
+	for (int index = 0; index < _size; ++index) {
+		auto &bin = _bins[index];
+		if (!(bin._visMask & KS_EVENT_VIEW_FILTER_MASK) ||
+		    (bin._idFront < 0 && bin._idBack < 0 &&
+		     bin._idFront != _idlePid && bin._idBack != _idlePid))
+			continue;
+		bin._size = size;
+		if (!bin._visible || size < .5f)
+			continue;
+		if (!drawingEvents) {
+			glLineWidth(size);
+			glBegin(GL_LINES);
+			drawingEvents = true;
+		}
+		glColor3ub(bin._color.r(), bin._color.g(), bin._color.b());
+		glVertex2i(bin._base.x(), bin._base.y());
+		glVertex2i(bin._val.x(), bin._val.y());
+	}
+	if (drawingEvents)
+		glEnd();
 
 	auto lamCheckEnsblVal = [this] (int v) {
 		if (_idleSuppress && v == _idlePid)

@@ -15,28 +15,35 @@
 #include <QGridLayout>
 #include <QTimer>
 
+#include <QPointer>
+
 // KernelShark
 #include "KsWidgetsLib.hpp"
 #include "KsGLWidget.hpp"
 
-/**
- * Scroll Area class, needed in order to reimplemented the handler for mouse
- * wheel events.
- */
+/** Scroll area for the timeline tracks. */
 class KsGraphScrollArea : public QScrollArea {
 public:
-	/** Create a default Scroll Area. */
-	explicit KsGraphScrollArea(QWidget *parent = nullptr)
-	: QScrollArea(parent) {}
+	explicit KsGraphScrollArea(QWidget *parent = nullptr);
+	void clearResizeAnchor() { _resizeAnchor = -1; }
 
 	/**
-	 * Reimplemented handler for mouse wheel events. All mouse wheel
-	 * events will be ignored.
+	 * Scroll the tracks only when the wheel gesture is not for zooming.
 	 */
-	void wheelEvent(QWheelEvent *evt) {
-		if (QApplication::keyboardModifiers() != Qt::ControlModifier)
+	void wheelEvent(QWheelEvent *evt) override {
+		if (evt->modifiers() == Qt::ControlModifier)
+			evt->ignore();
+		else
 			QScrollArea::wheelEvent(evt);
 	}
+
+protected:
+	void resizeEvent(QResizeEvent *event) override;
+	void scrollContentsBy(int dx, int dy) override;
+
+private:
+	int _resizeAnchor = -1;
+	bool _resizingViewport = false;
 };
 
 /**
@@ -48,6 +55,7 @@ class KsTraceGraph : public KsWidgetsLib::KsDataWidget
 	Q_OBJECT
 public:
 	explicit KsTraceGraph(QWidget *parent = nullptr);
+	enum class VisibleEventsMode { FixedRange, FollowTimeline };
 
 	void loadData(KsDataStore *data, bool resetPlots);
 
@@ -80,15 +88,26 @@ public:
 	void updateGeom();
 #define KS_HAS_TASK_TIMELINE_POSITIONED_LAYOUT 1
 	void updateGeomAndPosition(const std::function<void()> &positionScroll);
+	int fullTimelineHeight() const { return _fullTimelineHeight; }
+	bool showsCollapsedCpuHint() const { return !_collapsedCpuHint.isHidden(); }
 #define KS_HAS_COMPACT_POINTER_NAVIGATION 1
 #define KS_HAS_SHARED_TIMELINE_READOUTS 1
 #define KS_HAS_STABLE_TASK_TIMELINE_SURFACE 1
 	void setTaskTimelineSurface(bool enabled) { _taskTimelineSurface = enabled; }
 	void scrollToTaskExtension();
 	void scrollToTaskExtensionLane(int offset);
+	int timelineScrollTop() const;
 	QAction *cpuTracksAction() { return &_cpuTracksAction; }
+#define KS_HAS_NATIVE_TRACK_FINDER 1
+	QAction *findTrackAction() { return &_findTrackAction; }
+#define KS_HAS_TASK_FINDER_ANALYSIS 1
+#define KS_HAS_TIMELINE_NOTICE_ANCHOR 1
+	QWidget *timelineNoticeAnchor();
+	void setTimelinePlaceholderCovered(bool covered);
 #define KS_HAS_TIMELINE_TOOLBAR_EXTENSION 1
 	void addTimelineToolbarAction(QAction *action);
+#define KS_HAS_LABELED_TIMELINE_ACTION 1
+	void addLabeledTimelineToolbarAction(QAction *action);
 
 	void resizeEvent(QResizeEvent* event) override;
 	void hideEvent(QHideEvent *event) override;
@@ -96,7 +115,12 @@ public:
 	bool eventFilter(QObject* obj, QEvent* evt) override;
 
 signals:
+	void fullTimelineHeightChanged();
+	void timelineNoticeAnchorChanged();
+	void browseVisibleEventsRequested(VisibleEventsMode mode, int64_t first, int64_t last);
+	void browseTrackColumnRequested(int64_t first, int64_t last, int stream, int cpu, int pid);
 	void prepareTaskContextMenu(QMenu *menu, int stream, int pid);
+	void openTaskAnalysisRequested(int stream, int pid);
 	/**
 	 * This signal is emitted in the case of a right mouse button click or
 	 * in the case of a double click over an empty area (no visible
@@ -106,6 +130,7 @@ signals:
 
 private:
 	void _setCpuTracksExpanded(bool expanded);
+	void _findTrack();
 	void _resizePlotSurface(const std::function<void()> &positionScroll = {});
 	void _movePlotSurface();
 	void _movePlotSurfaceForHeight(int surfaceHeight);
@@ -131,9 +156,9 @@ private:
 	void _markerReDraw();
 
 	void _onCustomContextMenu(const QPoint &point);
+	void _toggleTrackPin(int stream, int cpu, int pid);
 	int _updateNavigationRows();
 
-	QString _t2str(uint64_t sec, uint64_t usec);
 
 	enum class NavigationLayout { Unknown, Wide, Compact, Stacked, SharedReadouts };
 	NavigationLayout _navigationLayout = NavigationLayout::Unknown;
@@ -141,7 +166,9 @@ private:
 	QGridLayout	_navigationRows;
 	QBoxLayout	_markerRows;
 	QToolBar	_navigationBar, _markerBar, _markerDeltaBar;
+	QPointer<QAction> _labeledNavigationAction;
 	QAction		_cpuTracksAction;
+	QAction		_findTrackAction;
 	QLabel		_collapsedCpuHint;
 
 	QPushButton	_zoomInButton, _quickZoomInButton;
@@ -156,6 +183,7 @@ private:
 
 	QTimer			_surfaceResizeTimer;
 	bool			_taskTimelineSurface = false;
+	int			_fullTimelineHeight = 0;
 	KsGraphScrollArea	_scrollArea;
 	QWidget			_scrollCanvas;
 

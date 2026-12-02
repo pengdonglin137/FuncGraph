@@ -273,9 +273,9 @@ def cmd_kernelshark(argv):
     if options.checkout is None and not os.path.isfile(os.path.join(PROJECT_DIR, KERNELSHARK_BUILD_SCRIPT)):
         registered = registered_kernelshark_checkout(parser)
     root = os.path.abspath(options.checkout or registered or PROJECT_DIR)
-    source = os.path.join(root, 'build', 'kernelshark-upstream', 'current', 'source')
-    program = os.path.join(source, 'bin', 'kernelshark')
-    plugin = os.path.join(source, 'lib', 'plugin-funcgraph.so')
+    bundle = os.path.join(root, 'build', 'kernelshark')
+    program = os.path.join(bundle, 'bin', 'kernelshark')
+    plugin = os.path.join(bundle, 'lib', 'plugin-funcgraph.so')
     launcher = os.path.join(root, 'fgreport')
     if not (os.path.isfile(program) and os.access(program, os.X_OK) and os.path.isfile(plugin)
             and (not registered or os.path.isfile(launcher))):

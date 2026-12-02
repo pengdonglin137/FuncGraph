@@ -2,5 +2,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 build/
+!/third_party/kernel-shark/build/
+/third_party/kernelshark/
 dist/
 .venv/

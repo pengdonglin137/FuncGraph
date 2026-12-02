@@ -8,7 +8,6 @@ gitlinks. Normal builds never follow branches or use `git submodule update --rem
 | libtraceevent | `13701b5532e0c3295bf5670361692b0d0044228d` |
 | libtracefs | `6fad6a14ba0d4c4b437d9e4eed7098d4bb07b4fc` |
 | trace-cmd | `3ce20923b3efa60d417da7acc8a327615fbd1419` |
-| KernelShark 2.2.1 | `adbd1f326e655f6ef0c7c866580e8b13750446ab` |
 | uftrace | `842ed731248a9daded38774d8fb26c7b09474461` (upstream v0.20) |
 
 ```bash
@@ -21,7 +20,8 @@ initialized repositories' HEAD and tracked-source cleanliness. CI and the native
 build scripts run it. `--allow-uninitialized` checks gitlinks in Python-only jobs;
 it never permits a wrong initialized checkout. `--only uftrace` and
 `--only libtraceevent libtracefs trace-cmd` select native build prerequisites.
-Build the optional desktop UI with the [KernelShark integration](../integrations/kernelshark/README.md).
+KernelShark is not a submodule. The optional desktop UI builds directly from
+[the vendored sources](kernel-shark/FUNCGRAPH.md); see the [build guide](../integrations/kernelshark/README.md#build-the-bundled-ui--构建仓库自带的界面).
 
 To upgrade a dependency intentionally, choose an explicit reviewed commit,
 check it out in the submodule, stage its gitlink, and update `versions.json` in
@@ -52,3 +52,6 @@ base without modifying the original submodule checkout. See
 有意升级时，选择明确的完整 SHA，同时修改子模块 gitlink 和 `versions.json`，
 在同一个提交中记录升级原因并完成对应构建和测试。升级 uftrace 时还需重新核对、
 生成并验证补丁序列。锁定的是仓库依赖版本，不是系统包管理器安装的库版本。
+
+KernelShark 不再是子模块。桌面版直接从[仓库内维护的源码](kernel-shark/FUNCGRAPH.md)
+构建，不需要额外初始化或打补丁。

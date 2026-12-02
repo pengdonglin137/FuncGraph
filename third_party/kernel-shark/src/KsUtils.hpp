@@ -15,6 +15,8 @@
 // C++ 11
 #include <chrono>
 #include <functional>
+#include <memory>
+#include <optional>
 
 // Qt
 #include <QtWidgets>
@@ -145,6 +147,46 @@ inline QString Ts2String(int64_t ts, int prec)
 	return QString::number(ts * 1e-9, 'f', prec);
 }
 
+inline uint64_t timestampMagnitude(int64_t timestamp)
+{
+	return timestamp < 0 ? uint64_t(-(timestamp + 1)) + 1 : uint64_t(timestamp);
+}
+
+inline QString timelineSeconds(uint64_t magnitude, bool negative)
+{
+	constexpr uint64_t nsPerSecond = 1000000000;
+	return QStringLiteral("%1%2.%3").arg(negative ? QStringLiteral("-") : QString())
+		.arg(magnitude / nsPerSecond).arg(magnitude % nsPerSecond, 9, 10, QLatin1Char('0'));
+}
+
+inline QString timelineTimestamp(int64_t timestamp)
+{
+	return timelineSeconds(timestampMagnitude(timestamp), timestamp < 0);
+}
+
+std::optional<int64_t> parseTraceTime(const QString &text, bool defaultSeconds);
+
+inline QString timelineTimestampSample(int64_t first, int64_t last)
+{
+	return timelineSeconds(qMax(timestampMagnitude(first), timestampMagnitude(last)), first < 0);
+}
+
+inline void sizeTimeReadout(QLabel &label, QString sample)
+{
+	const auto metrics = label.fontMetrics();
+	QChar widest = QLatin1Char('0');
+	for (auto digit : QStringLiteral("123456789"))
+		if (metrics.horizontalAdvance(digit) > metrics.horizontalAdvance(widest))
+			widest = digit;
+	for (auto digit = sample.begin(); digit != sample.end(); ++digit)
+		if (digit->isDigit())
+			*digit = widest;
+	const int width = qMax(FONT_WIDTH * 16,
+			       metrics.horizontalAdvance(sample) + 2 * (label.frameWidth() + label.margin()) + 8);
+	if (label.minimumWidth() != width || label.maximumWidth() != width)
+		label.setFixedWidth(width);
+}
+
 bool matchCPUVisible(kshark_context *kshark_ctx,
 		     kshark_entry *e, int sd, int *cpu);
 
@@ -208,6 +250,8 @@ enum class DualMarkerState {
  * widgets.
  */
 #define KS_HAS_DATA_UPDATE_KIND 1
+#define KS_HAS_EVENT_STREAM_BOUNDS 1
+#define KS_HAS_EVENT_STREAM_CPUS 1
 class KsDataStore : public QObject
 {
 	Q_OBJECT
@@ -215,14 +259,22 @@ public:
 	struct EventCatalog {
 		QVector<int> cpus;
 		QMap<QString, QSet<quint32>> types;
+		QHash<quint32, int> typeCounts;
+		QVector<int> streamCounts;
 	};
 
 	static quint32 eventKey(const kshark_entry &entry)
 	{
 		return (quint32(quint16(entry.stream_id)) << 16) | quint16(entry.event_id);
 	}
+	static constexpr quint32 EventFilterTypeMask = 0x00ffffff;
+	static constexpr int EventFilterCpuShift = 24;
 
 	const EventCatalog &eventCatalog() const { return _eventCatalog; }
+	QPair<ssize_t, ssize_t> eventStreamRows(int stream) const { return _eventStreamRows.value(stream); }
+	QPair<ssize_t, ssize_t> taskRows(int stream, int pid) const { return _taskRows.value(_taskKey(stream, pid)); }
+	QVector<int> eventStreamCpus(int stream) const { return _eventStreamCpus.value(stream); }
+	const quint32 *eventFilterKeys() const { return _eventFilterKeys.get(); }
 	bool allTextRowsVisible() const { return _allTextRowsVisible; }
 	enum class UpdateKind { Rows, Visibility };
 	Q_ENUM(UpdateKind)
@@ -294,7 +346,13 @@ private:
 	/** The size of the data array. */
 	ssize_t			_dataSize;
 	EventCatalog		_eventCatalog;
+	QVector<QPair<ssize_t, ssize_t>> _eventStreamRows;
+	QHash<quint64, QPair<ssize_t, ssize_t>> _taskRows;
+	QVector<QVector<int>> _eventStreamCpus;
+	std::vector<std::vector<size_t>> _eventStreamCpuRowCounts;
+	std::unique_ptr<quint32[]> _eventFilterKeys;
 	bool			_allTextRowsVisible = true;
+	static quint64 _taskKey(int stream, int pid) { return (quint64(quint32(stream)) << 32) | quint32(pid); }
 
 	int _openDataFile(kshark_context *kshark_ctx, const QString &file);
 
@@ -303,7 +361,7 @@ private:
 	void _applyIdFilter(int filterId, QVector<int> vec, int sd);
 	void _refreshVisibility(uint16_t changed, const kshark_cpu_visibility_changes &cpus);
 	void _registerCPUCollections(const kshark_cpu_visibility_changes *changes,
-				     bool rebuildEventCatalog = false);
+				     bool rebuildEventCatalog = false, bool rowsReordered = false);
 
 	void _addPluginsToStream(kshark_context *kshark_ctx, int sd,
 				 QVector<kshark_dpi *> plugins);

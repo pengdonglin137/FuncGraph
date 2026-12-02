@@ -96,61 +96,37 @@ enum ksmodel_binning {
 	KS_BINNING_EXACT,
 };
 
-static void ksmodel_prepare_binning(struct kshark_trace_histo *histo,
-				    size_t n, int64_t min, int64_t max,
-				    enum ksmodel_binning mode)
+static void ksmodel_binning_geometry(struct kshark_trace_histo *histo,
+				      int64_t min, int64_t max,
+				      enum ksmodel_binning mode)
 {
+	const int64_t bins = histo->n_bins;
 	int64_t corrected_range, delta_range, range = max - min;
 	struct kshark_entry *last;
-
-	if (n <= 0) {
-		histo->n_bins = histo->bin_size = 0;
-		histo->min = min;
-		histo->max = max;
-
-		free(histo->bin_count);
-		free(histo->map);
-
-		return;
-	}
 
 	if (range <= 0) {
 		range = 1;
 		max = min + 1;
 	}
 
-	/*
-	 * If the number of bins changes, allocate memory for the descriptor of
-	 * the model.
-	 */
-	if (n != histo->n_bins) {
-		if (!ksmodel_histo_alloc(histo, n)) {
-			ksmodel_clear(histo);
-			return;
-		}
-	}
-
-	/* Reset the content of all bins (including overflow bins) to zero. */
-	ksmodel_reset_bins(histo, 0, ALLB(histo));
-
-	if (range < n) {
+	if (range < bins) {
 		histo->min = min;
 		histo->max = max;
 		histo->bin_size = 1;
-	} else if (mode == KS_BINNING_EXACT || range % n == 0) {
+	} else if (mode == KS_BINNING_EXACT || range % bins == 0) {
 		/*
 		 * With exact bounds the bins may have different integer widths.
 		 */
 		histo->min = min;
 		histo->max = max;
-		histo->bin_size = range / n;
+		histo->bin_size = range / bins;
 	} else {
 		/*
 		 * The range needs adjustment. The new range will be slightly
 		 * bigger, compared to the requested one.
 		 */
-		histo->bin_size = range / n + 1;
-		corrected_range = histo->bin_size * n;
+		histo->bin_size = range / bins + 1;
+		corrected_range = histo->bin_size * bins;
 		delta_range = corrected_range - range;
 		histo->min = min - delta_range / 2;
 		histo->max = histo->min + corrected_range;
@@ -171,6 +147,41 @@ static void ksmodel_prepare_binning(struct kshark_trace_histo *histo,
 			histo->min = histo->max - corrected_range;
 		}
 	}
+}
+
+static void ksmodel_prepare_binning(struct kshark_trace_histo *histo,
+				    size_t n, int64_t min, int64_t max,
+				    enum ksmodel_binning mode)
+{
+	if (n <= 0) {
+		histo->n_bins = histo->bin_size = 0;
+		histo->min = min;
+		histo->max = max;
+		free(histo->bin_count);
+		free(histo->map);
+		return;
+	}
+	if (n != histo->n_bins && !ksmodel_histo_alloc(histo, n))
+		return;
+	ksmodel_reset_bins(histo, 0, ALLB(histo));
+	ksmodel_binning_geometry(histo, min, max, mode);
+}
+
+static bool ksmodel_same_geometry(const struct kshark_trace_histo *first,
+				  const struct kshark_trace_histo *second)
+{
+	return first->min == second->min && first->max == second->max &&
+	       first->bin_size == second->bin_size;
+}
+
+bool ksmodel_has_full_range(const struct kshark_trace_histo *histo)
+{
+	if (!histo->data_size || !histo->n_bins)
+		return false;
+	struct kshark_trace_histo full = *histo;
+	ksmodel_binning_geometry(&full, histo->data[0]->ts,
+				 histo->data[histo->data_size - 1]->ts, KS_BINNING_ROUND);
+	return ksmodel_same_geometry(histo, &full);
 }
 
 /**
@@ -198,7 +209,6 @@ static size_t ksmodel_find_next_bin_row(int64_t time,
 					struct kshark_entry **data,
 					size_t lower, size_t size)
 {
-	const size_t max_probe_step = 1024;
 	const size_t last = size - 1;
 	size_t upper, step = 1, mid;
 
@@ -212,11 +222,7 @@ static size_t ksmodel_find_next_bin_row(int64_t time,
 		if (data[upper]->ts >= time)
 			break;
 		lower = upper;
-		if (step == max_probe_step) {
-			upper = last;
-			break;
-		}
-		step *= 2;
+		step = step <= (last - lower) / 4 ? step * 4 : last - lower;
 	}
 
 	BSEARCH(upper, lower, data[mid]->ts < time);
@@ -372,7 +378,7 @@ void ksmodel_shift_forward(struct kshark_trace_histo *histo, size_t n)
 	size_t last_row;
 	int bin;
 
-	if (!histo->data_size || !n || histo->map[UOB(histo)] == KS_EMPTY_BIN)
+	if (!n || !ksmodel_can_shift(histo, true))
 		return;
 
 	if (ksmodel_has_variable_bins(histo)) {
@@ -410,7 +416,7 @@ void ksmodel_shift_backward(struct kshark_trace_histo *histo, size_t n)
 	size_t last_row;
 	int bin;
 
-	if (!histo->data_size || !n || histo->map[LOB(histo)] == KS_EMPTY_BIN)
+	if (!n || !ksmodel_can_shift(histo, false))
 		return;
 
 	if (ksmodel_has_variable_bins(histo)) {
@@ -448,13 +454,9 @@ void ksmodel_jump_to(struct kshark_trace_histo *histo, int64_t ts)
 	const int64_t span = histo->max - histo->min;
 	int64_t min, max, range_min;
 
-	if (ts > histo->min && ts < histo->max) {
-		/*
-		 * The new position is already inside the range.
-		 * Do nothing in this case.
-		 */
+	if (!histo->data_size || !histo->n_bins ||
+	    (ts >= histo->min && ts <= histo->max))
 		return;
-	}
 
 	/*
 	 * Calculate the new range without changing the size and the number
@@ -479,8 +481,8 @@ void ksmodel_jump_to(struct kshark_trace_histo *histo, int64_t ts)
 	ksmodel_fill(histo, histo->data, histo->data_size);
 }
 
-static void ksmodel_zoom_to_span(struct kshark_trace_histo *histo,
-				int64_t span, int mark)
+static int64_t ksmodel_zoom_start(const struct kshark_trace_histo *histo,
+				  int64_t span, int mark)
 {
 	const int64_t bins = histo->n_bins;
 	const int64_t first = histo->data[0]->ts;
@@ -492,26 +494,30 @@ static void ksmodel_zoom_to_span(struct kshark_trace_histo *histo,
 	if (min < first)
 		min = first;
 
-	ksmodel_set_exact_binning(histo, bins, min, min + span);
+	return min;
+}
+
+void ksmodel_zoom_to_span(struct kshark_trace_histo *histo,
+			  int64_t span, int mark)
+{
+	const int64_t min = ksmodel_zoom_start(histo, span, mark);
+	ksmodel_set_exact_binning(histo, histo->n_bins, min, min + span);
 	ksmodel_fill(histo, histo->data, histo->data_size);
 }
 
-/**
- * @brief Extend the time-window of the model. Recalculate the current state
- *	  of the model.
- *
- * @param histo: Input location for the model descriptor.
- * @param r: Scale factor of the zoom-out.
- * @param mark: Focus point of the zoom-out.
- */
-void ksmodel_zoom_out(struct kshark_trace_histo *histo,
-		      double r, int mark)
+static bool ksmodel_zoom_out_geometry(const struct kshark_trace_histo *histo,
+				      struct kshark_trace_histo *next,
+				      double ratio, int mark)
 {
 	int64_t range, min, max, delta_min;
 	double delta_tot;
 
-	if (!histo->data_size || !histo->n_bins || !(r > 0.))
-		return;
+	if (!histo->data_size || !histo->n_bins || !(ratio > 0.))
+		return false;
+	const int64_t first = histo->data[0]->ts;
+	const int64_t last = histo->data[histo->data_size - 1]->ts;
+	if (histo->min <= first && histo->max >= last)
+		return false;
 
 	/*
 	 * If the marker is not set, assume that the focal point of the zoom
@@ -523,12 +529,15 @@ void ksmodel_zoom_out(struct kshark_trace_histo *histo,
 		mark = histo->n_bins - 1;
 
 	range = histo->max - histo->min;
+	*next = *histo;
 	if (ksmodel_magnified(histo)) {
-		const int64_t limit = histo->n_bins;
-		const int64_t step = range * r >= limit ? limit : (int64_t)(range * r);
-		const int64_t span = range + (step > 0 ? step : 1);
-		ksmodel_zoom_to_span(histo, span < limit ? span : limit, mark);
-		return;
+		const int64_t limit = last - first < histo->n_bins ? last - first : histo->n_bins;
+		const int64_t step = range * ratio >= limit ? limit : (int64_t)(range * ratio);
+		const int64_t expanded = range + (step > 0 ? step : 1);
+		const int64_t span = expanded < limit ? expanded : limit;
+		const int64_t start = ksmodel_zoom_start(histo, span, mark);
+		ksmodel_binning_geometry(next, start, start + span, KS_BINNING_EXACT);
+		return !ksmodel_same_geometry(histo, next);
 	}
 
 	/*
@@ -542,7 +551,7 @@ void ksmodel_zoom_out(struct kshark_trace_histo *histo,
 	 * original min by the delta_min and subtract / add the max by
 	 * delta_tot - delta_min.
 	 */
-	delta_tot = range * r;
+	delta_tot = range * ratio;
 
 	if (mark == (int)histo->n_bins - 1)
 		delta_min = delta_tot;
@@ -554,11 +563,11 @@ void ksmodel_zoom_out(struct kshark_trace_histo *histo,
 
 
 	/* Make sure the new range doesn't go outside of the dataset. */
-	if (min < histo->data[0]->ts)
-		min = histo->data[0]->ts;
+	if (min < first)
+		min = first;
 
-	if (max > histo->data[histo->data_size - 1]->ts)
-		max = histo->data[histo->data_size - 1]->ts;
+	if (max > last)
+		max = last;
 
 	/*
 	 * Use the new range to recalculate all bins from scratch. Enforce
@@ -566,9 +575,22 @@ void ksmodel_zoom_out(struct kshark_trace_histo *histo,
 	 * slowly drifting outside of the data-set in the case when the very
 	 * first or the very last entry is used as a focal point.
 	 */
-	ksmodel_prepare_binning(histo, histo->n_bins, min, max,
-				ksmodel_has_variable_bins(histo) ? KS_BINNING_EXACT :
-							   KS_BINNING_IN_RANGE);
+	ksmodel_binning_geometry(next, min, max, ksmodel_has_variable_bins(histo) ? KS_BINNING_EXACT : KS_BINNING_IN_RANGE);
+	return !ksmodel_same_geometry(histo, next);
+}
+
+bool ksmodel_can_zoom_out(const struct kshark_trace_histo *histo, double ratio, int mark)
+{
+	struct kshark_trace_histo next;
+	return ksmodel_zoom_out_geometry(histo, &next, ratio, mark);
+}
+
+void ksmodel_zoom_out(struct kshark_trace_histo *histo, double ratio, int mark)
+{
+	struct kshark_trace_histo next;
+	if (!ksmodel_zoom_out_geometry(histo, &next, ratio, mark))
+		return;
+	*histo = next;
 	ksmodel_fill(histo, histo->data, histo->data_size);
 }
 
@@ -654,44 +676,39 @@ static bool ksmodel_is_visible(struct kshark_entry *e)
 	return false;
 }
 
-static struct kshark_entry_request *
-ksmodel_entry_front_request_alloc(struct kshark_trace_histo *histo,
-				  int bin, bool vis_only,
-				  matching_condition_func func,
-				  int sd, int *values)
+static const struct kshark_entry *
+ksmodel_search_bin(struct kshark_trace_histo *histo, int bin, bool forward,
+		   bool vis_only, uint8_t vis_mask, matching_condition_func func,
+		   int sd, int *values, struct kshark_entry_collection *col,
+		   ssize_t *index)
 {
-	size_t first, n;
+	size_t count = ksmodel_bin_count(histo, bin);
+	struct kshark_entry_request req;
+	const struct kshark_entry *entry;
 
-	/* Get the number of entries in this bin. */
-	n = ksmodel_bin_count(histo, bin);
-	if (!n)
+	if (index)
+		*index = KS_EMPTY_BIN;
+	if (!count)
 		return NULL;
 
-	first = ksmodel_first_index_at_bin(histo, bin);
-
-	return kshark_entry_request_alloc(first, n,
-					  func, sd, values,
-					  vis_only, KS_GRAPH_VIEW_FILTER_MASK);
-}
-
-static struct kshark_entry_request *
-ksmodel_entry_back_request_alloc(struct kshark_trace_histo *histo,
-				 int bin, bool vis_only,
-				 matching_condition_func func,
-				 int sd, int *values)
-{
-	size_t first, n;
-
-	/* Get the number of entries in this bin. */
-	n = ksmodel_bin_count(histo, bin);
-	if (!n)
-		return NULL;
-
-	first = ksmodel_last_index_at_bin(histo, bin);
-
-	return kshark_entry_request_alloc(first, n,
-					  func, sd, values,
-					  vis_only, KS_GRAPH_VIEW_FILTER_MASK);
+	req = (struct kshark_entry_request) {
+		.first = ksmodel_first_index_at_bin(histo, bin) + (forward ? 0 : count - 1),
+		.n = count,
+		.cond = func,
+		.sd = sd,
+		.values = values,
+		.vis_only = vis_only,
+		.vis_mask = vis_mask,
+	};
+	if (col && col->size) {
+		entry = forward ? kshark_get_collection_entry_front(&req, histo->data, col, index) :
+				  kshark_get_collection_entry_back(&req, histo->data, col, index);
+		kshark_free_entry_request(req.next);
+	} else {
+		entry = forward ? kshark_get_entry_front(&req, histo->data, index) :
+				  kshark_get_entry_back(&req, histo->data, index);
+	}
+	return entry;
 }
 
 /**
@@ -787,27 +804,8 @@ ksmodel_get_entry_front(struct kshark_trace_histo *histo,
 			struct kshark_entry_collection *col,
 			ssize_t *index)
 {
-	struct kshark_entry_request *req;
-	const struct kshark_entry *entry;
-
-	if (index)
-		*index = KS_EMPTY_BIN;
-
-	/* Set the position at the beginning of the bin and go forward. */
-	req = ksmodel_entry_front_request_alloc(histo, bin, vis_only,
-						func, sd, values);
-	if (!req)
-		return NULL;
-
-	if (col && col->size)
-		entry = kshark_get_collection_entry_front(req, histo->data,
-							  col, index);
-	else
-		entry = kshark_get_entry_front(req, histo->data, index);
-
-	kshark_free_entry_request(req);
-
-	return entry;
+	return ksmodel_search_bin(histo, bin, true, vis_only, KS_GRAPH_VIEW_FILTER_MASK,
+				  func, sd, values, col, index);
 }
 
 /**
@@ -835,27 +833,8 @@ ksmodel_get_entry_back(struct kshark_trace_histo *histo,
 		       struct kshark_entry_collection *col,
 		       ssize_t *index)
 {
-	struct kshark_entry_request *req;
-	const struct kshark_entry *entry;
-
-	if (index)
-		*index = KS_EMPTY_BIN;
-
-	/* Set the position at the end of the bin and go backwards. */
-	req = ksmodel_entry_back_request_alloc(histo, bin, vis_only,
-					       func, sd, values);
-	if (!req)
-		return NULL;
-
-	if (col && col->size)
-		entry = kshark_get_collection_entry_back(req, histo->data,
-							 col, index);
-	else
-		entry = kshark_get_entry_back(req, histo->data, index);
-
-	kshark_free_entry_request(req);
-
-	return entry;
+	return ksmodel_search_bin(histo, bin, false, vis_only, KS_GRAPH_VIEW_FILTER_MASK,
+				  func, sd, values, col, index);
 }
 
 static int ksmodel_get_entry_pid(const struct kshark_entry *entry)
@@ -1045,40 +1024,11 @@ bool ksmodel_cpu_visible_event_exist(struct kshark_trace_histo *histo,
 				     struct kshark_entry_collection *col,
 				     ssize_t *index)
 {
-	struct kshark_entry_request *req;
-	const struct kshark_entry *entry;
+	const struct kshark_entry *entry =
+		ksmodel_search_bin(histo, bin, true, true, KS_EVENT_VIEW_FILTER_MASK,
+				   kshark_match_cpu, sd, &cpu, col, index);
 
-	if (index)
-		*index = KS_EMPTY_BIN;
-
-	/* Set the position at the beginning of the bin and go forward. */
-	req = ksmodel_entry_front_request_alloc(histo,
-						bin, true,
-						kshark_match_cpu, sd, &cpu);
-	if (!req)
-		return false;
-
-	/*
-	 * The default visibility mask of the Model Data request is
-	 * KS_GRAPH_VIEW_FILTER_MASK. Change the mask to
-	 * KS_EVENT_VIEW_FILTER_MASK because we want to find a visible event.
-	 */
-	req->vis_mask = KS_EVENT_VIEW_FILTER_MASK;
-
-	if (col && col->size)
-		entry = kshark_get_collection_entry_front(req, histo->data,
-							  col, index);
-	else
-		entry = kshark_get_entry_front(req, histo->data, index);
-
-	kshark_free_entry_request(req);
-
-	if (!entry || !entry->visible) {
-		/* No visible entry has been found. */
-		return false;
-	}
-
-	return true;
+	return entry && entry->visible;
 }
 
 /**
@@ -1099,40 +1049,11 @@ bool ksmodel_task_visible_event_exist(struct kshark_trace_histo *histo,
 				      struct kshark_entry_collection *col,
 				      ssize_t *index)
 {
-	struct kshark_entry_request *req;
-	const struct kshark_entry *entry;
+	const struct kshark_entry *entry =
+		ksmodel_search_bin(histo, bin, true, true, KS_EVENT_VIEW_FILTER_MASK,
+				   kshark_match_pid, sd, &pid, col, index);
 
-	if (index)
-		*index = KS_EMPTY_BIN;
-
-	/* Set the position at the beginning of the bin and go forward. */
-	req = ksmodel_entry_front_request_alloc(histo,
-						bin, true,
-						kshark_match_pid, sd, &pid);
-	if (!req)
-		return false;
-
-	/*
-	 * The default visibility mask of the Model Data request is
-	 * KS_GRAPH_VIEW_FILTER_MASK. Change the mask to
-	 * KS_EVENT_VIEW_FILTER_MASK because we want to find a visible event.
-	 */
-	req->vis_mask = KS_EVENT_VIEW_FILTER_MASK;
-
-	if (col && col->size)
-		entry = kshark_get_collection_entry_front(req, histo->data,
-							  col, index);
-	else
-		entry = kshark_get_entry_front(req, histo->data, index);
-
-	kshark_free_entry_request(req);
-
-	if (!entry || !entry->visible) {
-		/* No visible entry has been found. */
-		return false;
-	}
-
-	return true;
+	return entry && entry->visible;
 }
 
 static bool match_cpu_missed_events(struct kshark_context *kshark_ctx,

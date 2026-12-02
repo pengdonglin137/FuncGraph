@@ -251,7 +251,7 @@ BOOST_AUTO_TEST_CASE(ViewModel)
 	BOOST_REQUIRE(kshark_instance(&kshark_ctx));
 	BOOST_CHECK(getStreamIdList(kshark_ctx) == QVector<int>({0, 1}));
 
-	model.update(&data);
+	model.fill(&data);
 	header = QStringList{" >> "} + header;
 
 	BOOST_CHECK_EQUAL(model.rowCount({}), N_RECORDS_TEST1 + N_RECORDS_TEST2);

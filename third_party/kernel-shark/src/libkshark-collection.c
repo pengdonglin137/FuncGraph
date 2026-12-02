@@ -85,14 +85,15 @@ kshark_data_collection_alloc(struct kshark_context *kshark_ctx,
 			     int *values,
 			     int n_val,
 			     size_t margin,
-			     const struct collection_candidates *candidates)
+			     const struct collection_candidates *candidates,
+			     size_t match_begin, size_t match_end)
 {
 	struct kshark_entry_collection *col_ptr = NULL;
 	struct kshark_entry *last_vis_entry = NULL;
 	struct entry_list *col_list, *temp;
 	size_t resume_count = 0, break_count = 0;
 	size_t candidate = 0;
-	size_t i, j, last_added = 0;
+	size_t i, j, scan_end, last_added = 0;
 	ssize_t end;
 	bool good_data = false;
 
@@ -127,7 +128,11 @@ kshark_data_collection_alloc(struct kshark_context *kshark_ctx,
 		temp->type = COLLECTION_IGNORE;
 	}
 
-	for (i = first + margin; i < end; ++i) {
+	i = first + margin;
+	if (i < match_begin)
+		i = match_begin;
+	scan_end = match_end < (size_t) end ? match_end : (size_t) end;
+	for (; i < scan_end; ++i) {
 		if (candidates) {
 			while (candidate < candidates->count && candidates->rows[candidate] < i)
 				++candidate;
@@ -878,16 +883,33 @@ kshark_add_collection_to_list(struct kshark_context *kshark_ctx,
 			      int sd, int *values, size_t n_val,
 			      size_t margin)
 {
+	return kshark_add_collection_with_bounds(kshark_ctx, col_list,
+						 data, n_rows, cond, sd, values,
+						 n_val, margin, 0, n_rows);
+}
+
+struct kshark_entry_collection *
+kshark_add_collection_with_bounds(struct kshark_context *kshark_ctx,
+				  struct kshark_entry_collection **col_list,
+				  struct kshark_entry **data, size_t n_rows,
+				  matching_condition_func cond,
+				  int sd, int *values, size_t n_val,
+				  size_t margin, size_t match_begin, size_t match_end)
+{
 	struct kshark_entry_collection *col;
 
 	if (!data || n_rows == 0)
 		return NULL;
+	if (match_begin >= match_end || match_end > n_rows) {
+		match_begin = 0;
+		match_end = n_rows;
+	}
 
 	col = kshark_data_collection_alloc(kshark_ctx, data,
 					   0, n_rows,
 					   cond, sd,
 					   values, n_val,
-					   margin, NULL);
+					   margin, NULL, match_begin, match_end);
 
 	if (col) {
 		col->next = *col_list;
@@ -910,7 +932,8 @@ kshark_register_indexed_collection(struct kshark_context *kshark_ctx,
 	const struct collection_candidates candidates = { rows, n_candidates };
 	struct kshark_entry_collection *col =
 		kshark_data_collection_alloc(kshark_ctx, data, 0, n_rows, cond,
-					    sd, values, n_val, 0, &candidates);
+					    sd, values, n_val, 0, &candidates,
+					    0, n_rows);
 	if (col) {
 		col->next = kshark_ctx->collections;
 		kshark_ctx->collections = col;

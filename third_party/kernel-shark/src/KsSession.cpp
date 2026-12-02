@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <sys/stat.h>
@@ -45,6 +46,52 @@ json_object *sessionField(kshark_config_doc *session, const char *name)
 	kshark_config_doc field = {};
 	field.format = KS_CONFIG_JSON;
 	return kshark_config_doc_get(session, name, &field) ? KS_JSON_CAST(field.conf_doc) : nullptr;
+}
+
+int restoredStreamId(json_object *savedStream, json_object *streams, const QVector<int> &loadedStreams)
+{
+	if (!json_object_is_type(savedStream, json_type_int) || !json_object_is_type(streams, json_type_array) ||
+	    size_t(loadedStreams.size()) != json_object_array_length(streams))
+		return -1;
+	const auto wanted = json_object_get_int64(savedStream);
+	if (wanted < 0)
+		return -1;
+	for (int index = 0; index < loadedStreams.size(); ++index) {
+		auto *recording = json_object_array_get_idx(streams, index);
+		auto *id = json_object_object_get(recording, "stream id");
+		if (json_object_is_type(id, json_type_int) && json_object_get_int64(id) == wanted)
+			return loadedStreams[index];
+	}
+	return -1;
+}
+
+int plotId(json_object *value)
+{
+	if (!json_object_is_type(value, json_type_int))
+		return -1;
+	const auto id = json_object_get_int64(value);
+	return id >= 0 && id <= std::numeric_limits<int>::max() ? int(id) : -1;
+}
+
+QVector<int> loadPlots(json_object *stream, const char *key)
+{
+	QVector<int> plots;
+	auto *saved = json_object_object_get(stream, key);
+	if (json_object_is_type(saved, json_type_array))
+		for (size_t index = 0; index < json_object_array_length(saved); ++index) {
+			const int id = plotId(json_object_array_get_idx(saved, index));
+			if (id >= 0)
+				plots.append(id);
+		}
+	return plots;
+}
+
+json_object *savePlots(const QVector<int> &plots)
+{
+	auto *saved = json_object_new_array();
+	for (const int id : plots)
+		json_object_array_add(saved, json_object_new_int(id));
+	return saved;
 }
 
 ssize_t findAnchor(json_object *anchor, const KsDataStore &data, int64_t rowHint = -1)
@@ -213,13 +260,14 @@ void KsSession::saveVisModel(kshark_trace_histo *histo)
  */
 void KsSession::loadVisModel(KsGraphModel *model)
 {
-	kshark_config_doc *modelConf = kshark_config_alloc(KS_CONFIG_JSON);
+	kshark_config_doc modelConf = {};
+	modelConf.format = KS_CONFIG_JSON;
 
-	if (!kshark_config_doc_get(_config, "Model", modelConf))
+	if (!kshark_config_doc_get(_config, "Model", &modelConf))
 		return;
 
-	kshark_import_model(model->histo(), modelConf);
-	model->update();
+	if (kshark_import_model(model->histo(), &modelConf) && model->histo()->data_size)
+		model->update();
 }
 
 /** Save the trace data file. */
@@ -305,25 +353,152 @@ void KsSession::saveTable(const KsTraceViewer &view) {
 	json_object_object_add(events, "top", saveAnchor(position.top));
 	json_object_object_add(events, "selected", saveAnchor(position.selected));
 	json_object_object_add(events, "horizontal", json_object_new_int(position.horizontal));
+	if (position.clippedPixels > 0)
+		json_object_object_add(events, "topClippedPixels", json_object_new_int(position.clippedPixels));
+	if (position.wideHorizontal >= 0)
+		json_object_object_add(events, "wideHorizontal", json_object_new_int(position.wideHorizontal));
+	const auto options = view.browseOptions();
+	json_object_object_add(events, "followTimeline", json_object_new_boolean(options.followTimeline));
+	auto *find = json_object_new_object();
+	json_object_object_add(find, "open", json_object_new_boolean(options.searchOpen));
+	json_object_object_add(find, "column", json_object_new_string(options.searchColumn.toUtf8().constData()));
+	json_object_object_add(find, "matchMode", json_object_new_int(options.matchMode));
+	json_object_object_add(events, "find", find);
 	json_object_object_add(events, "cpu", json_object_new_int(filters.first));
-	json_object_object_add(events, "type", json_object_new_string(filters.second.toUtf8().constData()));
+	if (view.streamFilter() >= 0)
+		json_object_object_add(events, "stream", json_object_new_int(view.streamFilter()));
+	const auto eventTypes = view.eventTypeFilters();
+	if (eventTypes.size() <= 1)
+		json_object_object_add(events, "type", json_object_new_string(filters.second.toUtf8().constData()));
+	else {
+		auto *types = json_object_new_array();
+		for (const auto &name : eventTypes)
+			json_object_array_add(types, json_object_new_string(name.toUtf8().constData()));
+		json_object_object_add(events, "types", types);
+	}
+	if (const auto taskFilter = view.taskFilter()) {
+		auto *task = json_object_new_object();
+		json_object_object_add(task, "stream", json_object_new_int(taskFilter->first));
+		json_object_object_add(task, "pid", json_object_new_int(taskFilter->second));
+		json_object_object_add(events, "task", task);
+	}
+	if (const auto captured = view.capturedTimeFilter()) {
+		auto *time = json_object_new_object();
+		using Source = KsTraceViewer::CapturedTime::Source;
+		const char *source = "timeline";
+		switch (captured->source) {
+		case Source::Timeline: break;
+		case Source::VisibleTimeline: source = "visible-timeline"; break;
+		case Source::Markers: source = "markers"; break;
+		case Source::Slice: source = "slice"; break;
+		case Source::Analysis: source = "analysis"; break;
+		case Source::Custom: source = "custom"; break;
+		case Source::TrackColumn: source = "track-column"; break;
+		}
+		json_object_object_add(time, "source", json_object_new_string(source));
+		json_object_object_add(time, "first", json_object_new_int64(captured->range.first));
+		json_object_object_add(time, "last", json_object_new_int64(captured->range.second));
+		if (captured->task) {
+			auto *task = json_object_new_object();
+			json_object_object_add(task, "stream", json_object_new_int(captured->task->first));
+			json_object_object_add(task, "pid", json_object_new_int(captured->task->second));
+			json_object_object_add(time, "task", task);
+		}
+		json_object_object_add(events, "time", time);
+	}
 	kshark_config_doc_add(_config, "EventsView", settings);
 }
 
-QPair<int, QString> KsSession::tableFilters() const
+KsSession::TableFilters KsSession::tableFilters(const QVector<int> &loadedStreams) const
 {
+	TableFilters filters;
 	auto *events = sessionField(_config, "EventsView");
 	if (!json_object_is_type(events, json_type_object))
-		return {-1, {}};
+		return filters;
 	auto *cpu = json_object_object_get(events, "cpu");
 	auto *type = json_object_object_get(events, "type");
-	return {json_object_is_type(cpu, json_type_int) ? json_object_get_int(cpu) : -1,
-		json_object_is_type(type, json_type_string) ? QString::fromUtf8(json_object_get_string(type)) : QString()};
+	if (json_object_is_type(cpu, json_type_int))
+		filters.cpu = json_object_get_int(cpu);
+	if (json_object_is_type(type, json_type_string))
+		filters.eventType = QString::fromUtf8(json_object_get_string(type));
+	if (auto *types = json_object_object_get(events, "types"); json_object_is_type(types, json_type_array)) {
+		QStringList names;
+		const auto length = json_object_array_length(types);
+		for (size_t index = 0; index < length; ++index) {
+			auto *name = json_object_array_get_idx(types, index);
+			if (json_object_is_type(name, json_type_string))
+				names.append(QString::fromUtf8(json_object_get_string(name)));
+		}
+		filters.eventType = names.join(QLatin1Char('\n'));
+	}
+	auto *streams = sessionField(_config, KS_DSTREAMS_NAME);
+	filters.stream = restoredStreamId(json_object_object_get(events, "stream"), streams, loadedStreams);
+	if (auto *task = json_object_object_get(events, "task"); json_object_is_type(task, json_type_object)) {
+		const int taskStream = restoredStreamId(json_object_object_get(task, "stream"), streams, loadedStreams);
+		auto *savedPid = json_object_object_get(task, "pid");
+		const auto pid = json_object_get_int64(savedPid);
+		if (taskStream >= 0 && json_object_is_type(savedPid, json_type_int) && pid >= 0 && pid <= std::numeric_limits<int>::max())
+			filters.task = qMakePair(taskStream, int(pid));
+	}
+	auto *time = json_object_object_get(events, "time");
+	auto *source = json_object_object_get(time, "source");
+	auto *first = json_object_object_get(time, "first");
+	auto *last = json_object_object_get(time, "last");
+	if (!json_object_is_type(source, json_type_string) ||
+	    !json_object_is_type(first, json_type_int) || !json_object_is_type(last, json_type_int))
+		return filters;
+	const auto name = QByteArray::fromRawData(json_object_get_string(source), json_object_get_string_len(source));
+	const auto start = json_object_get_int64(first), end = json_object_get_int64(last);
+	using Source = KsTraceViewer::CapturedTime::Source;
+	if (start <= end) {
+		if (name == "timeline")
+			filters.time = KsTraceViewer::CapturedTime{Source::Timeline, {start, end}};
+		else if (name == "visible-timeline")
+			filters.time = KsTraceViewer::CapturedTime{Source::VisibleTimeline, {start, end}};
+		else if (name == "markers")
+			filters.time = KsTraceViewer::CapturedTime{Source::Markers, {start, end}};
+		else if (name == "slice" || name == "track-column") {
+			const auto source = name == "slice" ? Source::Slice : Source::TrackColumn;
+			filters.time = KsTraceViewer::CapturedTime{source, {start, end}};
+			auto *task = json_object_object_get(time, "task");
+			if (json_object_is_type(task, json_type_object)) {
+				const int stream = restoredStreamId(json_object_object_get(task, "stream"), streams, loadedStreams);
+				auto *savedPid = json_object_object_get(task, "pid");
+				const auto pid = json_object_get_int64(savedPid);
+				const auto minPid = source == Source::TrackColumn ? 0 : 1;
+				if (stream >= 0 && json_object_is_type(savedPid, json_type_int) && pid >= minPid && pid <= std::numeric_limits<int>::max())
+					filters.time->task = qMakePair(stream, int(pid));
+			}
+		} else if (name == "analysis")
+			filters.time = KsTraceViewer::CapturedTime{Source::Analysis, {start, end}};
+		else if (name == "custom")
+			filters.time = KsTraceViewer::CapturedTime{Source::Custom, {start, end}};
+	}
+	return filters;
 }
 
 /** Load the reading position after the table has applied its filters. */
 void KsSession::loadTable(KsTraceViewer *view, const KsDataStore &data) {
 	auto *events = sessionField(_config, "EventsView");
+	KsTraceViewer::BrowseOptions options;
+	if (json_object_is_type(events, json_type_object)) {
+		auto *follow = json_object_object_get(events, "followTimeline");
+		if (json_object_is_type(follow, json_type_boolean))
+			options.followTimeline = json_object_get_boolean(follow);
+		auto *find = json_object_object_get(events, "find");
+		if (json_object_is_type(find, json_type_object)) {
+			auto *open = json_object_object_get(find, "open");
+			auto *column = json_object_object_get(find, "column");
+			auto *matchMode = json_object_object_get(find, "matchMode");
+			if (json_object_is_type(open, json_type_boolean))
+				options.searchOpen = json_object_get_boolean(open);
+			if (json_object_is_type(column, json_type_string))
+				options.searchColumn = QString::fromUtf8(json_object_get_string(column), json_object_get_string_len(column));
+			if (json_object_is_type(matchMode, json_type_int))
+				options.matchMode = json_object_get_int(matchMode);
+		}
+	}
+	view->restoreBrowseOptions(options);
 	if (!json_object_is_type(events, json_type_object)) {
 		auto *legacyTop = sessionField(_config, "ViewTop");
 		if (json_object_is_type(legacyTop, json_type_int)) {
@@ -335,9 +510,13 @@ void KsSession::loadTable(KsTraceViewer *view, const KsDataStore &data) {
 	}
 
 	view->clearSelection();
+	auto *clipped = json_object_object_get(events, "topClippedPixels");
+	auto *wideHorizontal = json_object_object_get(events, "wideHorizontal");
 	view->restoreReadingPosition(findAnchor(json_object_object_get(events, "selected"), data),
 				    findAnchor(json_object_object_get(events, "top"), data),
-				    json_object_get_int(json_object_object_get(events, "horizontal")));
+				    json_object_get_int(json_object_object_get(events, "horizontal")),
+				    json_object_is_type(clipped, json_type_int) ? json_object_get_int(clipped) : 0,
+				    json_object_is_type(wideHorizontal, json_type_int) ? json_object_get_int(wideHorizontal) : -1);
 }
 
 /**
@@ -397,15 +576,14 @@ void KsSession::loadMainWindowSize(KsMainWindow *window)
 }
 
 /**
- * @brief Save the state of the Main window spliter.
+ * @brief Save the preferred size ratio of the Main window splitter.
  *
- * @param splitter: Input location for the splitter widget.
+ * @param sizes: Relative heights of the timeline and details.
  */
-void KsSession::saveSplitterSize(const QSplitter &splitter)
+void KsSession::saveSplitterSize(const QList<int> &sizes)
 {
 	kshark_config_doc *spl = kshark_config_alloc(KS_CONFIG_JSON);
 	json_object *jspl = json_object_new_array();
-	QList<int> sizes = splitter.sizes();
 
 	json_object_array_put_idx(jspl, 0, json_object_new_int(sizes[0]));
 	json_object_array_put_idx(jspl, 1, json_object_new_int(sizes[1]));
@@ -415,36 +593,25 @@ void KsSession::saveSplitterSize(const QSplitter &splitter)
 }
 
 /**
- * @brief Load the state of the Main window spliter.
+ * @brief Load the preferred size ratio of the Main window splitter.
  *
- * @param splitter: Input location for the splitter widget.
+ * @returns Relative heights, or an empty list if not set or invalid.
  */
-void KsSession::loadSplitterSize(QSplitter *splitter)
+QList<int> KsSession::loadSplitterSize() const
 {
-	kshark_config_doc *spl = kshark_config_alloc(KS_CONFIG_JSON);
-	json_object *jspl, *jgraphsize, *jviewsize;
-	int graphSize(1), viewSize(1);
-	QList<int> sizes;
+	auto *sizes = sessionField(_config, "Splitter");
+	if (!json_object_is_type(sizes, json_type_array) || json_object_array_length(sizes) != 2)
+		return {};
 
-	if (!kshark_config_doc_get(_config, "Splitter", spl))
-		return;
+	auto *timeline = json_object_array_get_idx(sizes, 0);
+	auto *details = json_object_array_get_idx(sizes, 1);
+	if (!json_object_is_type(timeline, json_type_int) || !json_object_is_type(details, json_type_int))
+		return {};
+	const int timelineSize = json_object_get_int(timeline), detailsSize = json_object_get_int(details);
+	if (timelineSize < 0 || detailsSize < 0 || (timelineSize == 0 && detailsSize == 0))
+		return {};
 
-	if (_config->format == KS_CONFIG_JSON) {
-		jspl = KS_JSON_CAST(spl->conf_doc);
-		jgraphsize = json_object_array_get_idx(jspl, 0);
-		jviewsize = json_object_array_get_idx(jspl, 1);
-
-		graphSize = json_object_get_int(jgraphsize);
-		viewSize = json_object_get_int(jviewsize);
-
-		if (graphSize == 0 && viewSize == 0) {
-			/* 0/0 spliter ratio is undefined. Make it 1/1. */
-			viewSize = graphSize = 1;
-		}
-	}
-
-	sizes << graphSize << viewSize;
-	splitter->setSizes(sizes);
+	return {timelineSize, detailsSize};
 }
 
 /** @brief Save the Color scheme used. */
@@ -481,15 +648,45 @@ float KsSession::getColorScheme() {
 void KsSession::saveGraphs(kshark_context *kshark_ctx,
 			   KsTraceGraph &graphs)
 {
-	QVector<int> streamIds = KsUtils::getStreamIdList(kshark_ctx);
-	for (auto const &sd: streamIds) {
-		_saveCPUPlots(sd, graphs.glPtr());
-		_saveTaskPlots(sd, graphs.glPtr());
+	auto *graph = graphs.glPtr();
+	auto *streams = sessionField(_config, KS_DSTREAMS_NAME);
+	auto *root = KS_JSON_CAST(_config->conf_doc);
+	json_object_object_del(root, "PinnedTracks");
+	const auto savePin = [](const KsGLWidget::PinnedTrack &pin) {
+		auto *saved = json_object_new_object();
+		const bool cpu = pin.track.cpu >= 0;
+		json_object_object_add(saved, cpu ? "cpu" : "task", json_object_new_int(cpu ? pin.track.cpu : pin.track.pid));
+		if (pin.temporary)
+			json_object_object_add(saved, "temporary", json_object_new_boolean(true));
+		return saved;
+	};
+	if (json_object_is_type(streams, json_type_array)) {
+		for (size_t index = 0; index < json_object_array_length(streams); ++index) {
+			auto *stream = json_object_array_get_idx(streams, index);
+			const int streamId = plotId(json_object_object_get(stream, "stream id"));
+			if (!kshark_get_data_stream(kshark_ctx, streamId))
+				continue;
+			const auto plots = graph->_streamPlots.value(streamId);
+			json_object_object_add(stream, "CPUPlots", savePlots(plots._cpuList));
+			json_object_object_add(stream, "TaskPlots", savePlots(plots._taskList));
+			if (graph->pinnedTrackCount() == 1 && streamId == graph->_pins.first().track.stream)
+				json_object_object_add(stream, "PinnedTrack", savePin(graph->_pins.first()));
+			else
+				json_object_object_del(stream, "PinnedTrack");
+		}
+		if (graph->pinnedTrackCount() > 1) {
+			auto *pinned = json_object_new_array();
+			for (const auto &pin : qAsConst(graph->_pins)) {
+				auto *saved = savePin(pin);
+				json_object_object_add(saved, "stream id", json_object_new_int(pin.track.stream));
+				json_object_array_add(pinned, saved);
+			}
+			json_object_object_add(root, "PinnedTracks", pinned);
+		}
 	}
 
-	_saveComboPlots(graphs.glPtr());
-	json_object_object_add(KS_JSON_CAST(_config->conf_doc), "CpuTracksExpanded",
-			       json_object_new_boolean(graphs.glPtr()->cpuTracksExpanded()));
+	_saveComboPlots(graph);
+	json_object_object_add(root, "CpuTracksExpanded", json_object_new_boolean(graph->cpuTracksExpanded()));
 }
 
 /**
@@ -497,76 +694,62 @@ void KsSession::saveGraphs(kshark_context *kshark_ctx,
  *
  * @param kshark_ctx: Input location for context pointer.
  * @param graph: Input location for the reset KsGLWidget.
+ * @param loadedStreams: New stream IDs in the order of the saved recordings.
  */
-void KsSession::prepareGraphs(kshark_context *kshark_ctx, KsGLWidget *graph)
+void KsSession::prepareGraphs(kshark_context *kshark_ctx, KsGLWidget *graph, const QVector<int> &loadedStreams)
 {
-	const auto streamIds = KsUtils::getStreamIdList(kshark_ctx);
-	for (auto const &sd: streamIds) {
-		auto &plots = graph->_streamPlots[sd];
-		plots._cpuList = _getCPUPlots(sd);
-		plots._taskList = _getTaskPlots(sd);
+	graph->clearPinnedTrack();
+	auto *streams = sessionField(_config, KS_DSTREAMS_NAME);
+	if (json_object_is_type(streams, json_type_array) && size_t(loadedStreams.size()) == json_object_array_length(streams)) {
+		for (int index = 0; index < loadedStreams.size(); ++index) {
+			const int streamId = loadedStreams[index];
+			auto *saved = json_object_array_get_idx(streams, index);
+			auto *stream = kshark_get_data_stream(kshark_ctx, streamId);
+			if (!stream)
+				continue;
+			auto &plots = graph->_streamPlots[streamId];
+			plots._cpuList = loadPlots(saved, "CPUPlots");
+			plots._taskList = loadPlots(saved, "TaskPlots");
+		}
+
+		const auto restorePin = [&](int streamId, json_object *pin) {
+			if (!json_object_is_type(pin, json_type_object) || streamId < 0)
+				return false;
+			auto *stream = kshark_get_data_stream(kshark_ctx, streamId);
+			const auto plots = graph->_streamPlots.constFind(streamId);
+			if (!stream || plots == graph->_streamPlots.cend())
+				return false;
+			auto *cpuField = json_object_object_get(pin, "cpu");
+			auto *taskField = json_object_object_get(pin, "task");
+			const int cpu = plotId(cpuField), pid = plotId(taskField);
+			auto *temporaryField = json_object_object_get(pin, "temporary");
+			const bool temporary = json_object_is_type(temporaryField, json_type_boolean) && json_object_get_boolean(temporaryField);
+			const bool validCpu = !taskField && cpu >= 0 && cpu < stream->n_cpus && plots->_cpuList.contains(cpu);
+			const bool validTask = !cpuField && pid >= 0 && stream->tasks && kshark_hash_id_find(stream->tasks, pid) &&
+					       (plots->_taskList.contains(pid) || (pid > 0 && temporary));
+			return (validCpu || validTask) && graph->_setPinnedTrack(streamId, cpu, pid, validTask && temporary);
+		};
+		auto *pinned = sessionField(_config, "PinnedTracks");
+		if (json_object_is_type(pinned, json_type_array)) {
+			for (size_t index = 0; index < json_object_array_length(pinned) && graph->pinnedTrackCount() < KsGLWidget::MaxPinnedTracks; ++index) {
+				auto *pin = json_object_array_get_idx(pinned, index);
+				const int streamId = restoredStreamId(json_object_object_get(pin, "stream id"), streams, loadedStreams);
+				restorePin(streamId, pin);
+			}
+		} else if (!pinned) {
+			for (int index = 0; index < loadedStreams.size(); ++index) {
+				auto *saved = json_object_array_get_idx(streams, index);
+				if (restorePin(loadedStreams[index], json_object_object_get(saved, "PinnedTrack")) && graph->pinnedTrackCount() > 1) {
+					graph->clearPinnedTrack();
+					break;
+				}
+			}
+		}
 	}
 	graph->_comboPlots = _getComboPlots();
 	auto *expanded = sessionField(_config, "CpuTracksExpanded");
 	if (json_object_is_type(expanded, json_type_boolean))
 		graph->setCpuTracksExpanded(json_object_get_boolean(expanded), 0);
-}
-
-void KsSession::_savePlots(int sd, KsGLWidget *glw, bool cpu)
-{
-	kshark_config_doc *streamsConf = kshark_config_alloc(KS_CONFIG_JSON);
-	json_object *jallStreams, *jstream, *jstreamId, *jplots;
-	QVector<int> plotIds;
-	int nStreams;
-
-	if (cpu) {
-		plotIds = glw->_streamPlots[sd]._cpuList;
-	} else {
-		plotIds = glw->_streamPlots[sd]._taskList;
-	}
-
-	if (!kshark_config_doc_get(_config, "data streams", streamsConf) ||
-	    streamsConf->format != KS_CONFIG_JSON)
-		return;
-
-	jallStreams = KS_JSON_CAST(streamsConf->conf_doc);
-	if (json_object_get_type(jallStreams) != json_type_array)
-		return;
-
-	nStreams = json_object_array_length(jallStreams);
-	for (int i = 0; i < nStreams; ++i) {
-		jstream = json_object_array_get_idx(jallStreams, i);
-		if (json_object_object_get_ex(jstream, "stream id", &jstreamId) &&
-		    json_object_get_int(jstreamId) == sd)
-			break;
-
-		jstream = nullptr;
-	}
-
-	free(streamsConf);
-	if (!jstream)
-		return;
-
-	jplots = json_object_new_array();
-	for (int i = 0; i < plotIds.count(); ++i) {
-		json_object *jcpu = json_object_new_int(plotIds[i]);
-		json_object_array_put_idx(jplots, i, jcpu);
-	}
-
-	if (cpu)
-		json_object_object_add(jstream, "CPUPlots", jplots);
-	else
-		json_object_object_add(jstream, "TaskPlots", jplots);
-}
-
-void KsSession::_saveCPUPlots(int sd, KsGLWidget *glw)
-{
-	_savePlots(sd, glw, true);
-}
-
-void KsSession::_saveTaskPlots(int sd, KsGLWidget *glw)
-{
-	_savePlots(sd, glw, false);
 }
 
 void KsSession::_saveComboPlots(KsGLWidget *glw)
@@ -600,63 +783,6 @@ void KsSession::_saveComboPlots(KsGLWidget *glw)
 
 	combos->conf_doc = jcombos;
 	kshark_config_doc_add(_config, "ComboPlots", combos);
-}
-
-QVector<int> KsSession::_getPlots(int sd, bool cpu)
-{
-	kshark_config_doc *streamsConf = kshark_config_alloc(KS_CONFIG_JSON);
-	json_object *jallStreams, *jstream, *jstreamId, *jplots;
-	int nStreams, nPlots, id;
-	const char *plotKey;
-	QVector<int> plots;
-
-	if (!kshark_config_doc_get(_config, "data streams", streamsConf) ||
-	    streamsConf->format != KS_CONFIG_JSON)
-		return plots;
-
-	jallStreams = KS_JSON_CAST(streamsConf->conf_doc);
-	if (json_object_get_type(jallStreams) != json_type_array)
-		return plots;
-
-	nStreams = json_object_array_length(jallStreams);
-	for (int i = 0; i < nStreams; ++i) {
-		jstream = json_object_array_get_idx(jallStreams, i);
-		if (json_object_object_get_ex(jstream, "stream id", &jstreamId) &&
-		    json_object_get_int(jstreamId) == sd)
-			break;
-
-		jstream = nullptr;
-	}
-
-	if (!jstream)
-		return plots;
-
-	if (cpu)
-		plotKey = "CPUPlots";
-	else
-		plotKey = "TaskPlots";
-
-	if (!json_object_object_get_ex(jstream, plotKey, &jplots) ||
-	    json_object_get_type(jplots) != json_type_array)
-		return plots;
-
-	nPlots = json_object_array_length(jplots);
-	for (int i = 0; i < nPlots; ++i) {
-		id = json_object_get_int(json_object_array_get_idx(jplots, i));
-		plots.append(id);
-	}
-
-	return plots;
-}
-
-QVector<int> KsSession::_getCPUPlots(int sd)
-{
-	return _getPlots(sd, true);
-}
-
-QVector<int> KsSession::_getTaskPlots(int sd)
-{
-	return _getPlots(sd, false);
 }
 
 QVector<KsComboPlot> KsSession::_getComboPlots() const

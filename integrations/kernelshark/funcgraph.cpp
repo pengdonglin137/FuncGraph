@@ -1,13 +1,11 @@
 #include <algorithm>
 #include <cerrno>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
-#include <unistd.h>
 
 #include <QAbstractListModel>
 #include <QCache>
@@ -50,6 +48,7 @@
 #include "KsMainWindow.hpp"
 #include "libkshark-tepdata.h"
 #include "preset.hpp"
+#include "process.hpp"
 #include "report.hpp"
 
 #ifdef KS_HAS_FUNCGRAPH_BRIDGE
@@ -68,10 +67,10 @@ struct ReportDestination {
     bool replace = false;
 };
 
-class ReportJob : public QProcess {
+class ReportJob : public ProcessGroup {
 public:
     ReportJob(KsMainWindow *window, const ReportDestination &destination)
-        : QProcess(window), window(window), destination(destination),
+        : ProcessGroup(window), window(window), destination(destination),
           directory(destination.path.isEmpty() ? QDir::tempPath() + QStringLiteral("/funcgraph-kernelshark-XXXXXX")
               : QFileInfo(destination.path).absolutePath() + QStringLiteral("/.funcgraph-report-XXXXXX"))
     {
@@ -152,21 +151,7 @@ public:
         });
     }
 
-protected:
-    void setupChildProcess() override
-    {
-        if (::setsid() < 0)
-            ::_exit(126);
-    }
-
 private:
-    void stopProcess()
-    {
-        const auto pid = static_cast<pid_t>(processId());
-        if (pid <= 0 || ::kill(-pid, SIGKILL) != 0)
-            QProcess::kill();
-    }
-
     void setStage(const QString &text)
     {
         stage = text;
@@ -963,6 +948,13 @@ void analyzeTimeline(KsMainWindow *window, const TimelineReportScope &scope)
 {
     analyzeTrace(window, &scope);
 }
+
+#ifdef KS_FUNCGRAPH_ABI
+extern "C" const char *kshark_funcgraph_abi_v1()
+{
+    return KS_FUNCGRAPH_ABI;
+}
+#endif
 
 extern "C" void *KSHARK_MENU_PLUGIN_INITIALIZER(void *gui)
 {

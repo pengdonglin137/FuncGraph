@@ -112,7 +112,13 @@ if (Qt5Widgets_FOUND AND Qt5Network_FOUND AND TT_FONT_FILE)
 
     target_link_libraries(kshark-gui kshark-plot
                                      Qt5::Widgets
-                                     Qt5::Network)
+                                     Qt5::Network
+                                     ${CMAKE_DL_LIBS})
+
+    include("${KS_DIR}/build/FuncGraphAbi.cmake")
+    ks_funcgraph_abi("${KS_DIR}/src" funcgraph_abi)
+    set_property(SOURCE KsUtils.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+                 KS_FUNCGRAPH_ABI="${funcgraph_abi}")
 
 
     set_target_properties(kshark-gui PROPERTIES  SUFFIX ".so.${KS_VERSION_STRING}")

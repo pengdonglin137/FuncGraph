@@ -9,9 +9,14 @@
  *  @brief   KernelShark Utils.
  */
 
+#include <array>
+#include <dlfcn.h>
 #include <limits>
 #include <memory>
+#include <new>
+#include <vector>
 #include <QBitArray>
+#include <QRegularExpression>
 
 // KernelShark
 #include "libkshark-plugin.h"
@@ -20,6 +25,41 @@
 #include "KsWidgetsLib.hpp"
 
 namespace KsUtils {
+
+std::optional<int64_t> parseTraceTime(const QString &text, bool defaultSeconds)
+{
+	static const QRegularExpression timePattern(QStringLiteral(
+		R"(^([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))\s*(ns|us|µs|μs|ms|s)?$)"),
+		QRegularExpression::CaseInsensitiveOption);
+	const auto trimmed = text.trimmed();
+	if (trimmed.size() > 80)
+		return {};
+	const auto match = timePattern.match(trimmed);
+	if (!match.hasMatch())
+		return {};
+	const auto unit = match.captured(5).toLower();
+	const int digits = unit.isEmpty() ? (defaultSeconds ? 9 : 0) : unit == QStringLiteral("s") ? 9 :
+			   unit == QStringLiteral("ms") ? 6 : unit == QStringLiteral("ns") ? 0 : 3;
+	const quint64 scale = digits == 9 ? 1000000000 : digits == 6 ? 1000000 : digits == 3 ? 1000 : 1;
+	const auto whole = match.captured(2);
+	auto fraction = match.captured(3) + match.captured(4);
+	while (fraction.endsWith(QLatin1Char('0')))
+		fraction.chop(1);
+	if (fraction.size() > digits)
+		return {};
+	bool valid = true;
+	const quint64 integral = whole.isEmpty() ? 0 : whole.toULongLong(&valid);
+	const auto tail = fraction.leftJustified(digits, QLatin1Char('0')).toULongLong();
+	const bool negative = match.captured(1) == QStringLiteral("-");
+	constexpr auto maxTime = std::numeric_limits<int64_t>::max();
+	const quint64 limit = quint64(maxTime) + negative;
+	if (!valid || integral > (limit - tail) / scale)
+		return {};
+	const quint64 value = integral * scale + tail;
+	if (!negative)
+		return int64_t(value);
+	return value == limit ? std::numeric_limits<int64_t>::min() : -int64_t(value);
+}
 
 /**
  * @brief Get a sorted vector of CPU Ids associated with a given Data stream.
@@ -570,7 +610,8 @@ QMap<int, QVector<int>> parseTaskList(QString v_str)
 	for (auto const sd: streamIds) {
 		allPids = getPidList(sd);
 		for (auto const pid: allPids) {
-			name = kshark_comm_from_pid(sd, pid);
+			const std::unique_ptr<char, decltype(&free)> comm(kshark_comm_from_pid(sd, pid), free);
+			name = QString::fromUtf8(comm.get());
 			if (name.isEmpty())
 				continue;
 
@@ -616,7 +657,8 @@ QString taskPlotName(int sd, int pid)
 	if (!stream)
 		return {};
 
-	name = kshark_comm_from_pid(sd, pid);
+	const std::unique_ptr<char, decltype(&free)> comm(kshark_comm_from_pid(sd, pid), free);
+	name = QString::fromUtf8(comm.get());
 	name += "-";
 	name += QString("%1").arg(pid);
 
@@ -859,6 +901,11 @@ void KsDataStore::_freeData()
 	_rows = nullptr;
 	_dataSize = 0;
 	_eventCatalog = {};
+	_eventStreamRows.clear();
+	_taskRows.clear();
+	_eventStreamCpus.clear();
+	_eventStreamCpuRowCounts.clear();
+	_eventFilterKeys.reset();
 	_allTextRowsVisible = true;
 }
 
@@ -958,12 +1005,13 @@ void KsDataStore::_refreshVisibility(uint16_t changed, const kshark_cpu_visibili
 void KsDataStore::registerCPUCollections()
 {
 	_eventCatalog = {};
+	_eventStreamCpus.clear();
 	_allTextRowsVisible = true;
 	_registerCPUCollections(nullptr, true);
 }
 
 void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *changes,
-					  bool rebuildEventCatalog)
+					  bool rebuildEventCatalog, bool rowsReordered)
 {
 	kshark_context *kshark_ctx(nullptr);
 
@@ -971,64 +1019,168 @@ void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *c
 		return;
 
 	const auto streamIds = KsUtils::getStreamIdList(kshark_ctx);
+	const bool rebuildStreamRows = rebuildEventCatalog || rowsReordered;
+	constexpr int taskRangeLimit = 65536;
+	bool buildTaskRanges = rebuildStreamRows && _dataSize >= 100000;
+	if (rebuildStreamRows)
+		_taskRows.clear();
+	constexpr int compactIdLimit = 255;
+	constexpr size_t filterKeyBudget = 64 * 1024 * 1024;
+	constexpr ssize_t filterKeyLimit = filterKeyBudget / sizeof(quint32);
+	if (rebuildEventCatalog) {
+		_eventFilterKeys.reset();
+		const bool compact = _dataSize <= filterKeyLimit && kshark_ctx->stream_info.max_stream_id < compactIdLimit &&
+			std::all_of(streamIds.cbegin(), streamIds.cend(), [kshark_ctx](int stream) {
+				return kshark_ctx->stream[stream]->n_cpus <= compactIdLimit;
+			});
+		if (compact)
+			_eventFilterKeys.reset(new (std::nothrow) quint32[_dataSize]);
+	}
+	if (rebuildStreamRows)
+		_eventStreamRows.fill({}, kshark_ctx->stream_info.max_stream_id + 1);
 	const auto requiresIndex = [changes](int sd, int cpu) {
 		return !changes || (cpu < changes->streams[sd].count && changes->streams[sd].cpus[cpu]);
 	};
 	int targetCount = 0;
 	int totalCpus = 0;
+	if (rebuildEventCatalog) {
+		_eventStreamCpus.resize(_eventStreamRows.size());
+		_eventStreamCpuRowCounts.assign(_eventStreamRows.size(), {});
+	}
 	for (const int sd: streamIds) {
 		const int cpuCount = kshark_ctx->stream[sd]->n_cpus;
 		totalCpus += cpuCount;
+		if (rebuildEventCatalog)
+			_eventStreamCpuRowCounts[sd].resize(cpuCount);
 		if (changes)
 			for (int cpu = 0; cpu < cpuCount; ++cpu)
 				targetCount += requiresIndex(sd, cpu);
 	}
 	if (!changes)
 		targetCount = totalCpus;
-	if (!targetCount && !rebuildEventCatalog)
+	if (!targetCount && !rebuildStreamRows)
 		return;
 
-	QVector<QVector<QVector<size_t>>> indexes;
-	if (targetCount >= 4) {
+	std::vector<std::vector<std::vector<size_t>>> indexes;
+	const bool reusePackedKeys = changes && !rebuildStreamRows && _eventFilterKeys;
+	if (targetCount >= 4 || reusePackedKeys) {
 		indexes.resize(kshark_ctx->stream_info.max_stream_id + 1);
 		for (const int sd: streamIds)
 			indexes[sd].resize(kshark_ctx->stream[sd]->n_cpus);
 	}
 
-	if (rebuildEventCatalog || !indexes.isEmpty()) {
+	if (reusePackedKeys) {
+		constexpr int streamBits = 16;
+		constexpr int bucketCount = 1 << (32 - streamBits);
+		std::vector<std::vector<size_t> *> buckets(bucketCount, nullptr);
+		for (const int stream : streamIds) {
+			const auto &counts = _eventStreamCpuRowCounts[stream];
+			for (int cpu = 0; cpu < int(indexes[stream].size()); ++cpu) {
+				if (!requiresIndex(stream, cpu))
+					continue;
+				auto &rows = indexes[stream][cpu];
+				rows.reserve(counts[cpu]);
+				buckets[(cpu << (EventFilterCpuShift - streamBits)) | stream] = &rows;
+			}
+		}
+		const auto *keys = _eventFilterKeys.get();
+		for (ssize_t row = 0; row < _dataSize; ++row) {
+			if (auto *rows = buckets[keys[row] >> streamBits])
+				rows->push_back(row);
+		}
+	} else if (rebuildStreamRows || !indexes.empty()) {
 		constexpr int valueCount = std::numeric_limits<int16_t>::max() + 1;
-		QBitArray seenCpu(rebuildEventCatalog ? valueCount : 0);
+		constexpr int countStreamLimit = 32;
+		const bool countEvents = rebuildEventCatalog && streamIds.size() <= countStreamLimit &&
+					 _dataSize <= std::numeric_limits<int>::max();
+		std::vector<std::unique_ptr<int[]>> eventCounts(countEvents ? _eventStreamRows.size() : 0);
+		if (countEvents)
+			for (int stream : streamIds)
+				eventCounts[stream] = std::make_unique<int[]>(valueCount + 1);
+		std::array<quint8, valueCount> seenCpu{};
 		QHash<int, QBitArray> seenEvents;
 		QBitArray *streamEvents = nullptr;
 		int previousStream = -1, maxCpu = -1;
 		uint16_t textVisibility = KS_TEXT_VIEW_FILTER_MASK;
-		auto *const streams = indexes.isEmpty() ? nullptr : indexes.data();
+		auto *const streams = indexes.empty() ? nullptr : indexes.data();
+		auto *const streamRows = rebuildStreamRows ? _eventStreamRows.data() : nullptr;
+		auto *const streamCpuRows = rebuildEventCatalog ? _eventStreamCpuRowCounts.data() : nullptr;
+		auto *const filterKeys = rebuildStreamRows ? _eventFilterKeys.get() : nullptr;
+		const auto streamCount = _eventStreamRows.size();
 		const bool allCpus = targetCount == totalCpus;
+		quint64 lastTask = 0;
+		QPair<ssize_t, ssize_t> *lastTaskRows = nullptr;
 		for (ssize_t row = 0; row < _dataSize; ++row) {
 			const auto *entry = _rows[row];
 			const int sd = entry->stream_id, cpu = entry->cpu;
-			if (streams && sd >= 0 && sd < indexes.size() && cpu >= 0 && cpu < streams[sd].size() &&
+			if (filterKeys) {
+				const quint32 filterCpu = cpu < 0 ? compactIdLimit : cpu;
+				const quint32 filterStream = sd < 0 ? compactIdLimit : sd;
+				filterKeys[row] = (filterCpu << EventFilterCpuShift) | (filterStream << 16) | quint16(entry->event_id);
+			}
+			if (streams && sd >= 0 && size_t(sd) < indexes.size() && cpu >= 0 && size_t(cpu) < streams[sd].size() &&
 			    (allCpus || requiresIndex(sd, cpu)))
 				streams[sd][cpu].push_back(row);
+			if (streamRows && sd >= 0 && sd < streamCount) {
+				auto &range = streamRows[sd];
+				if (!range.second)
+					range.first = row;
+				range.second = row + 1;
+			}
+			if (buildTaskRanges && sd >= 0 && entry->pid >= 0) {
+				const auto task = _taskKey(sd, entry->pid);
+				if (!lastTaskRows || task != lastTask) {
+					auto found = _taskRows.find(task);
+					if (found == _taskRows.end()) {
+						if (_taskRows.size() >= taskRangeLimit) {
+							buildTaskRanges = false;
+							_taskRows.clear();
+							lastTaskRows = nullptr;
+						} else {
+							found = _taskRows.insert(task, {row, row + 1});
+						}
+					}
+					if (buildTaskRanges) {
+						lastTask = task;
+						lastTaskRows = &found.value();
+					}
+				}
+				if (lastTaskRows)
+					lastTaskRows->second = row + 1;
+			}
 
 			if (!rebuildEventCatalog)
 				continue;
 			textVisibility &= entry->visible;
 			if (cpu >= 0) {
-				seenCpu.setBit(cpu);
+				seenCpu[cpu] = 1;
 				maxCpu = std::max(maxCpu, cpu);
+				if (sd >= 0 && sd < streamCount && size_t(cpu) < streamCpuRows[sd].size())
+					++streamCpuRows[sd][cpu];
 			}
-			if (sd < 0 || entry->event_id < 0)
+			if (sd < 0)
 				continue;
-			if (sd != previousStream) {
-				previousStream = sd;
-				streamEvents = &seenEvents[sd];
-				if (streamEvents->isEmpty())
-					streamEvents->resize(valueCount);
+			const int event = entry->event_id;
+			if (countEvents) {
+				if (sd >= streamCount || !eventCounts[sd])
+					continue;
+				auto *counts = eventCounts[sd].get();
+				++counts[0];
+				if (event < 0 || ++counts[event + 1] != 1)
+					continue;
+			} else {
+				if (event < 0)
+					continue;
+				if (sd != previousStream) {
+					previousStream = sd;
+					streamEvents = &seenEvents[sd];
+					if (streamEvents->isEmpty())
+						streamEvents->resize(valueCount);
+				}
+				if (streamEvents->testBit(event))
+					continue;
+				streamEvents->setBit(event);
 			}
-			if (streamEvents->testBit(entry->event_id))
-				continue;
-			streamEvents->setBit(entry->event_id);
 			auto representative = *entry;
 			representative.visible |= KS_PLUGIN_UNTOUCHED_MASK;
 			char *name = kshark_get_event_name(&representative);
@@ -1038,28 +1190,40 @@ void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *c
 			}
 		}
 		for (int cpu = 0; cpu <= maxCpu; ++cpu)
-			if (seenCpu.testBit(cpu))
+			if (seenCpu[cpu])
 				_eventCatalog.cpus.append(cpu);
+		if (rebuildEventCatalog && maxCpu >= compactIdLimit)
+			_eventFilterKeys.reset();
 		if (rebuildEventCatalog)
 			_allTextRowsVisible = textVisibility != 0;
+		if (countEvents) {
+			_eventCatalog.streamCounts.resize(streamCount);
+			for (int stream : streamIds)
+				_eventCatalog.streamCounts[stream] = eventCounts[stream][0];
+			for (const auto &keys : std::as_const(_eventCatalog.types))
+				for (quint32 key : keys)
+					_eventCatalog.typeCounts.insert(key, eventCounts[key >> 16][(key & 0xffff) + 1]);
+		}
 	}
 
 	for (const int sd: streamIds) {
 		const int nCPUs = kshark_ctx->stream[sd]->n_cpus;
 		for (int cpu = 0; cpu < nCPUs; ++cpu) {
+			if (rebuildEventCatalog && _eventStreamCpuRowCounts[sd][cpu])
+				_eventStreamCpus[sd].append(cpu);
 			if (!requiresIndex(sd, cpu))
 				continue;
 			if (changes)
 				kshark_unregister_data_collection(&kshark_ctx->collections,
 								KsUtils::matchCPUVisible, sd, &cpu, 1);
-			if (indexes.isEmpty()) {
+			if (indexes.empty()) {
 				kshark_register_data_collection(kshark_ctx, _rows, _dataSize,
 								KsUtils::matchCPUVisible, sd, &cpu, 1, 0);
 			} else {
-				const auto &rows = indexes.at(sd).at(cpu);
+				const auto &rows = indexes[sd][cpu];
 				kshark_register_indexed_collection(kshark_ctx, _rows, _dataSize,
 								   KsUtils::matchCPUVisible, sd, &cpu, 1,
-								   rows.constData(), rows.size());
+								   rows.data(), rows.size());
 			}
 		}
 	}
@@ -1227,7 +1391,7 @@ void KsDataStore::setClockOffset(int sd, int64_t offset)
 
 	unregisterCPUCollections();
 	kshark_set_clock_offset(kshark_ctx, _rows, _dataSize, sd, offset);
-	_registerCPUCollections(nullptr);
+	_registerCPUCollections(nullptr, false, true);
 	emit updateWidgets(this);
 }
 
@@ -1375,6 +1539,18 @@ void KsPluginManager::_registerCtrlInterface(kshark_plugin_list *plugin)
 {
 	if (!plugin->handle || !plugin->ctrl_interface)
 		return;
+
+	if (qstrcmp(plugin->name, "funcgraph") == 0) {
+		using AbiProbe = const char *(*)();
+		const auto probe = reinterpret_cast<AbiProbe>(
+			dlsym(plugin->handle, "kshark_funcgraph_abi_v1"));
+		if (!probe || qstrcmp(probe(), KS_FUNCGRAPH_ABI) != 0) {
+			qWarning("Ignoring incompatible FuncGraph plugin: %s. "
+				 "Rebuild KernelShark and its plugin together with "
+				 "bash integrations/kernelshark/build.sh.", plugin->file);
+			return;
+		}
+	}
 
 	void *dialogPtr = plugin->ctrl_interface(parent());
 	if (dialogPtr) {

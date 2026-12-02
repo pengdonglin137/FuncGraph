@@ -58,6 +58,11 @@ struct kshark_entry {
 	/** The PID of the task the record was generated. */
 	int32_t		pid;
 
+#ifdef __LP64__
+	/** Original PID for verified trace-cmd entries, stored in the alignment gap before offset. */
+	int32_t		raw_pid;
+#endif
+
 	/** The offset into the trace file, used to find the record. */
 	int64_t		offset;
 
@@ -523,7 +528,8 @@ enum kshark_filter_masks {
 	 * Use this mask to check if the content of the entry has been accessed
 	 * by a plugin-defined function.
 	 */
-	KS_PLUGIN_UNTOUCHED_MASK	= 1 << 7
+	KS_PLUGIN_UNTOUCHED_MASK	= 1 << 7,
+	KS_RAW_EVENT_ID_VALID_MASK	= 1 << 8
 };
 
 /** Filter type identifier. */
@@ -810,6 +816,14 @@ kshark_add_collection_to_list(struct kshark_context *kshark_ctx,
 			      matching_condition_func cond,
 			      int sd, int *values, size_t n_val,
 			      size_t margin);
+
+struct kshark_entry_collection *
+kshark_add_collection_with_bounds(struct kshark_context *kshark_ctx,
+				  struct kshark_entry_collection **col_list,
+				  struct kshark_entry **data, size_t n_rows,
+				  matching_condition_func cond,
+				  int sd, int *values, size_t n_val,
+				  size_t margin, size_t match_begin, size_t match_end);
 
 struct kshark_entry_collection *
 kshark_register_data_collection(struct kshark_context *kshark_ctx,

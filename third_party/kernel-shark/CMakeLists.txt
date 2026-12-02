@@ -12,6 +12,7 @@ set(KS_VERSION_STRING ${KS_VERSION_MAJOR}.${KS_VERSION_MINOR}.${KS_VERSION_PATCH
 message("\n project: Kernel Shark: (version: ${KS_VERSION_STRING})\n")
 
 set(KS_DIR ${CMAKE_SOURCE_DIR})
+option(FG_REQUIRE_DESKTOP "Require the dependencies for the bundled FuncGraph desktop UI" OFF)
 
 execute_process(COMMAND bash "-c" "echo __LP64__ | ${CMAKE_C_COMPILER} -E -x c - | tail -n 1"
                 OUTPUT_VARIABLE __LP64__)
@@ -93,6 +94,26 @@ if (Qt5Widgets_FOUND)
 
 endif (Qt5Widgets_FOUND)
 
+if (FG_REQUIRE_DESKTOP)
+    set(FG_MISSING_DESKTOP_DEPS)
+    if (NOT Qt5Widgets_FOUND OR NOT Qt5Network_FOUND OR QT_VERSION_LESS_5_15)
+        list(APPEND FG_MISSING_DESKTOP_DEPS "Qt 5.15 (Widgets and Network)")
+    endif ()
+    if (NOT OPENGL_FOUND OR NOT TARGET OpenGL::GLU)
+        list(APPEND FG_MISSING_DESKTOP_DEPS "OpenGL and GLU development libraries")
+    endif ()
+    if (NOT TARGET GLUT::GLUT)
+        list(APPEND FG_MISSING_DESKTOP_DEPS "GLUT development library")
+    endif ()
+    if (NOT TT_FONT_FILE)
+        list(APPEND FG_MISSING_DESKTOP_DEPS "FreeSans font")
+    endif ()
+    if (FG_MISSING_DESKTOP_DEPS)
+        string(REPLACE ";" ", " FG_MISSING_DESKTOP_DEPS "${FG_MISSING_DESKTOP_DEPS}")
+        message(FATAL_ERROR "Cannot build the FuncGraph desktop UI. Missing: ${FG_MISSING_DESKTOP_DEPS}.")
+    endif ()
+endif ()
+
 find_package (Boost COMPONENTS unit_test_framework)
 
 set(LIBRARY_OUTPUT_PATH    "${PROJECT_BINARY_DIR}/lib")
@@ -154,7 +175,7 @@ if (Boost_FOUND)
 
     set(KS_TEST_DIR                      "${PROJECT_BINARY_DIR}/tests")
     enable_testing()
-    add_subdirectory(${KS_TEST_DIR})
+    add_subdirectory(tests)
 
 endif()
 
@@ -187,5 +208,10 @@ configure_file(${KS_DIR}/build/libkshark.pc.cmake
 
 configure_file(${KS_DIR}/bin/kshark-su-record
                ${EXECUTABLE_OUTPUT_PATH}/kshark-su-record COPYONLY)
+
+if (FG_REQUIRE_DESKTOP)
+    add_subdirectory("${KS_DIR}/../../integrations/kernelshark" "${PROJECT_BINARY_DIR}/funcgraph")
+    add_dependencies(${KS_APP_NAME} plugin-funcgraph)
+endif ()
 
 message("")

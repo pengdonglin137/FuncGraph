@@ -19,6 +19,8 @@ root, run `bash integrations/kernelshark/build.sh` to build both. Use
 `./fgreport kernelshark path/to/trace.dat` to run the result. The build uses
 `build/kernelshark/` for generated files and binaries. Use the FuncGraph build
 script rather than the standalone instructions in the upstream `README`.
+CI also builds the desktop UI and plugin from the Python source distribution,
+without a Git checkout or the old patch queue.
 
 To review local changes, export the commit above from a separate upstream clone
 into a scratch directory and compare it with this directory using

@@ -49,10 +49,24 @@ include scripts/uftrace_dist.py
 include third_party/versions.json third_party/check_pins.py third_party/README.md
 include integrations/kernelshark/CMakeLists.txt integrations/kernelshark/README.md integrations/kernelshark/funcgraph.cpp
 include integrations/kernelshark/calltree.cpp integrations/kernelshark/preset.hpp integrations/kernelshark/build.sh integrations/kernelshark/run.sh
-include integrations/kernelshark/report.hpp
-include integrations/kernelshark/tests/calltree_smoke.cpp integrations/kernelshark/tests/report_smoke.cpp
+include integrations/kernelshark/report.hpp integrations/kernelshark/process.hpp
+include integrations/kernelshark/range_analysis.cpp integrations/kernelshark/range_analysis.hpp
+include integrations/kernelshark/timeline.qrc integrations/kernelshark/symbol_label.hpp integrations/kernelshark/trace_time.hpp
+include integrations/kernelshark/inline_pixel_hits.hpp
+include integrations/kernelshark/package.sh integrations/kernelshark/preview-start.sh integrations/kernelshark/preview-guide.md
+recursive-include integrations/kernelshark/demo *.py *.c
+recursive-include integrations/kernelshark/tests *.cpp
+include third_party/kernel-shark/CMakeLists.txt third_party/kernel-shark/README third_party/kernel-shark/FUNCGRAPH.md
+include third_party/kernel-shark/bin/kshark-su-record
+recursive-include third_party/kernel-shark/LICENSES *
+recursive-include third_party/kernel-shark/icons CC_BY-4.0 *.svg *.png
+recursive-include third_party/kernel-shark/Documentation Makefile dox_config *.txt *.html *.svg *.jpg *.png
+recursive-include third_party/kernel-shark/build *.cmake *.sh
+recursive-include third_party/kernel-shark/src CMakeLists.txt *.c *.cpp *.h *.hpp
+recursive-include third_party/kernel-shark/examples CMakeLists.txt *.c *.cpp
+recursive-include third_party/kernel-shark/tests CMakeLists.txt *.c *.cpp *.sh
+exclude third_party/kernel-shark/src/KsCmakeDef.hpp
 recursive-include patches/uftrace *.md *.patch series
-recursive-include patches/kernelshark *.md *.patch series
 recursive-include patches/trace-cmd *.patch
 recursive-include tests *.py *.sh *.txt
 include tests/tracecmd_seek.c

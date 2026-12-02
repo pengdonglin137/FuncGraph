@@ -12,13 +12,20 @@
 #ifndef _KS_MAINWINDOW_H
 #define _KS_MAINWINDOW_H
 
+#include <optional>
+
 // Qt
+#include <QComboBox>
+#include <QHash>
 #include <QMainWindow>
 #include <QLocalServer>
 #include <QPointer>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QTabBar>
+#include <QTimer>
 #include <QToolButton>
+#include <QVector>
 
 // KernelShark
 #include "KsTraceViewer.hpp"
@@ -30,6 +37,7 @@
 
 class QListWidget;
 class QLabel;
+class QHBoxLayout;
 
 /**
  * The KsMainWindow class provides Main window for the KernelShark GUI.
@@ -112,6 +120,11 @@ public:
 
 	void addPluginMenu(QString place, pluginActionFunc action);
 
+#define KS_HAS_COMMAND_PALETTE 1
+	void registerPaletteCommand(QAction *action, const QString &area,
+				    const QString &keywords = {}, const QString &label = {},
+				    bool needsTrace = true);
+
 	/** Get the KsTraceGraph object. */
 	KsTraceGraph *graphPtr() {return &_graph;}
 
@@ -134,24 +147,61 @@ public:
 
 #define KS_HAS_TRACE_DETAILS 1
 #define KS_HAS_TRACE_DETAILS_GROW 1
-	void addTraceDetailsTab(QWidget *page, const QString &title);
+#define KS_HAS_TRACE_WORKSPACE_FOCUS 1
+#define KS_HAS_TRACE_DETAILS_SESSION_PAGE 1
+	void addTraceDetailsTab(QWidget *page, const QString &title, const QString &sessionKey = {});
+#define KS_HAS_ADAPTIVE_TRACE_DETAILS 1
+	void setTraceDetailsFillSpace(QWidget *page);
+#define KS_HAS_CAPPED_TRACE_DETAILS 1
+	void setTraceDetailsFillSpace(QWidget *page, int maximumPercent);
 	void showTraceDetailsTab(QWidget *page);
+#define KS_HAS_TIMELINE_DETAILS_RETURN 1
+	void showTraceDetailsFromTimeline(QWidget *page, bool focusPage = true);
 
 #define KS_HAS_TRACE_DETAILS_RETURN 1
 	void visitOriginalTraceRow(size_t row, QWidget *origin);
+	void visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport);
+	void visitAnalysisTraceRow(size_t row, QWidget *analysis);
+#define KS_HAS_TRACE_SLICE_EVENTS 1
+	void visitTraceSliceEvents(int64_t first, int64_t last);
+#define KS_HAS_TRACE_RANGE_EVENTS 1
+	void visitTraceRangeEvents(int64_t first, int64_t last, QWidget *origin = nullptr);
+#define KS_HAS_TRACE_TASK_SLICE_EVENTS 1
+	void visitTraceTaskSliceEvents(int64_t first, int64_t last, int stream, int pid);
 	void clearTraceDetailsReturn(QWidget *origin = nullptr);
 
 #define KS_HAS_RETURN_TO_EVENT 1
 #define KS_HAS_TRACE_DETAILS_KEYBOARD_RETURN 1
+#define KS_HAS_TRACE_DETAILS_LOCAL_BACK 1
+	void setTraceDetailsLocalBack(QWidget *page, QAction *action);
+#define KS_HAS_TRACE_DETAILS_COLUMN_ACTION 1
+	void setTraceDetailsColumnsAction(QWidget *page, const QString &key, QAction *action);
 	void offerReturnToEvent(size_t row, QWidget *destination);
+#define KS_HAS_EVENT_RETURN_SCROLL 1
+	struct EventScroll {
+		ssize_t top;
+		int horizontal;
+		int clippedPixels = 0;
+		int wideHorizontal = -1;
+	};
+	EventScroll eventScroll() const;
+	void offerReturnToEvent(size_t row, QWidget *destination, EventScroll scroll);
+#define KS_HAS_EVENT_FIELDS_RETURN 1
+	void offerReturnToEventFields(size_t row, QWidget *destination, EventScroll scroll,
+				      const KsTraceViewer::EventFieldsReading &fields);
 #define KS_HAS_TRACE_DETAILS_NAVIGATION 1
 #define KS_HAS_TRACE_DETAILS_ROW_RETURN 1
 	void offerReturnToTraceDetails(QWidget *origin, QWidget *destination, QWidget *focus, ssize_t row = -1);
+#define KS_HAS_TRACE_DETAILS_LINK_HISTORY 1
+	void showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus);
+	void showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus, ssize_t row);
 
 #define KS_HAS_START_PAGE_SESSION_RESTORE 1
 #define KS_HAS_SESSION_EXTENSIONS 1
 #define KS_HAS_TRACE_APPEND_NOTIFICATION 1
 #define KS_HAS_STARTUP_MODES 1
+#define KS_HAS_EVENT_LOCATE_VIEW_ORIGIN 1
+#define KS_HAS_EVENT_SCOPE_VIEW_ORIGIN 1
 
 signals:
 	void traceSessionSaving(QJsonObject &extensions);
@@ -162,6 +212,8 @@ signals:
 	void traceWindowClosing();
 	void traceRowRevealed(size_t row);
 	void traceRowRestored(size_t row);
+	void traceEventLocated(size_t row, int64_t previousMin, int64_t previousMax, int previousScroll);
+	void traceEventScopePanned(int64_t previousMin, int64_t previousMax, int previousScroll);
 
 protected:
 	bool eventFilter(QObject *object, QEvent *event) override;
@@ -170,6 +222,14 @@ protected:
 	void dropEvent(QDropEvent *event) override;
 
 private:
+	class WorkspaceSplitter : public QSplitter {
+	public:
+		using QSplitter::QSplitter;
+		void stepDivider(int delta);
+	protected:
+		QSplitterHandle *createHandle() override;
+	};
+
 	QStackedWidget	_workspace;
 	QWidget		_startPage;
 	QPushButton	*_startOpen = nullptr;
@@ -177,23 +237,82 @@ private:
 	QLabel		*_recentHint = nullptr;
 	QMenu		*_recentMenu = nullptr;
 	bool		_loadingTrace = false;
-	QSplitter	_splitter;
+	WorkspaceSplitter _splitter;
 	QWidget		_traceDetails;
 	QTabBar		_traceDetailsTabs;
-	QStackedWidget	_traceDetailsPages;
+	class DetailsPagePicker : public QComboBox {
+	public:
+		bool browsing() const { return _browsing; }
+
+	protected:
+		void keyPressEvent(QKeyEvent *event) override;
+		void wheelEvent(QWheelEvent *event) override;
+
+	private:
+		bool _browsing = false;
+	};
+	DetailsPagePicker _traceDetailsPicker;
+	QHBoxLayout	*_traceDetailsHeader = nullptr;
+	class TraceDetailsStack : public QStackedWidget {
+	public:
+		TraceDetailsStack();
+		QSize minimumSizeHint() const override;
+	};
+	TraceDetailsStack _traceDetailsPages;
 	QToolButton	_traceDetailsToggle;
+	QAction		_traceWorkspaceFocus;
+	struct PaletteCommand {
+		QPointer<QAction> action;
+		QString area, keywords, label;
+		bool needsTrace;
+	};
+	QVector<PaletteCommand> _paletteCommands;
+	QAction		_traceDetailsPreviousPage;
+	QAction		_traceDetailsNextPage;
 	QToolButton	_traceDetailsGrowButton;
 	QAction		_traceDetailsGrowAction;
+	QToolButton	_traceDetailsSideButton;
+	QAction		_traceDetailsSideAction;
 	QToolButton	_traceDetailsReturn;
 	QAction		_traceDetailsBack;
-	QPointer<QWidget> _traceReturnPage, _traceReturnDestination, _traceReturnFocus;
-	ssize_t		_traceReturnRow = -1;
-	int		_traceDetailsHeight = 0;
-	int		_traceDetailsAvailable = 0;
+	struct TraceDetailsReturn {
+		QPointer<QWidget> page, destination, focus;
+		ssize_t row;
+		std::optional<EventScroll> scroll;
+		std::optional<KsTraceViewer::EventFieldsReading> fields;
+		std::optional<bool> timelineWasCollapsed = {};
+	};
+	QVector<TraceDetailsReturn> _traceDetailsReturns;
+	QHash<QWidget *, QPointer<QAction>> _traceDetailsLocalBack;
+	struct TraceDetailsColumns {
+		QString key;
+		QPointer<QAction> action;
+	};
+	QHash<QWidget *, TraceDetailsColumns> _traceDetailsColumns;
+	QJsonObject _traceDetailsSessionColumns;
+	inline static const QList<int> defaultTraceDetailsSplit = {2, 1};
+	inline static constexpr double defaultTraceDetailsSidePercent = 38.0;
+	inline static constexpr auto traceDetailsFillSpaceProperty = "ksTraceDetailsFillSpace";
+	inline static constexpr auto traceDetailsSessionKeyProperty = "ksTraceDetailsSessionKey";
+	QList<int>	_traceDetailsSplit = defaultTraceDetailsSplit;
+	double		_traceDetailsSidePercent = defaultTraceDetailsSidePercent;
+	bool		_traceDetailsFitPending = false;
 	bool		_traceDetailsInitialized = false;
 	bool		_traceDetailsGrown = false;
-	void _offerTraceDetailsReturn(QWidget *page, QWidget *destination, QWidget *focus, ssize_t row = -1);
-	void _adaptTraceDetailsReturn(int availableWidth);
+	bool		_traceDetailsSessionLayout = false;
+	QTimer		_traceDetailsPreferenceWrite;
+	void _visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport, bool preserveEventOrigin);
+	void _visitTraceSliceEvents(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task);
+	void _focusEventsFromTimeline();
+	void _showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus,
+					bool preserveEventOrigin, ssize_t row = -1);
+	void _offerTraceDetailsReturn(QWidget *page, QWidget *destination, QWidget *focus, ssize_t row = -1,
+				     bool preserveEventOrigin = false, std::optional<EventScroll> scroll = {},
+				     std::optional<KsTraceViewer::EventFieldsReading> fields = {});
+	bool _trimTraceDetailsReturns(QWidget *page);
+	void _updateTraceDetailsReturn();
+	void _updateTraceDetailsBackShortcut();
+	void _adaptTraceDetailsHeader(int availableWidth);
 
 	/** GUI session. */
 	KsSession	_session;
@@ -281,6 +400,7 @@ private:
 	QString		_lastDataFilePath, _lastConfFilePath, _lastPluginFilePath;
 
 	QSettings	_settings;
+	QSettings	_workspacePreferences;
 
 	QMetaObject::Connection		_captureErrorConnection;
 
@@ -361,10 +481,33 @@ private:
 
 	void _splitterMoved(int pos, int index);
 	void _initTraceDetails();
+	void _loadTraceDetailsPreferences(bool defaultRight);
+	void _saveTraceDetailsPreferences();
+	void _flushTraceDetailsPreferences();
+	bool _fullTraceDetailsColumns(const QString &key) const;
+	void _restoreTraceDetailsColumns(const QJsonObject &columns = {});
+	void _restoreTraceDetailsPage(const QJsonObject &layout);
+	void _switchTraceWorkspaceFocus();
+	void _stepTraceDetailsPage(int step);
+	void _focusTraceDetailsPage();
+	void _focusTraceDetailsPage(QWidget *target);
+	void _focusChosenTraceDetailsPage(int index);
+	void _updateTraceDetailsPageActions();
+	void _resetTraceDetailsSplit();
 	void _setTraceDetailsExpanded(bool expanded);
 	void _setTraceDetailsGrown(bool grown);
 	void _updateTraceDetailsGrowControl(bool grown);
+	void _updateTraceDetailsPlacement();
+	int _traceDetailsExtent() const;
+	int _traceDetailsAvailable() const;
+	int _preferredTraceDetailsExtent(int available) const;
+	int _grownTraceDetailsExtent(int available) const;
 	int _regularTraceDetailsHeight(int available) const;
+	int _preferredTraceDetailsHeight(int available) const;
+	bool _traceDetailsFillsSpace() const;
+	int _traceDetailsFillLimit() const;
+	void _scheduleTraceDetailsSplit();
+	void _applyTraceDetailsSplit();
 	void showEvent(QShowEvent *event) override;
 	void closeEvent(QCloseEvent *event) override;
 
@@ -372,11 +515,13 @@ private:
 
 	void _createMenus();
 
+	void _showCommandPalette();
+
 	void _initCapture();
 
 	void _updateSession();
 
-	inline void _resizeEmpty() {resize(SCREEN_WIDTH * .5, FONT_HEIGHT * 27);}
+	void _resizeEmpty();
 
 	void _error(const QString &text,
 		    const QString &errCode,

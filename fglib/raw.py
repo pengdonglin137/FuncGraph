@@ -1,4 +1,4 @@
-"""Optional trace-cmd container decoding through a small, locally compiled bridge."""
+"""Optional trace-cmd container decoding through a small native bridge."""
 import atexit
 import os
 import shlex
@@ -24,6 +24,10 @@ class RawInputError(ValueError):
 def _helper():
     global _workspace, _executable
     if _executable is not None:
+        return _executable
+    bundled = os.path.join(PROJECT_DIR, 'build', 'kernelshark', 'bin', 'funcgraph-raw-decode')
+    if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
+        _executable = bundled
         return _executable
     try:
         subprocess.run(['pkg-config', '--atleast-version=1.5.0', 'libtracecmd'],

@@ -9,6 +9,8 @@
  *  @brief   Quick Context Menus for KernelShark.
  */
 
+#include <cstdlib>
+
 #include "KsQuickContextMenu.hpp"
 #include "KsTraceGraph.hpp"
 
@@ -47,6 +49,11 @@ KsQuickMarkerMenu::KsQuickMarkerMenu(KsDualMarkerSM *dm, QWidget *parent)
 KsQuickContextMenu::KsQuickContextMenu(KsDualMarkerSM *dm,
 				       KsDataStore *data, size_t row,
 				       QWidget *parent)
+: KsQuickContextMenu(dm, data, row, Content::Full, parent)
+{}
+
+KsQuickContextMenu::KsQuickContextMenu(KsDualMarkerSM *dm, KsDataStore *data, size_t row,
+				       Content content, QWidget *parent)
 : KsQuickMarkerMenu(dm, parent),
   _data(data),
   _row(row),
@@ -66,51 +73,61 @@ KsQuickContextMenu::KsQuickContextMenu(KsDualMarkerSM *dm,
   _removeTaskPlotAction(this),
   _clearAllFilters(this)
 {
-	typedef void (KsQuickContextMenu::*mfp)();
-	QString time, taskName, parentName, descr;
-	kshark_entry *entry = _data->rows()[_row];
-	kshark_context *kshark_ctx(nullptr);
-	kshark_data_stream *stream;
-	QStringList eventFields;
-	int pid, cpu, sd, ret;
-	KsTraceGraph *graphs;
-	int64_t fieldVal;
+	if (content == Content::Full) {
+		_populate(content);
+		return;
+	}
+	connect(this, &QMenu::aboutToShow, this, [this, content, populated = false]() mutable {
+		if (!populated) {
+			populated = true;
+			_populate(content);
+		}
+	});
+}
 
-	if (!parent || !_data)
+void KsQuickContextMenu::_populate(Content content)
+{
+	typedef void (KsQuickContextMenu::*mfp)();
+	QString taskName, descr;
+	kshark_context *kshark_ctx(nullptr);
+	auto *parent = parentWidget();
+	if (!parent || !_data || _row >= static_cast<size_t>(_data->size()))
 		return;
 
 	if (!kshark_instance(&kshark_ctx))
 		return;
 
-	taskName = kshark_get_task(entry);
-	pid = kshark_get_pid(entry);
-	cpu = entry->cpu;
-	sd = entry->stream_id;
-
-	stream = kshark_get_data_stream(kshark_ctx, sd);
-	if (!stream)
+	const auto *entry = _data->rows()[_row];
+	const int cpu = entry->cpu, sd = entry->stream_id;
+	if (!kshark_get_data_stream(kshark_ctx, sd))
 		return;
 
-	QString evtData("\t"), val;
-	eventFields =  KsUtils::getEventFieldsList(entry->stream_id,
-						   entry->event_id);
+	const auto name = [](char *text) {
+		const auto label = QString::fromLocal8Bit(text);
+		std::free(text);
+		return label;
+	};
+	taskName = name(kshark_get_task(entry));
+	const int pid = kshark_get_pid(entry);
+	const auto eventName = name(kshark_get_event_name(entry));
+	const auto parentName = QLatin1String(parent->metaObject()->className());
+	const bool tableTools = content == Content::EventTableTools;
+	const bool tableActions = tableTools || parentName == QLatin1String("KsTraceViewer");
 
-	for (auto const &field: eventFields) {
-		std::string buff = field.toStdString();
-		ret = kshark_read_event_field_int(entry, buff.c_str(), &fieldVal);
-		if (ret < 0)
-			continue;
-
-		evtData += field + ":  " + val.setNum(fieldVal) + "\n\t";
+	if (!tableTools) {
+		QString evtData("\t"), val;
+		const auto eventFields = KsUtils::getEventFieldsList(sd, entry->event_id);
+		for (const auto &field : eventFields) {
+			int64_t fieldVal = 0;
+			if (kshark_read_event_field_int(entry, field.toStdString().c_str(), &fieldVal) >= 0)
+				evtData += field + ":  " + val.setNum(fieldVal) + "\n\t";
+		}
+		addSection("Raw event");
+		_rawTime.setDefaultWidget(new QLabel(QString("\ttime:  %1 [ns]").arg(entry->ts)));
+		addAction(&_rawTime);
+		_rawEvent.setDefaultWidget(new QLabel(evtData));
+		addAction(&_rawEvent);
 	}
-
-	addSection("Raw event");
-	time = QString("\ttime:  %1 [ns]").arg(entry->ts);
-
-	_rawTime.setDefaultWidget(new QLabel(time));
-	addAction(&_rawTime);
-	_rawEvent.setDefaultWidget(new QLabel(evtData));
-	addAction(&_rawEvent);
 
 	auto lamAddAction = [this, &descr] (QAction *action, mfp mf) {
 		action->setText(descr);
@@ -121,9 +138,7 @@ KsQuickContextMenu::KsQuickContextMenu(KsDualMarkerSM *dm,
 		addAction(action);
 	};
 
-	parentName = parent->metaObject()->className();
-
-	addSection("Pointer filter menu");
+	addSection(tableTools ? tr("Native trace filters") : QStringLiteral("Pointer filter menu"));
 
 	descr = "Show task [";
 	descr += taskName;
@@ -140,16 +155,16 @@ KsQuickContextMenu::KsQuickContextMenu(KsDualMarkerSM *dm,
 	lamAddAction(&_hideTaskAction, &KsQuickContextMenu::_hideTask);
 
 	descr = "Show event [";
-	descr += kshark_get_event_name(entry);
+	descr += eventName;
 	descr += "] only";
 	lamAddAction(&_showEventAction, &KsQuickContextMenu::_showEvent);
 
 	descr = "Hide event [";
-	descr += kshark_get_event_name(entry);
+	descr += eventName;
 	descr += "]";
 	lamAddAction(&_hideEventAction, &KsQuickContextMenu::_hideEvent);
 
-	if (parentName == "KsTraceViewer") {
+	if (tableActions) {
 		descr = QString("Show CPU [%1] only").arg(cpu);
 		lamAddAction(&_showCPUAction, &KsQuickContextMenu::_showCPU);
 	}
@@ -157,12 +172,12 @@ KsQuickContextMenu::KsQuickContextMenu(KsDualMarkerSM *dm,
 	descr = QString("Hide CPU [%1]").arg(entry->cpu);
 	lamAddAction(&_hideCPUAction, &KsQuickContextMenu::_hideCPU);
 
-	descr = "Clear all filters";
+	descr = tableTools ? tr("Clear native filters") : QStringLiteral("Clear all filters");
 	lamAddAction(&_clearAllFilters, &KsQuickContextMenu::_clearFilters);
 
-	addSection("Pointer plot menu");
+	addSection(tableTools ? tr("Plots") : QStringLiteral("Pointer plot menu"));
 
-	if (parentName == "KsTraceViewer") {
+	if (tableActions) {
 		descr = "Add [";
 		descr += taskName;
 		descr += "-";
@@ -172,8 +187,7 @@ KsQuickContextMenu::KsQuickContextMenu(KsDualMarkerSM *dm,
 			     &KsQuickContextMenu::_addTaskPlot);
 	}
 
-	if (parentName == "KsTraceGraph" &&
-	    (graphs = dynamic_cast<KsTraceGraph *>(parent))) {
+	if (auto *graphs = parentName == QLatin1String("KsTraceGraph") ? qobject_cast<KsTraceGraph *>(parent) : nullptr) {
 		if (graphs->glPtr()->_streamPlots[sd]._taskList.contains(pid)) {
 			descr = "Remove [";
 			descr += taskName;
@@ -375,9 +389,7 @@ KsRmTaskPlotMenu::KsRmTaskPlotMenu(KsDualMarkerSM *dm, int sd, int pid,
 	QString descr;
 
 	descr = "Remove [ ";
-	descr += kshark_comm_from_pid(sd, pid);
-	descr += "-";
-	descr += QString("%1").arg(pid);
+	descr += KsUtils::taskPlotName(sd, pid);
 	descr += "] plot";
 	_removePlotAction.setText(descr);
 }

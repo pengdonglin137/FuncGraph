@@ -16,6 +16,8 @@
 #include <forward_list>
 #include <unordered_map>
 #include <string>
+#include <utility>
+#include <vector>
 
 // KernelShark
 #include "libkshark.h"
@@ -497,6 +499,15 @@ private:
 /** This class represents a KernelShark graph. */
 class Graph {
 public:
+	struct PlotBin {
+		int front, back, height;
+		Color color;
+		uint8_t mask;
+	};
+	using PlotBins = std::vector<PlotBin>;
+	using DenseCpuEvents = std::vector<std::pair<int, ssize_t>>;
+	static constexpr size_t DirectHoverRowLimit = 64;
+
 	Graph();
 
 	/*
@@ -533,6 +544,11 @@ public:
 	void setBinColorTablePtr(KsPlot::ColorTable *ct) {_binColors = ct;}
 
 	void fillCPUGraph(int sd, int cpu);
+	void fillCPUGraph(int sd, int cpu, DenseCpuEvents *hoverEvents);
+
+	PlotBins savePlotBins() const;
+
+	bool restorePlotBins(const PlotBins &bins);
 
 	void fillTaskGraph(int sd, int pid);
 

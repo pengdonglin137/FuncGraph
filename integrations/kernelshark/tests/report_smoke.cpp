@@ -27,6 +27,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QUrl>
 
@@ -155,6 +156,8 @@ int main(int argc, char **argv)
     const auto requestedPid = qEnvironmentVariableIntValue("FG_TEST_REPORT_PID", &hasPid);
     const bool pidInputMode = qEnvironmentVariableIntValue("FG_TEST_REPORT_PID_INPUT") != 0;
     const auto scopeMode = qEnvironmentVariable("FG_TEST_REPORT_SCOPE");
+    const bool toolbarReflow = qEnvironmentVariableIntValue("FG_TEST_REPORT_TOOLBAR_REFLOW") != 0;
+    require(!toolbarReflow || !scopeMode.isEmpty(), "Toolbar reflow test needs FG_TEST_REPORT_SCOPE");
     const auto scopeColor = qEnvironmentVariable("FG_TEST_REPORT_COLOR", "context");
     bool hasScopeCpu = false;
     const auto scopeCpu = qEnvironmentVariableIntValue("FG_TEST_REPORT_VIEW_CPU", &hasScopeCpu);
@@ -197,6 +200,7 @@ int main(int argc, char **argv)
         QString openingRange;
         QString focusIdentity;
         QString waitIdentity;
+        QMenu *reportMenu = nullptr;
 #if defined(KS_HAS_FUNCGRAPH_BRIDGE) && defined(KS_HAS_TASK_TRACK_EXTENSION)
         ssize_t markerA = -1, markerB = -1;
         int64_t left = 0, right = 0;
@@ -271,8 +275,18 @@ int main(int argc, char **argv)
             }
 #if defined(KS_HAS_EVENT_MENU_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
             if (!waitPhase.isEmpty()) {
-                require(data->size() == 4, "expected the four-event wait fixture");
-                constexpr ssize_t out = 0, wake = 2, resume = 3;
+                const ssize_t out = 0, resume = data->size() - 1;
+                ssize_t wake = -1;
+                for (ssize_t row = out + 1; row < resume; ++row) {
+                    char *rawName = kshark_get_event_name(data->rows()[row]);
+                    const auto name = QString::fromLocal8Bit(rawName);
+                    std::free(rawName);
+                    if (name.endsWith(QStringLiteral("sched_wakeup"))) {
+                        wake = row;
+                        break;
+                    }
+                }
+                require(wake >= 0, "expected an actual wakeup in the wait fixture");
                 const auto identity = [&](ssize_t row) {
                     const auto *entry = data->rows()[row];
                     return QStringLiteral("%1:%2").arg(entry->cpu).arg(entry->offset);
@@ -280,6 +294,11 @@ int main(int argc, char **argv)
                 const ssize_t selected = waitPhase == QStringLiteral("runnable") ? wake : out;
                 QMenu eventMenu;
                 window.viewPtr()->prepareEventContextMenu(&eventMenu, size_t(selected));
+                if (selected == out) {
+                    auto *switchMenu = eventMenu.findChild<QMenu *>(QStringLiteral("funcgraph-event-switch-menu"));
+                    if (switchMenu)
+                        switchMenu->aboutToShow();
+                }
                 auto *inspect = eventMenu.findChild<QAction *>(selected == out ? QStringLiteral("funcgraph-inspect-switch-out") :
                                                                                 QStringLiteral("funcgraph-inspect-wait"));
                 require(inspect, "wait inspection action is missing");
@@ -314,6 +333,51 @@ int main(int argc, char **argv)
                 require(!focusIdentity.isEmpty(), "fixture does not contain a call in the selected task");
             }
 #endif
+            if (toolbarReflow) {
+                auto *toolbar = window.findChild<QToolBar *>(QStringLiteral("funcgraph-timeline-toolbar"));
+                auto *reportButton = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-html-report-button"));
+                auto *view = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-view"));
+                auto *cpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
+                auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+                auto *coverage = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-coverage-button"));
+                require(toolbar && reportButton && view && view->menu() && cpu && find && coverage,
+                        "missing Timeline toolbar controls");
+                const auto fits = [toolbar](const QWidget *button) {
+                    return button && button->isVisible() && button->visibleRegion().contains(button->rect()) &&
+                           toolbar->rect().contains(QRect(button->mapTo(toolbar, QPoint()), button->size()));
+                };
+                const auto resize = [&](int width) {
+                    window.resize(width, 850);
+                    QApplication::processEvents();
+                    QApplication::processEvents();
+                };
+                constexpr int wide = 1720;
+                resize(wide);
+                if (!fits(reportButton))
+                    qWarning() << "Wide report toolbar" << toolbar->size() << toolbar->sizeHint() << "button"
+                               << reportButton->isVisible() << reportButton->geometry() << reportButton->sizeHint()
+                               << reportButton->visibleRegion();
+                require(fits(reportButton), "wide Timeline report button is missing");
+                resize(640);
+                require(window.width() < wide && fits(task) && fits(cpu) && fits(view) && fits(coverage) &&
+                        fits(toolbar->widgetForAction(find)) && !reportButton->isVisible() && analyze->isEnabled(),
+                        "narrow Timeline did not reserve room for its core controls and keep report available");
+                qInfo() << "PASS Timeline report toolbar reflow at" << window.width() << "logical pixels";
+                resize(wide);
+                require(fits(reportButton), "widening did not restore the directly accessible report button");
+                resize(640);
+                reportMenu = view->menu();
+                reportMenu->popup(view->mapToGlobal(view->rect().bottomLeft()));
+                require(reportMenu->isVisible() && reportMenu->actions().contains(analyze) && analyze->isEnabled(),
+                        "View menu did not expose the indexed HTML report action");
+                reportMenu->setActiveAction(analyze);
+                if (const auto screenshot = qEnvironmentVariable("FG_TEST_REPORT_TOOLBAR_SCREENSHOT"); !screenshot.isEmpty()) {
+                    QApplication::processEvents();
+                    const auto bounds = window.frameGeometry().united(reportMenu->frameGeometry());
+                    require(window.screen()->grabWindow(0, bounds.x(), bounds.y(), bounds.width(), bounds.height()).save(screenshot),
+                            "could not save the narrow HTML report menu screenshot");
+                }
+            }
             markerA = window.traceMarkers()->markerAPos();
             markerB = window.traceMarkers()->markerBPos();
             left = histogram->min;
@@ -607,7 +671,13 @@ int main(int argc, char **argv)
             generate->click();
         });
         openTimer.start();
-        analyze->trigger();
+        if (reportMenu) {
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(reportMenu, &enter);
+            require(!reportMenu->isVisible(), "choosing HTML report did not dismiss View");
+        } else {
+            analyze->trigger();
+        }
         const auto *process = window.findChild<QProcess *>(QStringLiteral("funcgraph-report-job"));
         require(process, "report process did not start");
         const auto arguments = process->arguments();
@@ -777,6 +847,8 @@ int main(int argc, char **argv)
             if (!waitIdentity.isEmpty()) {
                 require(document.contains(QByteArray("\"initial_wait\":[0,\"") + waitPhase.toUtf8() + "\"]"),
                         "selected wait phase did not resolve in the report");
+                if (const auto copy = qEnvironmentVariable("FG_TEST_REPORT_COPY_HTML"); !copy.isEmpty())
+                    require(QFile::copy(output, copy), "could not copy wait HTML for browser verification");
                 qInfo() << "PASS selected report wait:" << waitIdentity;
             }
             if (expectGzip)

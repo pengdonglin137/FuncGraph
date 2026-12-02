@@ -153,8 +153,14 @@ KsDualMarkerSM::KsDualMarkerSM(QWidget *parent)
 		l->setFrameStyle(QFrame::Panel | QFrame::Sunken);
 		l->setStyleSheet("QLabel {background-color : white; color : black}");
 		l->setTextInteractionFlags(Qt::TextSelectableByMouse);
-		l->setFixedWidth(FONT_WIDTH * 16);
 	}
+	_labelMA.setObjectName(QStringLiteral("trace-marker-a-time"));
+	_labelMB.setObjectName(QStringLiteral("trace-marker-b-time"));
+	_labelDelta.setObjectName(QStringLiteral("trace-marker-delta-time"));
+	_labelMA.setAccessibleName(tr("Marker A time in seconds"));
+	_labelMB.setAccessibleName(tr("Marker B time in seconds"));
+	_labelDelta.setAccessibleName(tr("Marker B minus marker A in seconds"));
+	setTimestampRange(0, 0);
 
 	styleSheetA = "background : " +
 		      _markA._color.name() +
@@ -285,6 +291,14 @@ void KsDualMarkerSM::placeInToolBar(QToolBar *markers, QToolBar *delta)
 	delta->addWidget(&_labelDelta);
 }
 
+void KsDualMarkerSM::setTimestampRange(int64_t first, int64_t last)
+{
+	const auto longest = KsUtils::timelineTimestampSample(first, last);
+	KsUtils::sizeTimeReadout(_labelMA, longest);
+	KsUtils::sizeTimeReadout(_labelMB, longest);
+	KsUtils::sizeTimeReadout(_labelDelta, KsUtils::timelineSeconds(uint64_t(last) - uint64_t(first), true));
+}
+
 /** Set the state of the Dual Marker State Machine. */
 void KsDualMarkerSM::setState(DualMarkerState st) {
 	if (st == _markState)
@@ -326,38 +340,11 @@ void KsDualMarkerSM::updateMarkers(const KsDataStore &data,
  */
 void KsDualMarkerSM::updateLabels()
 {
-	char separator(' ');
-	int precision(6); // 1 microsecond precision.
-
-	auto lamSetTimeLabel = [&precision, &separator] (QLabel &l, int64_t t) {
-		QString time = KsUtils::Ts2String(t, precision);
-		int i = time.indexOf('.') + 4;
-
-		/* Insert separators for milliseconds amd microseconds. */
-		while (i < time.size()) {
-			time.insert(i, separator);
-			i = i + 4;
-		}
-
-		l.setText(time);
-	};
-
-	// Marker A
-	if (_markA._isSet)
-		lamSetTimeLabel(_labelMA, _markA._ts);
-	else
-		_labelMA.clear();
-
-	// Marker B
-	if (_markB._isSet)
-		lamSetTimeLabel(_labelMB, _markB._ts);
-	else
-		_labelMB.clear();
-
-	// Delta
+	_labelMA.setText(_markA._isSet ? KsUtils::timelineTimestamp(_markA._ts) : QString());
+	_labelMB.setText(_markB._isSet ? KsUtils::timelineTimestamp(_markB._ts) : QString());
 	if (_markA._isSet && _markB._isSet) {
-		precision = 9; // 1 nanoseconds precision.
-		lamSetTimeLabel(_labelDelta, _markB._ts - _markA._ts);
+		const auto first = qMin(_markA._ts, _markB._ts), last = qMax(_markA._ts, _markB._ts);
+		_labelDelta.setText(KsUtils::timelineSeconds(uint64_t(last) - uint64_t(first), _markB._ts < _markA._ts));
 	} else {
 		_labelDelta.clear();
 	}

@@ -98,8 +98,14 @@ void ksmodel_jump_to(struct kshark_trace_histo *histo, int64_t ts);
 void ksmodel_zoom_out(struct kshark_trace_histo *histo,
 		      double r, int mark);
 
+bool ksmodel_can_zoom_out(const struct kshark_trace_histo *histo, double ratio, int mark);
+bool ksmodel_has_full_range(const struct kshark_trace_histo *histo);
+
 void ksmodel_zoom_in(struct kshark_trace_histo *histo,
 		     double r, int mark);
+
+void ksmodel_zoom_to_span(struct kshark_trace_histo *histo,
+			  int64_t span, int mark);
 
 ssize_t ksmodel_first_index_at_bin(struct kshark_trace_histo *histo, int bin);
 
@@ -185,6 +191,13 @@ static inline __int128 ksmodel_scaled_bin_offset(int64_t span, int bins, size_t 
 static inline bool ksmodel_can_zoom_in(const struct kshark_trace_histo *histo)
 {
 	return histo->n_bins && histo->max - histo->min > 1;
+}
+
+static inline bool ksmodel_can_shift(const struct kshark_trace_histo *histo, bool forward)
+{
+	return histo->data_size && histo->n_bins > 0 && histo->bin_count &&
+	       histo->bin_count[histo->n_bins + !forward] &&
+	       (forward ? histo->max < INT64_MAX : histo->min > INT64_MIN);
 }
 
 static inline int64_t ksmodel_time_to_bin(const struct kshark_trace_histo *histo,

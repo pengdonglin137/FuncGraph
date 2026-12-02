@@ -13,15 +13,21 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <pwd.h>
+#include <algorithm>
 #include <memory>
 
 // Qt
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDragEnterEvent>
+#include <QAbstractItemView>
 #include <QEventLoop>
 #include <QMenu>
 #include <QFileDialog>
+#include <QHash>
+#include <QHeaderView>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QLabel>
 #include <QListWidget>
@@ -29,10 +35,14 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPushButton>
+#include <QScreen>
 #include <QScopedValueRollback>
+#include <QSet>
+#include <QShortcut>
 #include <QStyledItemDelegate>
 #include <QThread>
 #include <QTimer>
+#include <QTreeWidget>
 
 // KernelShark
 #include "libkshark.h"
@@ -45,9 +55,26 @@ using namespace KsWidgetsLib;
 
 static constexpr int RecentTraceLimit = 8;
 static const auto RecentTraceKey = QStringLiteral("funcgraph/recentTraces");
+static const auto EventsStartVisibleKey = QStringLiteral("workspace/eventsStartVisible");
 
 namespace {
 constexpr int RecentTraceDirectoryRole = Qt::UserRole + 1;
+
+class WorkspaceDivider : public QSplitterHandle {
+public:
+	using QSplitterHandle::QSplitterHandle;
+
+protected:
+	void paintEvent(QPaintEvent *event) override
+	{
+		if (hasFocus()) {
+			QPainter painter(this);
+			painter.fillRect(rect(), palette().brush(QPalette::Highlight));
+		} else {
+			QSplitterHandle::paintEvent(event);
+		}
+	}
+};
 
 class RecentTraceDelegate : public QStyledItemDelegate {
 public:
@@ -165,10 +192,28 @@ void runTraceRead(QWidget *window, const QString &label, const std::function<voi
 }
 }
 
+QSplitterHandle *KsMainWindow::WorkspaceSplitter::createHandle()
+{
+	return new WorkspaceDivider(orientation(), this);
+}
+
+void KsMainWindow::WorkspaceSplitter::stepDivider(int delta)
+{
+	if (orientation() == Qt::Horizontal && isRightToLeft())
+		delta = -delta;
+	const int position = sizes().value(0);
+	const int target = closestLegalPosition(position + delta, 1);
+	if (target != position)
+		moveSplitter(target, 1);
+}
+
 /** Create KernelShark Main window. */
 KsMainWindow::KsMainWindow(QWidget *parent)
 : QMainWindow(parent),
   _splitter(Qt::Vertical, this),
+  _traceWorkspaceFocus(this),
+  _traceDetailsPreviousPage(this),
+  _traceDetailsNextPage(this),
   _data(this),
   _view(this),
   _graph(this),
@@ -204,10 +249,12 @@ KsMainWindow::KsMainWindow(QWidget *parent)
   _bugReportAction("Report a bug", this),
   _deselectShortcut(this),
   _settings(_getCacheDir() + "/setting.ini", QSettings::IniFormat),
+  _workspacePreferences(QSettings::IniFormat, QSettings::UserScope,
+			QStringLiteral("funcgraph"), QStringLiteral("kernelshark")),
   _workInProgress(this),
   _updateSessionSize(true)
 {
-	setWindowTitle("Kernel Shark");
+	setWindowTitle(QStringLiteral("FuncGraph"));
 	setAcceptDrops(true);
 	_createActions();
 	_createMenus();
@@ -259,7 +306,72 @@ KsMainWindow::KsMainWindow(QWidget *parent)
 
 	connect(&_view,		&KsTraceViewer::select,
 		&_graph,	&KsTraceGraph::markEntry);
-	connect(&_view, &KsTraceViewer::showInTimeline, this, &KsMainWindow::revealTraceRow);
+	connect(&_view, &KsTraceViewer::showInTimeline, this, [this](size_t row) {
+		if (_graph.isBusy() || row >= static_cast<size_t>(_data.size()))
+			return;
+		const auto *histo = _graph.glPtr()->model()->histo();
+		const int64_t previousMin = histo->min, previousMax = histo->max;
+		const int previousScroll = _graph.timelineScrollTop();
+		revealTraceRow(row);
+		emit traceEventLocated(row, previousMin, previousMax, previousScroll);
+	});
+	connect(&_view, &KsTraceViewer::panToMatchingEvent, this, [this](int64_t timestamp) {
+		if (_graph.isBusy())
+			return;
+		auto *model = _graph.glPtr()->model();
+		const auto *histo = model->histo();
+		const int64_t previousMin = histo->min, previousMax = histo->max;
+		const int previousScroll = _graph.timelineScrollTop();
+		model->jumpTo(timestamp);
+		if (histo->min == previousMin && histo->max == previousMax)
+			return;
+		_mState.updateMarkers(_data, _graph.glPtr());
+		emit traceEventScopePanned(previousMin, previousMax, previousScroll);
+	});
+	connect(&_view, &KsTraceViewer::filterVisibleTimeRequested, this, [this] {
+		if (_graph.isBusy())
+			return;
+		const auto *histogram = _graph.glPtr()->model()->histo();
+		if (histogram->n_bins)
+			_view.filterToTimelineWindow(histogram->min, histogram->max);
+	});
+	auto *eventTimeMenu = _view.eventTimeMenu();
+	eventTimeMenu->addSection(tr("For new recordings"));
+	auto *startVisible = eventTimeMenu->addAction(tr("Start with visible time"));
+	startVisible->setObjectName(QStringLiteral("trace-events-start-visible"));
+	startVisible->setCheckable(true);
+	startVisible->setToolTip(tr("For newly opened recordings, Events follows the timeline. The current recording and saved sessions keep their own time scope."));
+	connect(eventTimeMenu, &QMenu::aboutToShow, this, [this, startVisible] {
+		startVisible->setChecked(_workspacePreferences.value(EventsStartVisibleKey, true).toBool());
+	});
+	connect(startVisible, &QAction::triggered, this, [this](bool checked) {
+		_workspacePreferences.setValue(EventsStartVisibleKey, checked);
+		_workspacePreferences.sync();
+	});
+	connect(&_graph, &KsTraceGraph::browseVisibleEventsRequested, this,
+		[this](KsTraceGraph::VisibleEventsMode mode, int64_t first, int64_t last) {
+		if (_graph.isBusy() || _data.size() <= 0 || first > last)
+			return;
+		if (mode == KsTraceGraph::VisibleEventsMode::FixedRange) {
+			visitTraceRangeEvents(first, last);
+			return;
+		}
+		_view.followTimelineWindow();
+		_focusEventsFromTimeline();
+	});
+	connect(&_graph, &KsTraceGraph::browseTrackColumnRequested, this,
+		[this](int64_t first, int64_t last, int stream, int cpu, int pid) {
+		if (!_graph.isBusy() && _view.filterToTrackColumn(first, last, stream, cpu, pid))
+			_focusEventsFromTimeline();
+	});
+	auto *timelineModel = _graph.glPtr()->model();
+	connect(timelineModel, &QAbstractItemModel::modelReset, this, [this, timelineModel] {
+		const auto *histogram = timelineModel->histo();
+		if (histogram->n_bins && histogram->data_size)
+			_view.updateTimelineWindow(qMakePair(histogram->min, histogram->max));
+		else
+			_view.updateTimelineWindow(std::nullopt);
+	});
 
 	connect(&_view,		&KsTraceViewer::addTaskPlot,
 		&_graph,	&KsTraceGraph::addTaskPlot);
@@ -445,6 +557,8 @@ void KsMainWindow::_rememberTrace(const QString &path)
 void KsMainWindow::_showTraceWorkspace(bool hasTrace)
 {
 	_workspace.setCurrentWidget(hasTrace ? static_cast<QWidget *>(&_splitter) : &_startPage);
+	_traceWorkspaceFocus.setEnabled(hasTrace);
+	_updateTraceDetailsPageActions();
 	_initWorkspaceSplit();
 	if (!hasTrace)
 		_focusStartPage();
@@ -464,8 +578,35 @@ void KsMainWindow::_initTraceDetails()
 	_traceDetailsTabs.setAccessibleName(tr("Trace details tabs"));
 	_traceDetailsTabs.setExpanding(false);
 	_traceDetailsTabs.setDrawBase(false);
+	_traceDetailsTabs.installEventFilter(this);
+	_traceDetailsPicker.setObjectName(QStringLiteral("trace-details-picker"));
+	_traceDetailsPicker.setAccessibleName(tr("Trace details page"));
+	_traceDetailsPicker.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	_traceDetailsPicker.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	_traceDetailsPicker.hide();
 	_traceDetailsToggle.setObjectName(QStringLiteral("trace-details-toggle"));
 	_traceDetailsToggle.setText(tr("Hide details"));
+	_traceWorkspaceFocus.setObjectName(QStringLiteral("trace-workspace-focus"));
+	_traceWorkspaceFocus.setText(tr("Switch Focus: Timeline / Details"));
+	_traceWorkspaceFocus.setShortcuts({QKeySequence(Qt::Key_F6), QKeySequence(Qt::SHIFT | Qt::Key_F6)});
+	_traceWorkspaceFocus.setShortcutContext(Qt::WindowShortcut);
+	_traceWorkspaceFocus.setAutoRepeat(false);
+	_traceWorkspaceFocus.setEnabled(false);
+	addAction(&_traceWorkspaceFocus);
+	connect(&_traceWorkspaceFocus, &QAction::triggered, this, &KsMainWindow::_switchTraceWorkspaceFocus);
+	_traceDetailsPreviousPage.setText(tr("Previous Details Page"));
+	_traceDetailsPreviousPage.setShortcut(QKeySequence(Qt::CTRL | Qt::Key_PageUp));
+	_traceDetailsPreviousPage.setObjectName(QStringLiteral("trace-details-previous-page"));
+	_traceDetailsNextPage.setText(tr("Next Details Page"));
+	_traceDetailsNextPage.setShortcut(QKeySequence(Qt::CTRL | Qt::Key_PageDown));
+	_traceDetailsNextPage.setObjectName(QStringLiteral("trace-details-next-page"));
+	for (auto *action : {&_traceDetailsPreviousPage, &_traceDetailsNextPage}) {
+		action->setAutoRepeat(false);
+		action->setEnabled(false);
+		addAction(action);
+	}
+	connect(&_traceDetailsPreviousPage, &QAction::triggered, this, [this] { _stepTraceDetailsPage(-1); });
+	connect(&_traceDetailsNextPage, &QAction::triggered, this, [this] { _stepTraceDetailsPage(1); });
 	_traceDetailsGrowAction.setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
 	_traceDetailsGrowAction.setShortcutContext(Qt::WindowShortcut);
 	_traceDetailsGrowAction.setAutoRepeat(false);
@@ -475,6 +616,23 @@ void KsMainWindow::_initTraceDetails()
 	_traceDetailsGrowButton.setDefaultAction(&_traceDetailsGrowAction);
 	_traceDetailsGrowButton.setToolButtonStyle(Qt::ToolButtonIconOnly);
 	_traceDetailsGrowButton.setFocusPolicy(Qt::TabFocus);
+	_traceDetailsSideAction.setObjectName(QStringLiteral("trace-details-side-action"));
+	_traceDetailsSideAction.setText(tr("Details on the right"));
+	_traceDetailsSideAction.setCheckable(true);
+	_traceDetailsSideAction.setEnabled(false);
+	_traceDetailsSideAction.setIcon(style()->standardIcon(QStyle::SP_ArrowRight));
+	_traceDetailsSideButton.setObjectName(QStringLiteral("trace-details-side"));
+	_traceDetailsSideButton.setDefaultAction(&_traceDetailsSideAction);
+	_traceDetailsSideButton.setToolButtonStyle(Qt::ToolButtonIconOnly);
+	_traceDetailsSideButton.setFocusPolicy(Qt::TabFocus);
+	_traceDetailsSideButton.hide();
+	_traceDetailsPreferenceWrite.setInterval(180);
+	_traceDetailsPreferenceWrite.setSingleShot(true);
+	connect(&_traceDetailsPreferenceWrite, &QTimer::timeout, this, &KsMainWindow::_saveTraceDetailsPreferences);
+	connect(&_traceDetailsSideAction, &QAction::triggered, this, [this] {
+		_saveTraceDetailsPreferences();
+		_applyTraceDetailsSplit();
+	});
 	connect(&_traceDetailsGrowAction, &QAction::triggered, this, [this] {
 		_setTraceDetailsGrown(!_traceDetailsGrown);
 	});
@@ -487,43 +645,97 @@ void KsMainWindow::_initTraceDetails()
 	_traceDetailsBack.setAutoRepeat(false);
 	_traceDetailsBack.setEnabled(false);
 	addAction(&_traceDetailsBack);
-	connect(&_traceDetailsBack, &QAction::triggered, &_traceDetailsReturn, &QToolButton::click);
-	auto *header = new QHBoxLayout;
-	header->setContentsMargins(0, 0, 4, 0);
-	header->addWidget(&_traceDetailsTabs, 1, Qt::AlignBottom);
-	header->addWidget(&_traceDetailsReturn);
-	header->addWidget(&_traceDetailsGrowButton);
-	header->addWidget(&_traceDetailsToggle);
+	connect(&_traceDetailsBack, &QAction::triggered, this, [this] {
+		if (!_traceDetailsReturns.isEmpty() && _traceDetailsReturns.constLast().page) {
+			_traceDetailsReturn.click();
+		} else if (!_traceDetailsPages.isHidden()) {
+			const auto action = _traceDetailsLocalBack.value(_traceDetailsPages.currentWidget());
+			if (action && action->isEnabled())
+				action->trigger();
+		}
+	});
+	_traceDetailsHeader = new QHBoxLayout;
+	_traceDetailsHeader->setContentsMargins(0, 0, 4, 0);
+	_traceDetailsHeader->addWidget(&_traceDetailsTabs, 1, Qt::AlignBottom);
+	_traceDetailsHeader->addWidget(&_traceDetailsPicker, 1, Qt::AlignVCenter);
+	_traceDetailsHeader->addWidget(&_traceDetailsReturn);
+	_traceDetailsHeader->addWidget(&_traceDetailsGrowButton);
+	_traceDetailsHeader->addWidget(&_traceDetailsSideButton);
+	_traceDetailsHeader->addWidget(&_traceDetailsToggle);
 	auto *layout = new QVBoxLayout(&_traceDetails);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
-	layout->addLayout(header);
+	layout->addLayout(_traceDetailsHeader);
 	layout->addWidget(&_traceDetailsPages, 1);
 	_traceDetails.setObjectName(QStringLiteral("trace-details"));
-	addTraceDetailsTab(&_view, tr("Events"));
+	_traceDetails.installEventFilter(this);
+	addTraceDetailsTab(&_view, tr("Events"), QStringLiteral("events"));
+	setTraceDetailsColumnsAction(&_view, QStringLiteral("events"), _view.eventColumnsAction());
+	setTraceDetailsFillSpace(&_view, 50);
+	connect(this, &KsMainWindow::traceRowsLoaded, this, [this] {
+		if (_traceDetailsPages.currentWidget() == &_view && _traceDetailsFillsSpace())
+			_scheduleTraceDetailsSplit();
+	});
+	connect(&_view, &KsTraceViewer::eventToolbarHeightChanged, this, [this] {
+		if (_traceDetailsPages.currentWidget() == &_view)
+			_scheduleTraceDetailsSplit();
+	});
 	connect(&_traceDetailsTabs, &QTabBar::currentChanged, this, [this](int index) {
+		const auto *previous = _traceDetailsPages.currentWidget();
+		const auto *focus = focusWidget();
+		const bool transferFocus = previous && (focus == previous || previous->isAncestorOf(focus));
+		const QPointer<QWidget> page = _traceDetailsPages.widget(index);
+		const QPointer<QWidget> remembered = transferFocus && page ? page->focusWidget() : nullptr;
+		_traceDetailsPicker.setCurrentIndex(index);
 		_traceDetailsPages.setCurrentIndex(index);
-		if (_traceDetailsPages.currentWidget() != _traceReturnDestination)
+		if (!_traceDetailsReturns.isEmpty() && _traceDetailsPages.currentWidget() != _traceDetailsReturns.constLast().destination)
 			clearTraceDetailsReturn();
 		_setTraceDetailsExpanded(true);
+		_updateTraceDetailsBackShortcut();
+		_applyTraceDetailsSplit();
+		if (transferFocus && page && page == _traceDetailsPages.currentWidget())
+			_focusTraceDetailsPage(remembered);
+	});
+	connect(&_traceDetailsPicker, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+		_traceDetailsTabs.setCurrentIndex(index);
+		_setTraceDetailsExpanded(true);
+		if (!_traceDetailsPicker.browsing())
+			_focusChosenTraceDetailsPage(index);
 	});
 	connect(&_traceDetailsReturn, &QToolButton::clicked, this, [this] {
-		const auto page = _traceReturnPage, focus = _traceReturnFocus;
-		const auto row = _traceReturnRow;
-		clearTraceDetailsReturn();
-		if (!page || _traceDetailsPages.indexOf(page) < 0)
+		if (_traceDetailsReturns.isEmpty())
 			return;
+		const auto [page, destination, focus, row, scroll, fields, timelineWasCollapsed] = _traceDetailsReturns.takeLast();
+		if (!page || _traceDetailsPages.indexOf(page) < 0) {
+			clearTraceDetailsReturn();
+			return;
+		}
 		showTraceDetailsTab(page);
-		if (row >= 0 && row < _data.size()) {
+		_updateTraceDetailsReturn();
+		if (timelineWasCollapsed) {
+			if (*timelineWasCollapsed)
+				_setTraceDetailsExpanded(false);
+			_graph.glPtr()->setFocus(Qt::OtherFocusReason);
+			return;
+		}
+		if ((row >= 0 && row < _data.size()) || (row < 0 && scroll && page == &_view)) {
 			const bool changed = _view.originalSelectedRow() != row;
-			_view.revealRow(row);
-			if (changed)
+			if (changed && row < 0)
+				_view.clearSelection();
+			if (scroll)
+				_view.restoreReadingPosition(row, scroll->top, scroll->horizontal,
+							     scroll->clippedPixels, scroll->wideHorizontal);
+			else
+				_view.revealRow(row);
+			if (changed && row >= 0)
 				emit traceRowRestored(row);
 		}
-		if (focus && focus->isVisible() && focus->isEnabled())
+		if (focus && focus->isVisible() && focus->isEnabled() && focus->focusPolicy() != Qt::NoFocus)
 			focus->setFocus(Qt::OtherFocusReason);
 		else
-			_traceDetailsTabs.setFocus(Qt::OtherFocusReason);
+			_focusTraceDetailsPage();
+		if (fields && row >= 0 && row < _data.size())
+			_view.restoreEventFields(row, *fields);
 	});
 	connect(this, &KsMainWindow::traceRowsLoading, this, [this] {
 		clearTraceDetailsReturn();
@@ -538,20 +750,82 @@ void KsMainWindow::_initTraceDetails()
 			_setTraceDetailsExpanded(true);
 	});
 	connect(&_traceDetailsToggle, &QToolButton::clicked, this, [this] {
-		_setTraceDetailsExpanded(_traceDetailsPages.isHidden());
+		const bool opening = _traceDetailsPages.isHidden();
+		if (!opening && !_traceDetailsReturns.isEmpty() && _traceDetailsReturns.constLast().timelineWasCollapsed)
+			clearTraceDetailsReturn();
+		_setTraceDetailsExpanded(opening);
 	});
 	_splitter.addWidget(&_traceDetails);
 	_splitter.setChildrenCollapsible(false);
 	_splitter.setStretchFactor(0, 1);
 	_splitter.setStretchFactor(1, 1);
+	auto *divider = _splitter.handle(1);
+	divider->setObjectName(QStringLiteral("trace-workspace-divider"));
+	divider->setAccessibleName(tr("Timeline and details divider"));
+	divider->setFocusPolicy(Qt::TabFocus);
+	divider->installEventFilter(this);
+	setTabOrder(_graph.glPtr(), divider);
+	setTabOrder(divider, &_traceDetailsTabs);
+	setTabOrder(&_traceDetailsTabs, &_traceDetailsPicker);
+	connect(&_graph, &KsTraceGraph::fullTimelineHeightChanged, this, [this] {
+		if (_splitter.orientation() != Qt::Vertical || _traceDetailsPages.isHidden())
+			return;
+		if (_traceDetailsGrown || _traceDetailsFillsSpace())
+			_scheduleTraceDetailsSplit();
+		else
+			_traceDetailsGrowAction.setEnabled(_traceDetailsExtent() < _grownTraceDetailsExtent(_traceDetailsAvailable()));
+	});
 }
 
-void KsMainWindow::addTraceDetailsTab(QWidget *page, const QString &title)
+void KsMainWindow::addTraceDetailsTab(QWidget *page, const QString &title, const QString &sessionKey)
 {
 	if (_traceDetailsPages.indexOf(page) < 0) {
+		if (!sessionKey.isEmpty())
+			page->setProperty(traceDetailsSessionKeyProperty, sessionKey);
 		_traceDetailsPages.addWidget(page);
 		_traceDetailsTabs.addTab(title);
+		_traceDetailsPicker.addItem(title);
+		_updateTraceDetailsPageActions();
+		_adaptTraceDetailsHeader(width());
 	}
+}
+
+void KsMainWindow::setTraceDetailsLocalBack(QWidget *page, QAction *action)
+{
+	if (!action || _traceDetailsPages.indexOf(page) < 0)
+		return;
+	_traceDetailsLocalBack.insert(page, action);
+	connect(action, &QAction::changed, this, &KsMainWindow::_updateTraceDetailsBackShortcut, Qt::UniqueConnection);
+	_updateTraceDetailsBackShortcut();
+}
+
+void KsMainWindow::setTraceDetailsColumnsAction(QWidget *page, const QString &key, QAction *action)
+{
+	if (!action || _traceDetailsPages.indexOf(page) < 0)
+		return;
+	_traceDetailsColumns.insert(page, TraceDetailsColumns{key, action});
+	action->setChecked(_fullTraceDetailsColumns(key));
+	connect(action, &QAction::triggered, this, [this, key](bool full) {
+		if (_traceDetailsSessionLayout)
+			_traceDetailsSessionColumns.insert(key, full);
+		else
+			_workspacePreferences.setValue(QStringLiteral("workspace/detailsFullColumns/") + key, full);
+	});
+}
+
+void KsMainWindow::setTraceDetailsFillSpace(QWidget *page)
+{
+	setTraceDetailsFillSpace(page, 100);
+}
+
+void KsMainWindow::setTraceDetailsFillSpace(QWidget *page, int maximumPercent)
+{
+	const int limit = qBound(0, maximumPercent, 100);
+	if (_traceDetailsPages.indexOf(page) < 0 || page->property(traceDetailsFillSpaceProperty).toInt() == limit)
+		return;
+	page->setProperty(traceDetailsFillSpaceProperty, limit);
+	if (_traceDetailsPages.currentWidget() == page && !_traceDetailsPages.isHidden() && _traceDetailsSplit == defaultTraceDetailsSplit)
+		_scheduleTraceDetailsSplit();
 }
 
 void KsMainWindow::showTraceDetailsTab(QWidget *page)
@@ -563,20 +837,203 @@ void KsMainWindow::showTraceDetailsTab(QWidget *page)
 	_setTraceDetailsExpanded(true);
 }
 
+void KsMainWindow::showTraceDetailsFromTimeline(QWidget *page, bool focusPage)
+{
+	auto *origin = _traceDetailsPages.currentWidget();
+	if (!origin || _traceDetailsPages.indexOf(page) < 0)
+		return;
+	const bool collapsed = _traceDetailsPages.isHidden();
+	showTraceDetailsTab(page);
+	if (collapsed || origin != page) {
+		if (collapsed)
+			_traceDetailsReturns.clear();
+		_traceDetailsReturns.append({origin, page, _graph.glPtr(), -1, {}, {}, collapsed});
+		_updateTraceDetailsReturn();
+	}
+	if (focusPage)
+		_focusTraceDetailsPage();
+}
+
+void KsMainWindow::_switchTraceWorkspaceFocus()
+{
+	if (_loadingTrace || !_splitter.isVisible() || QApplication::activePopupWidget())
+		return;
+
+	if (_traceDetails.isAncestorOf(focusWidget())) {
+		_graph.glPtr()->setFocus(Qt::OtherFocusReason);
+		return;
+	}
+
+	_setTraceDetailsExpanded(true);
+	_focusTraceDetailsPage();
+}
+
+void KsMainWindow::_stepTraceDetailsPage(int step)
+{
+	const int count = _traceDetailsTabs.count();
+	if (count < 2 || _loadingTrace || !_splitter.isVisible() || QApplication::activePopupWidget())
+		return;
+
+	_traceDetailsTabs.setCurrentIndex((_traceDetailsTabs.currentIndex() + step + count) % count);
+}
+
+void KsMainWindow::_updateTraceDetailsPageActions()
+{
+	const bool enabled = _traceWorkspaceFocus.isEnabled() && _traceDetailsTabs.count() > 1;
+	_traceDetailsPreviousPage.setEnabled(enabled);
+	_traceDetailsNextPage.setEnabled(enabled);
+}
+
+void KsMainWindow::DetailsPagePicker::keyPressEvent(QKeyEvent *event)
+{
+	const bool popupOpen = view()->isVisible();
+	if (!popupOpen && event->modifiers() == Qt::NoModifier &&
+	    (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && currentIndex() >= 0) {
+		event->accept();
+		emit activated(currentIndex());
+		return;
+	}
+	const QScopedValueRollback<bool> browsing(_browsing, !popupOpen);
+	QComboBox::keyPressEvent(event);
+}
+
+void KsMainWindow::DetailsPagePicker::wheelEvent(QWheelEvent *event)
+{
+	event->ignore();
+}
+
+KsMainWindow::TraceDetailsStack::TraceDetailsStack()
+{
+	connect(this, &QStackedWidget::currentChanged, this, &QWidget::updateGeometry);
+}
+
+QSize KsMainWindow::TraceDetailsStack::minimumSizeHint() const
+{
+	auto hint = QStackedWidget::minimumSizeHint();
+	if (auto *page = currentWidget()) {
+		const auto margins = contentsMargins();
+		hint.setHeight(QWidgetItem(page).minimumSize().height() + margins.top() + margins.bottom());
+	}
+	return hint;
+}
+
+void KsMainWindow::_focusChosenTraceDetailsPage(int index)
+{
+	const QPointer<QWidget> page(_traceDetailsPages.widget(index)), origin(focusWidget());
+	if (!page)
+		return;
+	QTimer::singleShot(0, this, [this, page, origin] {
+		const auto *focus = focusWidget();
+		if (page && page == _traceDetailsPages.currentWidget() && page->isVisible() &&
+		    !QApplication::activePopupWidget() &&
+		    (focus == origin.data() || focus == &_traceDetailsTabs || focus == &_traceDetailsPicker))
+			_focusTraceDetailsPage();
+	});
+}
+
+void KsMainWindow::_focusTraceDetailsPage()
+{
+	auto *page = _traceDetailsPages.currentWidget();
+	_focusTraceDetailsPage(page ? page->focusWidget() : nullptr);
+}
+
+void KsMainWindow::_focusTraceDetailsPage(QWidget *target)
+{
+	auto *page = _traceDetailsPages.currentWidget();
+	const auto canFocus = [](const QWidget *widget) {
+		return widget && widget->isVisible() && widget->isEnabled() && widget->focusPolicy() != Qt::NoFocus;
+	};
+	if (!canFocus(target) && page)
+		target = page->focusProxy();
+	if (!canFocus(target) && page == &_view)
+		target = _view.eventTable();
+	if (!canFocus(target) && page) {
+		for (auto *candidate = page; ; candidate = candidate->nextInFocusChain()) {
+			if ((candidate == page || page->isAncestorOf(candidate)) && canFocus(candidate) &&
+			    (candidate->focusPolicy() & Qt::TabFocus)) {
+				target = candidate;
+				break;
+			}
+			if (candidate->nextInFocusChain() == page)
+				break;
+		}
+	}
+	if (!canFocus(target))
+		target = _traceDetailsPicker.isVisible() ? static_cast<QWidget *>(&_traceDetailsPicker) : &_traceDetailsTabs;
+	target->setFocus(Qt::OtherFocusReason);
+}
+
 void KsMainWindow::visitOriginalTraceRow(size_t row, QWidget *origin)
+{
+	visitOriginalTraceRow(row, origin, true);
+}
+
+void KsMainWindow::visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport)
+{
+	_visitOriginalTraceRow(row, origin, moveViewport, false);
+}
+
+void KsMainWindow::visitAnalysisTraceRow(size_t row, QWidget *analysis)
+{
+	_visitOriginalTraceRow(row, analysis, false, true);
+}
+
+void KsMainWindow::visitTraceSliceEvents(int64_t first, int64_t last)
+{
+	_visitTraceSliceEvents(first, last, {});
+}
+
+void KsMainWindow::visitTraceRangeEvents(int64_t first, int64_t last, QWidget *origin)
+{
+	if (_data.size() <= 0 || first > last || _graph.isBusy())
+		return;
+	_view.filterToTimelineWindow(first, last);
+	if (!_view.isVisible()) {
+		if (origin && origin->isVisible())
+			showLinkedTraceDetailsTab(origin, &_view, QApplication::focusWidget());
+		else
+			showTraceDetailsFromTimeline(&_view);
+	}
+	_view.eventTable()->setFocus(Qt::OtherFocusReason);
+}
+
+void KsMainWindow::_focusEventsFromTimeline()
+{
+	if (!_view.isVisible())
+		showTraceDetailsFromTimeline(&_view);
+	_view.eventTable()->setFocus(Qt::OtherFocusReason);
+}
+
+void KsMainWindow::visitTraceTaskSliceEvents(int64_t first, int64_t last, int stream, int pid)
+{
+	if (stream >= 0 && pid > 0)
+		_visitTraceSliceEvents(first, last, qMakePair(stream, pid));
+}
+
+void KsMainWindow::_visitTraceSliceEvents(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task)
+{
+	if (_data.size() <= 0 || first > last || _graph.isBusy())
+		return;
+	auto *origin = _traceDetailsPages.currentWidget();
+	if (_traceDetailsPages.isHidden())
+		showTraceDetailsFromTimeline(&_view);
+	else if (origin != &_view)
+		showLinkedTraceDetailsTab(origin, &_view, QApplication::focusWidget());
+	else
+		showTraceDetailsTab(&_view);
+	_view.filterToSlice(first, last, task);
+	_view.eventTable()->setFocus(Qt::OtherFocusReason);
+}
+
+void KsMainWindow::_visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport, bool preserveEventOrigin)
 {
 	if (_data.size() <= 0 || row >= static_cast<size_t>(_data.size()))
 		return;
-	clearTraceDetailsReturn();
-	const int index = _traceDetailsPages.indexOf(origin);
-	if (index >= 0 && origin != &_view && origin == _traceDetailsPages.currentWidget()) {
-		auto *focus = QApplication::focusWidget();
-		if (focus && focus != origin && !origin->isAncestorOf(focus))
-			focus = nullptr;
-		_offerTraceDetailsReturn(origin, &_view, focus);
-	}
-	showTraceDetailsTab(&_view);
-	revealTraceRow(row);
+	_showLinkedTraceDetailsTab(origin, &_view, QApplication::focusWidget(), preserveEventOrigin);
+	if (moveViewport)
+		revealTraceRow(row);
+	else
+		selectTraceRow(row);
 	_view.eventTable()->setFocus(Qt::OtherFocusReason);
 }
 
@@ -587,55 +1044,336 @@ void KsMainWindow::offerReturnToEvent(size_t row, QWidget *destination)
 		_offerTraceDetailsReturn(&_view, destination, _view.eventTable(), row);
 }
 
+KsMainWindow::EventScroll KsMainWindow::eventScroll() const
+{
+	const auto position = _view.readingPosition();
+	return {_data.rowOf(position.top), position.horizontal, position.clippedPixels, position.wideHorizontal};
+}
+
+void KsMainWindow::offerReturnToEvent(size_t row, QWidget *destination, EventScroll scroll)
+{
+	if (destination && destination != &_view && destination == _traceDetailsPages.currentWidget() &&
+	    _data.size() > 0 && row < static_cast<size_t>(_data.size()))
+		_offerTraceDetailsReturn(&_view, destination, _view.eventTable(), row, false, scroll);
+}
+
+void KsMainWindow::offerReturnToEventFields(size_t row, QWidget *destination, EventScroll scroll,
+					   const KsTraceViewer::EventFieldsReading &fields)
+{
+	if (destination && destination != &_view && destination == _traceDetailsPages.currentWidget() &&
+	    _data.size() > 0 && row < static_cast<size_t>(_data.size()))
+		_offerTraceDetailsReturn(&_view, destination, _view.eventTable(), row, false, scroll, fields);
+}
+
 void KsMainWindow::offerReturnToTraceDetails(QWidget *origin, QWidget *destination, QWidget *focus, ssize_t row)
 {
 	if (!origin || !destination || origin == destination ||
 	    destination != _traceDetailsPages.currentWidget() || _traceDetailsPages.indexOf(origin) < 0)
 		return;
 
-	if (focus && focus != origin && !origin->isAncestorOf(focus))
-		focus = nullptr;
 	_offerTraceDetailsReturn(origin, destination, focus, row);
 }
 
-void KsMainWindow::_offerTraceDetailsReturn(QWidget *page, QWidget *destination, QWidget *focus, ssize_t row)
+void KsMainWindow::showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus)
 {
-	_traceReturnPage = page;
-	_traceReturnDestination = destination;
-	_traceReturnFocus = focus;
-	_traceReturnRow = row;
-	const auto label = tr("Back to %1").arg(_traceDetailsTabs.tabText(_traceDetailsPages.indexOf(page)));
+	showLinkedTraceDetailsTab(origin, destination, focus, -1);
+}
+
+void KsMainWindow::showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus, ssize_t row)
+{
+	_showLinkedTraceDetailsTab(origin, destination, focus, false, row);
+}
+
+void KsMainWindow::_showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus,
+					      bool preserveEventOrigin, ssize_t row)
+{
+	if (_traceDetailsPages.indexOf(destination) < 0)
+		return;
+	if (origin && origin != destination && origin == _traceDetailsPages.currentWidget()) {
+		if (origin == &_view && row < 0)
+			_offerTraceDetailsReturn(origin, destination, focus, _view.originalSelectedRow(),
+						 preserveEventOrigin, eventScroll());
+		else
+			_offerTraceDetailsReturn(origin, destination, focus, row, preserveEventOrigin);
+	} else {
+		clearTraceDetailsReturn();
+	}
+	showTraceDetailsTab(destination);
+}
+
+void KsMainWindow::_offerTraceDetailsReturn(QWidget *page, QWidget *destination, QWidget *focus, ssize_t row,
+					   bool preserveEventOrigin, std::optional<EventScroll> scroll,
+					   std::optional<KsTraceViewer::EventFieldsReading> fields)
+{
+	if (!focus || (focus != page && !page->isAncestorOf(focus)))
+		focus = page->focusWidget();
+	if (!_traceDetailsReturns.isEmpty() && _traceDetailsReturns.constLast().destination != page)
+		_traceDetailsReturns.clear();
+	const bool exactEventReturn = preserveEventOrigin && destination == &_view &&
+		std::any_of(_traceDetailsReturns.cbegin(), _traceDetailsReturns.cend(), [this](const auto &link) {
+			return link.page == &_view && (link.row >= 0 || link.scroll.has_value());
+		});
+	if (!exactEventReturn)
+		_trimTraceDetailsReturns(destination);
+	_traceDetailsReturns.append({page, destination, focus, row, scroll, fields});
+	_updateTraceDetailsReturn();
+}
+
+bool KsMainWindow::_trimTraceDetailsReturns(QWidget *page)
+{
+	for (int index = 0; index < _traceDetailsReturns.size(); ++index) {
+		if (_traceDetailsReturns.at(index).page == page && !_traceDetailsReturns.at(index).timelineWasCollapsed) {
+			_traceDetailsReturns.remove(0, index + 1);
+			return true;
+		}
+	}
+	return false;
+}
+
+void KsMainWindow::_updateTraceDetailsReturn()
+{
+	_updateTraceDetailsBackShortcut();
+	const auto page = _traceDetailsReturns.isEmpty() ? QPointer<QWidget>() : _traceDetailsReturns.constLast().page;
+	if (!page) {
+		_traceDetailsReturn.hide();
+		_adaptTraceDetailsHeader(width());
+		return;
+	}
+	const auto &back = _traceDetailsReturns.constLast();
+	const auto label = back.timelineWasCollapsed ? tr("Back to Timeline") : back.fields ? tr("Back to event fields") :
+		tr("Back to %1").arg(_traceDetailsTabs.tabText(_traceDetailsPages.indexOf(page)));
 	_traceDetailsReturn.setText(label);
 	_traceDetailsReturn.setAccessibleName(label);
 	_traceDetailsReturn.setToolTip(tr("%1 (%2)").arg(label, _traceDetailsBack.shortcut().toString(QKeySequence::NativeText)));
-	_adaptTraceDetailsReturn(width());
 	_traceDetailsReturn.show();
-	_traceDetailsBack.setEnabled(true);
+	_adaptTraceDetailsHeader(width());
+}
+
+void KsMainWindow::_updateTraceDetailsBackShortcut()
+{
+	const auto action = _traceDetailsLocalBack.value(_traceDetailsPages.currentWidget());
+	_traceDetailsBack.setEnabled((!_traceDetailsReturns.isEmpty() && _traceDetailsReturns.constLast().page) ||
+				     (!_traceDetailsPages.isHidden() && action && action->isEnabled()));
 }
 
 void KsMainWindow::clearTraceDetailsReturn(QWidget *origin)
 {
-	if (origin && origin != _traceReturnPage)
-		return;
-	_traceReturnPage.clear();
-	_traceReturnDestination.clear();
-	_traceReturnFocus.clear();
-	_traceReturnRow = -1;
-	_traceDetailsBack.setEnabled(false);
-	_traceDetailsReturn.hide();
+	if (origin) {
+		if (!_trimTraceDetailsReturns(origin))
+			return;
+	} else {
+		_traceDetailsReturns.clear();
+	}
+	_updateTraceDetailsReturn();
 }
 
 int KsMainWindow::_regularTraceDetailsHeight(int available) const
 {
-	return _traceDetailsAvailable > 0
-		? qBound(0, qRound(double(_traceDetailsHeight) * available / _traceDetailsAvailable), available)
-		: available / 3;
+	const double timeline = _traceDetailsSplit[0], details = _traceDetailsSplit[1];
+	return qRound(available * details / (timeline + details));
+}
+
+void KsMainWindow::_loadTraceDetailsPreferences(bool defaultRight)
+{
+	_workspacePreferences.sync();
+	const auto bottom = _workspacePreferences.value(QStringLiteral("workspace/detailsBottomSplit")).toList();
+	_traceDetailsSplit = defaultTraceDetailsSplit;
+	if (bottom.size() == 2 && bottom[0].toInt() > 0 && bottom[1].toInt() > 0)
+		_traceDetailsSplit = {bottom[0].toInt(), bottom[1].toInt()};
+	_traceDetailsSidePercent = qBound(1.0, _workspacePreferences.value(QStringLiteral("workspace/detailsRightPercent"),
+								  defaultTraceDetailsSidePercent).toDouble(), 99.0);
+	_traceDetailsSideAction.setChecked(_workspacePreferences.value(QStringLiteral("workspace/detailsRight"), defaultRight).toBool());
+}
+
+void KsMainWindow::_saveTraceDetailsPreferences()
+{
+	_traceDetailsPreferenceWrite.stop();
+	if (_traceDetailsSessionLayout)
+		return;
+	_workspacePreferences.setValue(QStringLiteral("workspace/detailsRight"), _traceDetailsSideAction.isChecked());
+	_workspacePreferences.setValue(QStringLiteral("workspace/detailsRightPercent"), _traceDetailsSidePercent);
+	_workspacePreferences.setValue(QStringLiteral("workspace/detailsBottomSplit"),
+				       QVariantList{_traceDetailsSplit[0], _traceDetailsSplit[1]});
+}
+
+void KsMainWindow::_flushTraceDetailsPreferences()
+{
+	if (_traceDetailsPreferenceWrite.isActive())
+		_saveTraceDetailsPreferences();
+}
+
+bool KsMainWindow::_fullTraceDetailsColumns(const QString &key) const
+{
+	const auto saved = _traceDetailsSessionColumns.value(key);
+	return saved.isBool() ? saved.toBool() :
+		_workspacePreferences.value(QStringLiteral("workspace/detailsFullColumns/") + key, false).toBool();
+}
+
+void KsMainWindow::_restoreTraceDetailsColumns(const QJsonObject &columns)
+{
+	_traceDetailsSessionColumns = columns;
+	for (const auto &settings : std::as_const(_traceDetailsColumns))
+		if (settings.action)
+			settings.action->setChecked(_fullTraceDetailsColumns(settings.key));
+}
+
+void KsMainWindow::_restoreTraceDetailsPage(const QJsonObject &layout)
+{
+	const auto key = layout.value(QStringLiteral("activePage")).toString();
+	int index = _traceDetailsPages.indexOf(&_view);
+	if (!key.isEmpty()) {
+		for (int page = 0; page < _traceDetailsPages.count(); ++page) {
+			if (_traceDetailsPages.widget(page)->property(traceDetailsSessionKeyProperty).toString() == key) {
+				index = page;
+				break;
+			}
+		}
+	}
+	clearTraceDetailsReturn();
+	const bool expanded = layout.value(QStringLiteral("expanded")).toBool(true);
+	if (!expanded)
+		_setTraceDetailsExpanded(false);
+	const QSignalBlocker tabSignals(&_traceDetailsTabs);
+	_traceDetailsTabs.setCurrentIndex(index);
+	_traceDetailsPicker.setCurrentIndex(index);
+	_traceDetailsPages.setCurrentIndex(index);
+	_updateTraceDetailsBackShortcut();
+	if (expanded && _traceDetailsPages.isHidden())
+		_setTraceDetailsExpanded(true);
+	else
+		_applyTraceDetailsSplit();
+}
+
+bool KsMainWindow::_traceDetailsFillsSpace() const
+{
+	return _splitter.orientation() == Qt::Vertical && _traceDetailsFillLimit() > 0;
+}
+
+int KsMainWindow::_traceDetailsFillLimit() const
+{
+	const auto *page = _traceDetailsPages.currentWidget();
+	return page && !_traceDetailsPages.isHidden() && _traceDetailsSplit == defaultTraceDetailsSplit ?
+	       page->property(traceDetailsFillSpaceProperty).toInt() : 0;
+}
+
+int KsMainWindow::_preferredTraceDetailsHeight(int available) const
+{
+	const bool showingEvents = _traceDetailsPages.currentWidget() == &_view;
+	const int header = _traceDetailsHeader->sizeHint().height();
+	const int minimum = showingEvents ? header + _view.detailsMinimumHeight() : 0;
+	const int regular = qMax(_regularTraceDetailsHeight(available), minimum);
+	const int fullTimeline = _graph.fullTimelineHeight();
+	const int limit = _traceDetailsFillLimit();
+	if (limit <= 0)
+		return regular;
+	int preferred = regular;
+	if (fullTimeline > 0)
+		preferred = qMin(available - fullTimeline, available * limit / 100);
+	else if (showingEvents && _graph.showsCollapsedCpuHint())
+		preferred = _grownTraceDetailsExtent(available);
+	if (preferred > regular && showingEvents) {
+		preferred = qMin(preferred, header + _view.unfilteredTableHeight(preferred - header));
+	}
+	return qMax(regular, preferred);
+}
+
+void KsMainWindow::_scheduleTraceDetailsSplit()
+{
+	if (_traceDetailsFitPending)
+		return;
+	_traceDetailsFitPending = true;
+	QTimer::singleShot(0, this, [this] {
+		_traceDetailsFitPending = false;
+		_applyTraceDetailsSplit();
+	});
+}
+
+void KsMainWindow::_applyTraceDetailsSplit()
+{
+	if (!_traceDetailsInitialized || _workspace.currentWidget() != &_splitter)
+		return;
+	_updateTraceDetailsPlacement();
+	_adaptTraceDetailsHeader(width());
+	if (_traceDetailsPages.isHidden()) {
+		_traceDetails.setMaximumHeight(_traceDetails.sizeHint().height());
+		return;
+	}
+
+	const int available = _traceDetailsAvailable();
+	const int preferred = _preferredTraceDetailsExtent(available);
+	const int grown = _grownTraceDetailsExtent(available);
+	const int extent = _traceDetailsGrown ? qMax(preferred, grown) : preferred;
+	if (_traceDetailsExtent() != extent)
+		_splitter.setSizes({available - extent, extent});
+	_traceDetailsGrowAction.setEnabled(_traceDetailsGrown || _traceDetailsExtent() < grown);
+}
+
+void KsMainWindow::_updateTraceDetailsPlacement()
+{
+	const int graphMinimum = qMax(_graph.minimumWidth(), _graph.minimumSizeHint().width());
+	const int detailsMinimum = qMax(_traceDetails.minimumWidth(), _traceDetails.minimumSizeHint().width());
+	const bool shortWindow = height() <= qMax(580, fontMetrics().height() * 30);
+	const int minimum = qMax(shortWindow ? 960 : 1200,
+				 graphMinimum + detailsMinimum + _splitter.handleWidth() + 120);
+	const bool canPlaceBeside = width() >= minimum;
+	const bool expanded = !_traceDetailsPages.isHidden();
+	const bool requested = _traceDetailsSideAction.isChecked();
+	const bool side = requested && canPlaceBeside && expanded;
+	const auto orientation = side ? Qt::Horizontal : Qt::Vertical;
+	if (_splitter.orientation() != orientation) {
+		_splitter.setOrientation(orientation);
+		_updateTraceDetailsGrowControl(false);
+	}
+	const auto hint = side ? tr("Left/Right to resize · Shift for fine adjustment · Home to reset") :
+		tr("Up/Down to resize · Shift for fine adjustment · Home to reset");
+	auto *divider = _splitter.handle(1);
+	if (divider->accessibleDescription() != hint) {
+		divider->setAccessibleDescription(hint);
+		divider->setToolTip(tr("Drag to resize · Double-click to reset\n%1").arg(hint));
+	}
+	_traceDetailsSideAction.setEnabled(canPlaceBeside || requested);
+	_traceDetailsSideButton.setVisible(canPlaceBeside && expanded);
+	const auto label = requested ? tr("Move details below the timeline") : tr("Move details to the right");
+	if (_traceDetailsSideButton.accessibleName() != label) {
+		_traceDetailsSideAction.setIcon(style()->standardIcon(requested ? QStyle::SP_ArrowDown : QStyle::SP_ArrowRight));
+		_traceDetailsSideAction.setToolTip(label);
+		_traceDetailsSideButton.setAccessibleName(label);
+	}
+}
+
+int KsMainWindow::_traceDetailsExtent() const
+{
+	return _splitter.orientation() == Qt::Horizontal ? _traceDetails.width() : _traceDetails.height();
+}
+
+int KsMainWindow::_traceDetailsAvailable() const
+{
+	const int total = _splitter.orientation() == Qt::Horizontal ? _splitter.width() : _splitter.height();
+	return qMax(0, total - _splitter.handleWidth());
+}
+
+int KsMainWindow::_preferredTraceDetailsExtent(int available) const
+{
+	return _splitter.orientation() == Qt::Horizontal ? qRound(available * (_traceDetailsSidePercent / 100.0)) :
+		_preferredTraceDetailsHeight(available);
+}
+
+int KsMainWindow::_grownTraceDetailsExtent(int available) const
+{
+	const int regular = available * 3 / 5;
+	if (_splitter.orientation() == Qt::Horizontal)
+		return regular;
+
+	const int fullTimeline = _graph.fullTimelineHeight();
+	const int target = fullTimeline > 0 ? qMax(regular, available - fullTimeline) : regular;
+	return qMin(target, qMax(0, available - _graph.minimumHeight()));
 }
 
 void KsMainWindow::_updateTraceDetailsGrowControl(bool grown)
 {
 	_traceDetailsGrown = grown;
-	const auto text = grown ? tr("Restore details height") : tr("Expand details");
+	const auto text = grown ? (_splitter.orientation() == Qt::Horizontal ? tr("Restore details width") :
+		tr("Restore details height")) : tr("Expand details");
 	_traceDetailsGrowAction.setText(text);
 	_traceDetailsGrowAction.setToolTip(tr("%1 (%2)").arg(text,
 		_traceDetailsGrowAction.shortcut().toString(QKeySequence::NativeText)));
@@ -649,18 +1387,28 @@ void KsMainWindow::_setTraceDetailsGrown(bool grown)
 	if (!_traceDetailsPages.isVisible() || grown == _traceDetailsGrown)
 		return;
 
-	const int available = qMax(0, _splitter.height() - _splitter.handleWidth());
-	const int previous = _traceDetails.height();
-	const int height = grown ? available * 3 / 5 : _regularTraceDetailsHeight(available);
-	if (grown) {
-		if (previous >= height)
-			return;
-		_traceDetailsHeight = previous;
-		_traceDetailsAvailable = available;
-		_session.saveSplitterSize(_splitter);
-	}
-	_splitter.setSizes({available - height, height});
-	_updateTraceDetailsGrowControl(grown && _traceDetails.height() > previous);
+	const int available = _traceDetailsAvailable();
+	const int previous = _traceDetailsExtent();
+	const int preferred = _preferredTraceDetailsExtent(available);
+	const int grownExtent = _grownTraceDetailsExtent(available);
+	const int extent = grown ? qMax(preferred, grownExtent) : preferred;
+	if (grown && previous >= extent)
+		return;
+
+	_splitter.setSizes({available - extent, extent});
+	_updateTraceDetailsGrowControl(grown && _traceDetailsExtent() > previous);
+	_traceDetailsGrowAction.setEnabled(_traceDetailsGrown || _traceDetailsExtent() < grownExtent);
+}
+
+void KsMainWindow::_resetTraceDetailsSplit()
+{
+	if (_splitter.orientation() == Qt::Horizontal)
+		_traceDetailsSidePercent = defaultTraceDetailsSidePercent;
+	else
+		_traceDetailsSplit = defaultTraceDetailsSplit;
+	_saveTraceDetailsPreferences();
+	_updateTraceDetailsGrowControl(false);
+	_applyTraceDetailsSplit();
 }
 
 void KsMainWindow::_setTraceDetailsExpanded(bool expanded)
@@ -668,24 +1416,27 @@ void KsMainWindow::_setTraceDetailsExpanded(bool expanded)
 	if (expanded == !_traceDetailsPages.isHidden())
 		return;
 
-	const int available = qMax(0, _splitter.height() - _splitter.handleWidth());
-	if (!expanded && !_traceDetailsGrown) {
-		_traceDetailsHeight = _traceDetails.height();
-		_traceDetailsAvailable = available;
-	}
+	auto *divider = _splitter.handle(1);
+	const bool returnFocus = !expanded && (_traceDetails.isAncestorOf(focusWidget()) || divider->hasFocus());
+	divider->setFocusPolicy(expanded ? Qt::TabFocus : Qt::NoFocus);
 	_traceDetailsPages.setVisible(expanded);
+	_updateTraceDetailsBackShortcut();
 	_traceDetailsGrowAction.setEnabled(expanded);
 	_traceDetailsGrowButton.setVisible(expanded);
 	_traceDetailsToggle.setText(expanded ? tr("Hide details") : tr("Show details"));
 	if (expanded) {
 		_traceDetails.setMaximumHeight(QWIDGETSIZE_MAX);
-		const int height = _regularTraceDetailsHeight(available);
-		_splitter.setSizes({available - height, height});
+		_applyTraceDetailsSplit();
 	} else {
+		_updateTraceDetailsPlacement();
+		_adaptTraceDetailsHeader(width());
+		const int available = _traceDetailsAvailable();
 		_updateTraceDetailsGrowControl(false);
 		const int header = _traceDetails.sizeHint().height();
 		_traceDetails.setMaximumHeight(header);
 		_splitter.setSizes({available - header, header});
+		if (returnFocus)
+			_graph.glPtr()->setFocus(Qt::OtherFocusReason);
 	}
 }
 
@@ -707,15 +1458,14 @@ void KsMainWindow::_initWorkspaceSplit()
 {
 	if (!_traceDetailsInitialized && isVisible() && _workspace.currentWidget() == &_splitter) {
 		_traceDetailsInitialized = true;
-		const int available = qMax(0, _splitter.height() - _splitter.handleWidth());
-		const int detailsHeight = available / 3;
-		_splitter.setSizes({available - detailsHeight, detailsHeight});
+		_applyTraceDetailsSplit();
 	}
 }
 
 /** Destroy KernelShark Main window. */
 KsMainWindow::~KsMainWindow()
 {
+	_flushTraceDetailsPreferences();
 	kshark_context *kshark_ctx(nullptr);
 	const auto file = _data.size() > 0 ? lastSessionFile() : QString();
 
@@ -813,21 +1563,46 @@ void KsMainWindow::setTaskPlots(int sd, QVector<int> pids)
 void KsMainWindow::resizeEvent(QResizeEvent* event)
 {
 	QMainWindow::resizeEvent(event);
-	_adaptTraceDetailsReturn(event->size().width());
+	_applyTraceDetailsSplit();
 
-	if (_updateSessionSize) {
+	if (_updateSessionSize)
 		_session.saveMainWindowSize(*this);
-		if (!_traceDetailsPages.isHidden() && !_traceDetailsGrown)
-			_session.saveSplitterSize(_splitter);
-	}
 }
 
-void KsMainWindow::_adaptTraceDetailsReturn(int availableWidth)
+void KsMainWindow::_adaptTraceDetailsHeader(int availableWidth)
 {
-	const int em = fontMetrics().horizontalAdvance(QLatin1Char('M'));
-	const auto style = availableWidth < qMax(600, em * 44) ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon;
-	if (_traceDetailsReturn.toolButtonStyle() != style)
-		_traceDetailsReturn.setToolButtonStyle(style);
+	if (!_traceDetailsHeader)
+		return;
+	if (_splitter.orientation() == Qt::Horizontal)
+		availableWidth = _traceDetails.width();
+	const auto margins = _traceDetailsHeader->contentsMargins();
+	int pageWidth = availableWidth - margins.left() - margins.right();
+	const int spacing = _traceDetailsHeader->spacing();
+	for (auto *button : {&_traceDetailsGrowButton, &_traceDetailsSideButton, &_traceDetailsToggle})
+		if (!button->isHidden())
+			pageWidth -= button->sizeHint().width() + spacing;
+	const int tabsWidth = _traceDetailsTabs.sizeHint().width();
+	if (!_traceDetailsReturn.isHidden()) {
+		pageWidth -= spacing;
+		if (_traceDetailsReturn.toolButtonStyle() == Qt::ToolButtonTextBesideIcon ||
+		    tabsWidth + _traceDetailsReturn.sizeHint().width() <= pageWidth)
+			_traceDetailsReturn.setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		if (tabsWidth + _traceDetailsReturn.sizeHint().width() > pageWidth)
+			_traceDetailsReturn.setToolButtonStyle(Qt::ToolButtonIconOnly);
+		pageWidth -= _traceDetailsReturn.sizeHint().width();
+	}
+	const bool compact = tabsWidth > pageWidth;
+	if (compact == !_traceDetailsPicker.isHidden())
+		return;
+	auto *outgoing = compact ? static_cast<QWidget *>(&_traceDetailsTabs) : &_traceDetailsPicker;
+	auto *incoming = compact ? static_cast<QWidget *>(&_traceDetailsPicker) : &_traceDetailsTabs;
+	const bool moveFocus = outgoing->hasFocus();
+	incoming->show();
+	if (moveFocus)
+		incoming->setFocus(Qt::OtherFocusReason);
+	outgoing->hide();
+	if (_traceDetailsPages.isHidden())
+		_traceDetails.setMaximumHeight(_traceDetails.sizeHint().height());
 }
 
 void KsMainWindow::_createActions()
@@ -973,6 +1748,52 @@ void KsMainWindow::_createMenus()
 	_recentMenu->setObjectName(QStringLiteral("trace-open-recent"));
 	_recentMenu->setToolTipsVisible(true);
 	file->addAction(&_appendAction);
+	auto *recordingPaths = file->addMenu(tr("Copy Recording Path"));
+	recordingPaths->setObjectName(QStringLiteral("trace-recording-paths"));
+	recordingPaths->setToolTipsVisible(true);
+	recordingPaths->setEnabled(false);
+	connect(this, &KsMainWindow::traceRowsLoaded, recordingPaths, [this, recordingPaths] {
+		QStringList paths;
+		QSet<QString> seen;
+		QHash<QString, int> names;
+		kshark_context *context = nullptr;
+		if (_data.size() > 0 && kshark_instance(&context)) {
+			for (const auto id : KsUtils::getStreamIdList(context)) {
+				const auto *stream = kshark_get_data_stream(context, id);
+				if (!stream || !stream->file || !*stream->file)
+					continue;
+				const QFileInfo info(QString::fromLocal8Bit(stream->file));
+				const auto path = QDir::cleanPath(info.absoluteFilePath());
+				if (seen.contains(path))
+					continue;
+				seen.insert(path);
+				paths.append(path);
+				++names[info.fileName()];
+			}
+		}
+
+		recordingPaths->clear();
+		recordingPaths->setEnabled(!paths.isEmpty());
+		for (const auto &path : paths) {
+			const QFileInfo info(path);
+			const auto name = info.fileName();
+			auto label = names.value(name) > 1 ? tr("%1 — %2").arg(name, info.absolutePath()) : name;
+			label.replace(QLatin1Char('&'), QStringLiteral("&&"));
+			auto *action = recordingPaths->addAction(label, this, [this, path] {
+				QApplication::clipboard()->setText(path);
+				statusBar()->showMessage(tr("Recording path copied"), 2500);
+			});
+			action->setToolTip(path);
+		}
+		setWindowFilePath(paths.value(0));
+		auto title = QStringLiteral("FuncGraph");
+		if (!paths.isEmpty()) {
+			const auto name = QFileInfo(paths.first()).fileName();
+			title = paths.size() == 1 ? tr("FuncGraph — %1").arg(name) :
+				tr("FuncGraph — %1 (+%n more)", nullptr, paths.size() - 1).arg(name);
+		}
+		setWindowTitle(title);
+	});
 
 	sessions = file->addMenu("Sessions");
 	sessions->setIcon(QIcon::fromTheme("document-properties"));
@@ -1059,6 +1880,7 @@ void KsMainWindow::_createMenus()
 
 	/* Plot menu */
 	plots = menuBar()->addMenu("Plots");
+	plots->addAction(_graph.findTrackAction());
 	plots->addAction(_graph.cpuTracksAction());
 	plots->addSeparator();
 	plots->addAction(&_cpuSelectAction);
@@ -1066,8 +1888,39 @@ void KsMainWindow::_createMenus()
 
 	/* Tools menu */
 	tools = menuBar()->addMenu("Tools");
+	tools->setObjectName(QStringLiteral("trace-tools-menu"));
+	auto *palette = tools->addAction(tr("Command Palette…"), this, &KsMainWindow::_showCommandPalette);
+	palette->setObjectName(QStringLiteral("trace-command-palette-action"));
+	palette->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P));
+	palette->setAutoRepeat(false);
 	tools->addAction(&_colorAction);
 	tools->addAction(&_fullScreenModeAction);
+	tools->addAction(&_traceWorkspaceFocus);
+	tools->addAction(&_traceDetailsPreviousPage);
+	tools->addAction(&_traceDetailsNextPage);
+	tools->addAction(&_traceDetailsSideAction);
+	auto *goToTime = tools->addAction(tr("Go to time…"), this, [this] {
+		if (!_graph.isBusy())
+			_graph.glPtr()->showGoToTime();
+	});
+	goToTime->setObjectName(QStringLiteral("trace-go-to-time-action"));
+	connect(tools, &QMenu::aboutToShow, this, [this, tools, goToTime, current = QPointer<QAction>{}]() mutable {
+		const auto columns = _traceDetailsPages.isVisible() && _data.size() > 0 ?
+			_traceDetailsColumns.value(_traceDetailsPages.currentWidget()).action : QPointer<QAction>{};
+		if (columns == current)
+			return;
+		if (current)
+			tools->removeAction(current);
+		current = columns;
+		if (current)
+			tools->insertAction(goToTime, current);
+	});
+	const auto updateGoToTime = [this, goToTime] {
+		goToTime->setEnabled(_data.size() > 0 && !_graph.glPtr()->isEmpty());
+	};
+	connect(tools, &QMenu::aboutToShow, this, updateGoToTime);
+	connect(this, &KsMainWindow::traceRowsLoaded, goToTime, updateGoToTime);
+	updateGoToTime();
 	tools->addSeparator();
 	tools->addAction(&_captureAction);
 	tools->addAction(&_managePluginsAction);
@@ -1096,8 +1949,193 @@ void KsMainWindow::_createMenus()
 	help = menuBar()->addMenu("Help");
 	help->addAction(&_aboutAction);
 	help->addAction(&_contentsAction);
-	help->addAction(tr("Timeline Shortcuts"), _graph.glPtr(), &KsGLWidget::showTimelineShortcuts);
+	auto *shortcuts = help->addAction(tr("Timeline Shortcuts"), _graph.glPtr(), &KsGLWidget::showTimelineShortcuts);
 	help->addAction(&_bugReportAction);
+	registerPaletteCommand(&_openAction, tr("File"), QStringLiteral("load recording 打开 文件"), tr("Open trace file…"), false);
+	registerPaletteCommand(_graph.findTrackAction(), tr("Timeline"), QStringLiteral("find cpu task pid track 轨道 任务"));
+	registerPaletteCommand(goToTime, tr("Timeline"), QStringLiteral("timestamp jump range 时间 定位"));
+	registerPaletteCommand(shortcuts, tr("Help"), QStringLiteral("keyboard help 快捷键 帮助"), {}, false);
+	const auto command = [this](const QString &label, const QString &area, const QString &keys, auto run) {
+		auto *action = new QAction(label, this);
+		connect(action, &QAction::triggered, this, run);
+		registerPaletteCommand(action, area, keys);
+	};
+	command(tr("Fit entire trace"), tr("Timeline"), QStringLiteral("reset zoom home 全图 缩放"),
+		[this] { _graph.glPtr()->model()->quickZoomOut(); });
+	command(tr("Find events…"), tr("Events"), QStringLiteral("search text table 查找 事件"), [this] {
+		showTraceDetailsTab(&_view);
+		_view.focusEventSearch();
+	});
+	command(tr("Filter events by type…"), tr("Events"), QStringLiteral("checkbox event types 筛选 类型 事件"), [this] {
+		showTraceDetailsTab(&_view);
+		_view.openEventTypeFilter();
+	});
+	command(tr("Filter events by CPU…"), tr("Events"), QStringLiteral("processor table 筛选 处理器 事件"), [this] {
+		showTraceDetailsTab(&_view);
+		_view.openEventCpuFilter();
+	});
+	command(tr("Follow visible time in Events"), tr("Events"), QStringLiteral("live scope viewport timeline 跟随 可见 时间 事件"), [this] {
+		_view.followTimelineWindow();
+		_focusEventsFromTimeline();
+	});
+	command(tr("Capture visible time for Events"), tr("Events"), QStringLiteral("fixed scope viewport timeline 固定 可见 时间 事件"), [this] {
+		const auto *range = _graph.glPtr()->model()->histo();
+		visitTraceRangeEvents(range->min, range->max);
+	});
+	command(tr("Show all time in Events"), tr("Events"), QStringLiteral("clear scope full range 全部 时间 事件"), [this] {
+		_view.showAllEventTimes();
+		_focusEventsFromTimeline();
+	});
+}
+
+void KsMainWindow::registerPaletteCommand(QAction *action, const QString &area,
+					  const QString &keywords, const QString &label,
+					  bool needsTrace)
+{
+	_paletteCommands.erase(std::remove_if(_paletteCommands.begin(), _paletteCommands.end(),
+		[action](const PaletteCommand &command) { return !command.action || command.action == action; }),
+		_paletteCommands.end());
+	if (action)
+		_paletteCommands.append({action, area, keywords, label, needsTrace});
+}
+
+static int commandMatchRank(const QString &title, const QString &keywords, const QStringList &terms)
+{
+	int score = 0;
+	for (const auto &term : terms) {
+		const int offset = title.indexOf(term);
+		if (offset >= 0) {
+			score += offset == 0 || title[offset - 1].isSpace() ? 0 : 1;
+		} else if (keywords.contains(term)) {
+			score += 3;
+		} else {
+			if (term.size() < 3)
+				return -1;
+			int position = 0;
+			for (const auto character : term) {
+				position = title.indexOf(character, position);
+				if (position < 0)
+					return -1;
+				++position;
+			}
+			score += 12;
+		}
+	}
+	return score;
+}
+
+void KsMainWindow::_showCommandPalette()
+{
+	if (_loadingTrace || _graph.isBusy() || QApplication::activePopupWidget())
+		return;
+	const QPointer<QWidget> previousFocus = QApplication::focusWidget();
+	const auto commands = _paletteCommands;
+	const auto available = [this](const PaletteCommand &command) {
+		return command.action && command.action->isEnabled() && command.action->isVisible() &&
+		       !_loadingTrace && !_graph.isBusy() && (!command.needsTrace || _data.size() > 0);
+	};
+	const auto caption = [](const PaletteCommand &command) {
+		if (!command.label.isEmpty())
+			return command.label;
+		auto text = command.action->text().section(QLatin1Char('\t'), 0, 0);
+		return text.remove(QLatin1Char('&'));
+	};
+
+	QDialog dialog(this);
+	dialog.setObjectName(QStringLiteral("trace-command-palette"));
+	dialog.setWindowTitle(tr("Command Palette"));
+	QVBoxLayout layout(&dialog);
+	QLineEdit query(&dialog);
+	query.setObjectName(QStringLiteral("trace-command-query"));
+	query.setAccessibleName(tr("Search commands"));
+	query.setPlaceholderText(tr("Search commands (e.g. time, CPU, analyze)…"));
+	query.setClearButtonEnabled(true);
+	layout.addWidget(&query);
+	QTreeWidget results(&dialog);
+	results.setObjectName(QStringLiteral("trace-command-results"));
+	results.setAccessibleName(tr("Matching commands"));
+	results.setHeaderLabels({tr("Command"), tr("Area"), tr("Shortcut")});
+	results.setRootIsDecorated(false);
+	results.setUniformRowHeights(true);
+	results.setAllColumnsShowFocus(true);
+	results.header()->setStretchLastSection(false);
+	results.header()->setSectionResizeMode(0, QHeaderView::Stretch);
+	results.header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+	results.header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+	layout.addWidget(&results, 1);
+	QLabel hint(&dialog);
+	hint.setObjectName(QStringLiteral("trace-command-hint"));
+	hint.setWordWrap(true);
+	layout.addWidget(&hint);
+	dialog.resize(640, 360);
+
+	const auto refresh = [&](bool preserve) {
+		const int selected = preserve && results.currentItem() ?
+			results.currentItem()->data(0, Qt::UserRole).toInt() : -1;
+		results.clear();
+		const auto terms = query.text().simplified().toCaseFolded().split(QLatin1Char(' '), KS_SPLIT_SkipEmptyParts);
+		QVector<std::pair<int, int>> matches;
+		for (int index = 0; index < commands.size(); ++index) {
+			const auto &command = commands[index];
+			if (!available(command))
+				continue;
+			const auto keys = (command.area + QLatin1Char(' ') + command.keywords).toCaseFolded();
+			const int score = commandMatchRank(caption(command).toCaseFolded(), keys, terms);
+			if (score >= 0)
+				matches.append({score, index});
+		}
+		std::sort(matches.begin(), matches.end());
+		for (const auto &match : matches) {
+			const auto &command = commands[match.second];
+			auto *item = new QTreeWidgetItem(&results,
+				{caption(command), command.area, command.action->shortcut().toString(QKeySequence::NativeText)});
+			item->setData(0, Qt::UserRole, match.second);
+			if (match.second == selected || !results.currentItem())
+				results.setCurrentItem(item);
+		}
+		hint.setText(matches.isEmpty() ? tr("No matching commands. Try another search.") :
+			tr("↑ / ↓  Select     Enter  Run     Esc  Close"));
+	};
+	QTimer updateAvailability;
+	updateAvailability.setSingleShot(true);
+	connect(&updateAvailability, &QTimer::timeout, &dialog, [&] { refresh(true); });
+	for (const auto &command : commands) {
+		if (command.action) {
+			connect(command.action, &QAction::changed, &dialog, [&] { updateAvailability.start(0); });
+			connect(command.action, &QObject::destroyed, &dialog, [&] { updateAvailability.start(0); });
+		}
+	}
+	connect(&query, &QLineEdit::textChanged, &dialog, [&] { refresh(false); });
+	int chosen = -1;
+	const auto run = [&](QTreeWidgetItem *item) {
+		if (!item)
+			return;
+		const int index = item->data(0, Qt::UserRole).toInt();
+		if (!available(commands[index]))
+			return;
+		chosen = index;
+		dialog.accept();
+	};
+	connect(&results, &QTreeWidget::itemActivated, &dialog, run);
+	connect(&query, &QLineEdit::returnPressed, &dialog, [&] { run(results.currentItem()); });
+	for (const int step : {-1, 1}) {
+		new QShortcut(QKeySequence(step < 0 ? Qt::Key_Up : Qt::Key_Down), &query, &dialog, [&, step] {
+			if (results.topLevelItemCount()) {
+				const int next = results.indexOfTopLevelItem(results.currentItem()) + step;
+				results.setCurrentItem(results.topLevelItem(qBound(0, next, results.topLevelItemCount() - 1)));
+				results.scrollToItem(results.currentItem());
+			}
+		}, Qt::WidgetShortcut);
+	}
+	refresh(false);
+	query.setFocus(Qt::ShortcutFocusReason);
+	dialog.exec();
+	if (isVisible())
+		activateWindow();
+	if (previousFocus && previousFocus->isVisible() && previousFocus->isEnabled())
+		previousFocus->setFocus(Qt::OtherFocusReason);
+	if (chosen >= 0 && available(commands[chosen]))
+		commands[chosen].action->trigger();
 }
 
 /**
@@ -1129,10 +2167,60 @@ void KsMainWindow::addPluginMenu(QString place, pluginActionFunc func)
 
 bool KsMainWindow::eventFilter(QObject *object, QEvent *event)
 {
+	if (object == &_traceDetailsTabs && event->type() == QEvent::MouseButtonRelease) {
+		const auto *mouse = static_cast<QMouseEvent *>(event);
+		if (mouse->button() == Qt::LeftButton)
+			_focusChosenTraceDetailsPage(_traceDetailsTabs.tabAt(mouse->pos()));
+	}
+	if (object == &_traceDetailsTabs && event->type() == QEvent::KeyPress) {
+		auto *key = static_cast<QKeyEvent *>(event);
+		if (key->modifiers() == Qt::NoModifier && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+			_setTraceDetailsExpanded(true);
+			_focusTraceDetailsPage();
+			key->accept();
+			return true;
+		}
+	}
+	if (object == &_traceDetails && event->type() == QEvent::Resize &&
+	    _splitter.orientation() == Qt::Horizontal)
+		_adaptTraceDetailsHeader(width());
+	if (object == _splitter.handle(1) && event->type() == QEvent::MouseButtonPress &&
+	    static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+		constexpr int deferredResizeRows = 500000;
+		auto *plot = _graph.glPtr();
+		const bool viewportHeightSurface = plot->taskExtensionHeight() > 0 ||
+			plot->height() > plot->QWidget::height();
+		const bool deferred = plot->model()->histo()->tot_count >= deferredResizeRows &&
+			(_splitter.orientation() == Qt::Horizontal || viewportHeightSurface);
+		_splitter.setOpaqueResize(!deferred &&
+			_splitter.style()->styleHint(QStyle::SH_Splitter_OpaqueResize, nullptr, &_splitter));
+	}
+	if (object == _splitter.handle(1) && event->type() == QEvent::MouseButtonDblClick &&
+	    static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && !_traceDetailsPages.isHidden()) {
+		_resetTraceDetailsSplit();
+		return true;
+	}
+	if (object == _splitter.handle(1) && event->type() == QEvent::KeyPress && !_traceDetailsPages.isHidden()) {
+		auto *key = static_cast<QKeyEvent *>(event);
+		const bool side = _splitter.orientation() == Qt::Horizontal;
+		const bool fine = key->modifiers() == Qt::ShiftModifier;
+		if (key->key() == Qt::Key_Home && key->modifiers() == Qt::NoModifier) {
+			_resetTraceDetailsSplit();
+			return true;
+		}
+		if (fine || key->modifiers() == Qt::NoModifier) {
+			const int backward = side ? Qt::Key_Left : Qt::Key_Up;
+			const int forward = side ? Qt::Key_Right : Qt::Key_Down;
+			if (key->key() == backward || key->key() == forward) {
+				_splitter.stepDivider((key->key() == backward ? -1 : 1) * (fine ? 4 : 24));
+				return true;
+			}
+		}
+	}
 	if (object == _view.eventTable() && event->type() == QEvent::KeyPress &&
 	    _graph.isVisible() && !_graph.isBusy()) {
 		auto *key = static_cast<QKeyEvent *>(event);
-		if (_graph.glPtr()->handleTimelineKey(key, true)) {
+		if (_graph.glPtr()->handleTimelineKey(key, KsGLWidget::KeyArea::Events)) {
 			key->accept();
 			return true;
 		}
@@ -1318,10 +2406,26 @@ void KsMainWindow::_updateSession()
 	_session.saveGraphs(kshark_ctx, _graph);
 	_session.saveDualMarker(&_mState, &_data);
 	_session.saveTable(_view);
+	_session.saveSplitterSize(_traceDetailsSplit);
 	_session.saveColorScheme();
 	_session.saveUserPlugins(_plugins);
 	QJsonObject extensions;
 	emit traceSessionSaving(extensions);
+	QJsonObject columns = _traceDetailsSessionColumns;
+	for (const auto &settings : std::as_const(_traceDetailsColumns))
+		if (settings.action)
+			columns.insert(settings.key, settings.action->isChecked());
+	QJsonObject layout{
+		{QStringLiteral("right"), _traceDetailsSideAction.isChecked()},
+		{QStringLiteral("rightPercent"), _traceDetailsSidePercent},
+		{QStringLiteral("fullColumns"), columns},
+		{QStringLiteral("expanded"), !_traceDetailsPages.isHidden()}};
+	if (const auto *activePage = _traceDetailsPages.currentWidget()) {
+		const auto key = activePage->property(traceDetailsSessionKeyProperty).toString();
+		if (!key.isEmpty())
+			layout.insert(QStringLiteral("activePage"), key);
+	}
+	extensions.insert(QStringLiteral("TraceDetailsLayout"), layout);
 	_session.saveExtensions(extensions);
 }
 
@@ -1917,7 +3021,15 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 	}
 
 	const bool loaded = stream >= 0 && _data.size() > 0;
+	if (loaded && !append) {
+		_flushTraceDetailsPreferences();
+		_traceDetailsSessionLayout = false;
+		_loadTraceDetailsPreferences(true);
+		_restoreTraceDetailsColumns();
+	}
 	_showTraceWorkspace(_data.size() > 0);
+	if (loaded && !append)
+		_applyTraceDetailsSplit();
 	if (append && loaded) {
 		const auto relocate = [&](DualMarkerState state, const kshark_entry *entry) {
 			auto &marker = _mState.getMarker(state);
@@ -1935,16 +3047,25 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 				if (id >= stream)
 					_graph.glPtr()->_streamPlots[id]._cpuList = KsUtils::getCPUList(id);
 	}
-	if (append && loaded) {
-		_view.loadAppendedData(&_data, position);
-		const auto &passive = _mState.getMarker(!_mState.getState());
-		_view.passiveMarkerSelectRow(passive._isSet ? passive._pos : KS_NO_ROW_SELECTED);
+	if (!append) {
+		_graph.loadData(&_data, true);
+		std::optional<KsTraceViewer::CapturedTime> time;
+		if (loaded && _workspacePreferences.value(EventsStartVisibleKey, true).toBool()) {
+			const auto *histogram = _graph.glPtr()->model()->histo();
+			if (histogram->n_bins && histogram->data_size)
+				time = KsTraceViewer::CapturedTime{KsTraceViewer::CapturedTime::Source::VisibleTimeline,
+							   {histogram->min, histogram->max}};
+		}
+		_view.loadData(&_data, -1, {}, time);
 	} else {
-		_view.loadData(&_data);
+		if (loaded)
+			_view.loadAppendedData(&_data, position);
+		else
+			_view.loadData(&_data);
+		_graph.loadData(&_data, false);
+		if (loaded)
+			_graph.update(&_data);
 	}
-	_graph.loadData(&_data, !append);
-	if (append && loaded)
-		_graph.update(&_data);
 
 	emit traceRowsLoaded();
 	if (!loaded)
@@ -1993,11 +3114,8 @@ void KsMainWindow::loadDataFile(const QString& fileName)
 	QScopedValueRollback<bool> loading(_loadingTrace, true);
 	const auto path = QDir::cleanPath(QFileInfo(fileName).absoluteFilePath());
 	if (_load(path, false)) {
-		setWindowTitle("Kernel Shark (" + path + ")");
 		_rememberTrace(path);
 		_graph.glPtr()->setFocus(Qt::OtherFocusReason);
-	} else if (_data.size() <= 0) {
-		setWindowTitle("Kernel Shark");
 	}
 }
 
@@ -2008,6 +3126,15 @@ void KsMainWindow::appendDataFile(const QString& fileName)
 		return;
 	QScopedValueRollback<bool> loading(_loadingTrace, true);
 	_load(fileName, true);
+}
+
+void KsMainWindow::_resizeEmpty()
+{
+	if (const auto *display = screen()) {
+		const auto available = display->availableGeometry().size();
+		resize(qMin(1440, available.width() * 9 / 10),
+		       qMin(900, available.height() * 4 / 5));
+	}
 }
 
 void KsMainWindow::_error(const QString &mesg,
@@ -2070,13 +3197,13 @@ void KsMainWindow::loadSession(const QString &fileName)
 
 	QString failure;
 	bool restored = false;
+	QVector<int> streamIds;
 	runTraceRead(this, tr("Restoring session…"), [&] {
 		std::unique_ptr<kshark_context, decltype(&kshark_free)> prepared(kshark_context_alloc(), kshark_free);
 		if (!prepared) {
 			failure = tr("Could not allocate a workspace for the recordings.");
 			return;
 		}
-		QVector<int> streamIds;
 		prepared->filter_mask = kshark_ctx->filter_mask;
 		failure = candidate.prepareDataStreams(prepared.get(), streamIds);
 		if (!failure.isEmpty())
@@ -2106,29 +3233,42 @@ void KsMainWindow::loadSession(const QString &fileName)
 		return;
 	}
 
+	_flushTraceDetailsPreferences();
+	_traceDetailsSessionLayout = true;
+	_loadTraceDetailsPreferences(false);
+	const auto split = _session.loadSplitterSize();
+	if (split.size() == 2 && split[0] > 0 && split[1] > 0)
+		_traceDetailsSplit = split;
+	const auto extensions = _session.loadExtensions();
+	const auto layout = extensions.value(QStringLiteral("TraceDetailsLayout")).toObject();
+	_restoreTraceDetailsColumns(layout.value(QStringLiteral("fullColumns")).toObject());
+	_traceDetailsSideAction.setChecked(layout.value(QStringLiteral("right")).toBool(_traceDetailsSideAction.isChecked()));
+	_traceDetailsSidePercent = qBound(1.0, layout.value(QStringLiteral("rightPercent")).toDouble(_traceDetailsSidePercent), 99.0);
+	_session.loadMainWindowSize(this);
+	_updateSessionSize = true;
+	{
+		const QSignalBlocker colorSignals(&_colorPhaseSlider);
+		_colorPhaseSlider.setValue(_session.getColorScheme() * 100);
+		KsPlot::Color::setRainbowFrequency(_colorPhaseSlider.value() / 100.);
+	}
 	_showTraceWorkspace(_data.size() > 0);
-	const auto filters = _session.tableFilters();
-	_view.loadData(&_data, filters.first, filters.second);
-	if (_data.size() > 0)
-		_session.prepareGraphs(kshark_ctx, _graph.glPtr());
+	_applyTraceDetailsSplit();
+	const auto filters = _session.tableFilters(streamIds);
+	_view.loadData(&_data, filters.cpu, filters.eventType, filters.time, filters.stream, filters.task);
+	if (_data.size() > 0) {
+		_session.prepareGraphs(kshark_ctx, _graph.glPtr(), streamIds);
+		_session.loadVisModel(_graph.glPtr()->model());
+	}
 	_graph.loadData(&_data, false);
 	_filterSyncCBoxUpdate(kshark_ctx);
 
-	_session.loadSplitterSize(&_splitter);
-	_session.loadMainWindowSize(this);
-	_updateSessionSize = true;
-
-	if (_data.size() <= 0)
-		setWindowTitle("Kernel Shark");
-	_colorPhaseSlider.setValue(_session.getColorScheme() * 100);
-	_graph.updateGeom();
 	if (_data.size() > 0) {
-		_session.loadVisModel(_graph.glPtr()->model());
 		_session.loadDualMarker(&_mState, &_graph, _data);
 		_mState.updateMarkers(_data, _graph.glPtr());
 		_session.loadTable(&_view, _data);
+		_restoreTraceDetailsPage(layout);
 	}
-	emit traceSessionRestored(_session.loadExtensions());
+	emit traceSessionRestored(extensions);
 	emit traceRowsLoaded();
 	if (!restored)
 		_error(tr("Could not load the events for session %1.").arg(fileName), "loadSessDataErr", true);
@@ -2257,10 +3397,21 @@ void KsMainWindow::_readSocket()
 
 void KsMainWindow::_splitterMoved(int pos, int index)
 {
+	if (_traceDetailsPages.isHidden())
+		return;
+
 	if (_traceDetailsGrown)
 		_updateTraceDetailsGrowControl(false);
-	if (!_traceDetailsPages.isHidden())
-		_session.saveSplitterSize(_splitter);
+	const int available = _traceDetailsAvailable();
+	if (_splitter.orientation() == Qt::Horizontal) {
+		if (available)
+			_traceDetailsSidePercent = qBound(1.0, 100.0 * _traceDetailsExtent() / available, 99.0);
+	} else {
+		_traceDetailsSplit = _splitter.sizes();
+	}
+	if (!_traceDetailsSessionLayout)
+		_traceDetailsPreferenceWrite.start();
+	_traceDetailsGrowAction.setEnabled(_traceDetailsExtent() < _grownTraceDetailsExtent(available));
 }
 
 void KsMainWindow::_deselectActive()

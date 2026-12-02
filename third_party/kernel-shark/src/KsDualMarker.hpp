@@ -124,6 +124,8 @@ public:
 
 	void placeInToolBar(QToolBar *markers, QToolBar *delta);
 
+	void setTimestampRange(int64_t first, int64_t last);
+
 	/** Get the Identifier of the current state of the State Machine. */
 	DualMarkerState getState() const {return _markState;}
 

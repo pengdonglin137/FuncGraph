@@ -53,8 +53,12 @@ KsSearchFSM::KsSearchFSM(QWidget *parent)
 
 	_nextButton.setFixedWidth(bWidth);
 	_prevButton.setFixedWidth(bWidth);
+	_nextButton.setObjectName(QStringLiteral("trace-event-search-next"));
+	_prevButton.setObjectName(QStringLiteral("trace-event-search-previous"));
 
-	_searchProgBar.setFixedWidth(_searchProgBar.fontMetrics().horizontalAdvance(QStringLiteral("100%")) + 24);
+	_searchProgBar.setTextVisible(false);
+	_searchProgBar.setFixedHeight(5);
+	_searchProgBar.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 	_searchProgBar.setRange(0, KS_PROGRESS_BAR_MAX);
 	_searchCountLabel.setObjectName(QStringLiteral("trace-event-search-count"));
 	_searchProgBar.setObjectName(QStringLiteral("trace-event-search-progress"));
@@ -66,12 +70,14 @@ KsSearchFSM::KsSearchFSM(QWidget *parent)
 	_searchRestartButton.setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
 	_searchRestartButton.setToolTip(tr("Resume event search"));
 	_searchRestartButton.setAccessibleName(_searchRestartButton.toolTip());
+	_searchLineEdit.setObjectName(QStringLiteral("trace-event-search-query"));
 	_searchLineEdit.setClearButtonEnabled(true);
 	_searchLineEdit.setPlaceholderText(tr("Search visible events"));
 	_searchLineEdit.setAccessibleName(tr("Search visible events"));
 	_columnComboBox.setAccessibleName(tr("Event column"));
 	_selectComboBox.setAccessibleName(tr("Match mode"));
 	_searchProgBar.setAccessibleName(tr("Event search progress"));
+	connect(&_searchProgBar, &QProgressBar::valueChanged, this, &KsSearchFSM::_updateProgressTooltip);
 
 	_selectComboBox.addItem("contains");
 	_selectComboBox.addItem("full match");
@@ -81,34 +87,97 @@ KsSearchFSM::KsSearchFSM(QWidget *parent)
 
 void KsSearchFSM::placeControls(QBoxLayout *query, QBoxLayout *actions)
 {
-	query->addWidget(&_columnComboBox);
-	query->addWidget(&_selectComboBox);
+	auto *fields = new QWidget;
+	auto *fieldLayout = new QHBoxLayout(fields);
+	fieldLayout->setContentsMargins(0, 0, 0, 0);
+	fieldLayout->setSpacing(query->spacing());
+	fieldLayout->addWidget(&_columnComboBox);
+	fieldLayout->addWidget(&_selectComboBox);
+	query->addWidget(fields, 0, Qt::AlignLeft);
 	query->addWidget(&_searchLineEdit, 1);
 
-	actions->addWidget(&_prevButton);
-	actions->addWidget(&_nextButton);
-	auto *transport = new QWidget;
-	auto *buttons = new QHBoxLayout(transport);
+	const auto actionGroup = [actions] {
+		auto *group = new QWidget;
+		auto *row = new QHBoxLayout(group);
+		row->setContentsMargins(0, 0, 0, 0);
+		row->setSpacing(actions->spacing());
+		actions->addWidget(group, 0, Qt::AlignLeft);
+		return row;
+	};
+	auto *navigation = actionGroup();
+	navigation->addWidget(&_prevButton);
+	navigation->addWidget(&_nextButton);
+	auto *feedback = actionGroup();
+	_feedbackGroup = feedback->parentWidget();
+	_searchTransport = new QWidget;
+	auto *buttons = new QHBoxLayout(_searchTransport);
 	buttons->setContentsMargins(0, 0, 0, 0);
 	buttons->setSpacing(0);
-	transport->setFixedSize(_searchStopButton.sizeHint().expandedTo(_searchRestartButton.sizeHint()));
+	_searchTransport->setFixedSize(_searchStopButton.sizeHint().expandedTo(_searchRestartButton.sizeHint()));
 	buttons->addWidget(&_searchStopButton);
 	buttons->addWidget(&_searchRestartButton);
-	actions->addWidget(transport);
+	feedback->addWidget(_searchTransport);
 	_searchStopButton.hide();
 	_searchRestartButton.hide();
 
 	auto progressPolicy = _searchProgBar.sizePolicy();
 	progressPolicy.setRetainSizeWhenHidden(true);
 	_searchProgBar.setSizePolicy(progressPolicy);
-	actions->addWidget(&_searchProgBar);
+	auto *status = new QVBoxLayout;
+	status->setSpacing(1);
+	status->addWidget(&_searchCountLabel);
+	status->addWidget(&_searchProgBar);
+	feedback->addLayout(status);
 	_searchProgBar.hide();
+	_syncFeedbackVisibility();
+}
 
-	const auto countMetrics = _searchCountLabel.fontMetrics();
-	const int rankWidth = countMetrics.horizontalAdvance(QStringLiteral("0000000000 / 0000000000"));
-	const int statusWidth = countMetrics.horizontalAdvance(tr("0000000000 found"));
-	_searchCountLabel.setFixedWidth(std::max(rankWidth, statusWidth) + 6);
-	actions->addWidget(&_searchCountLabel);
+void KsSearchFSM::setProgress(int value)
+{
+	if (value == _searchProgBar.value())
+		return;
+	const bool updatesEnabled = _searchProgBar.updatesEnabled();
+	if (updatesEnabled)
+		_searchProgBar.setUpdatesEnabled(false);
+	_searchProgBar.setValue(value);
+	if (updatesEnabled)
+		_searchProgBar.setUpdatesEnabled(true);
+}
+
+void KsSearchFSM::progressBarVisible(bool visible)
+{
+	_searchProgBar.setVisible(visible);
+	_updateProgressTooltip();
+	_syncFeedbackVisibility();
+}
+
+void KsSearchFSM::setResultText(const QString &text)
+{
+	_searchCountLabel.setText(text);
+	_syncFeedbackVisibility();
+}
+
+void KsSearchFSM::_syncFeedbackVisibility()
+{
+	if (!_feedbackGroup)
+		return;
+	const bool scanning = !_searchProgBar.isHidden();
+	const bool hasFeedback = scanning || !_searchCountLabel.text().isEmpty();
+	if (hasFeedback != _feedbackGroup->isHidden() && scanning != _searchTransport->isHidden())
+		return;
+	_searchTransport->setVisible(scanning);
+	_feedbackGroup->setVisible(hasFeedback);
+	emit feedbackVisibilityChanged();
+}
+
+void KsSearchFSM::_updateProgressTooltip()
+{
+	const auto tooltip = _searchProgBar.isHidden() ? QString() :
+		tr("%1% of visible events scanned").arg(100 * _searchProgBar.value() / _searchProgBar.maximum());
+	if (tooltip == _searchCountLabel.toolTip())
+		return;
+	_searchProgBar.setToolTip(tooltip);
+	_searchCountLabel.setToolTip(tooltip);
 }
 
 /**
@@ -138,19 +207,12 @@ void KsSearchFSM::updateCondition()
 	}
 }
 
-void KsSearchFSM ::_lockSearchPanel(bool lock)
-{
-	_prevButton.setEnabled(!lock);
-	_nextButton.setEnabled(!lock);
-}
-
 /** Act according to the provided input. */
 void NotDone::handleInput(KsSearchFSM* sm, sm_input_t input)
 {
 	switch(input) {
 	case sm_input_t::Start:
 		sm->setProgress(0);
-		sm->lockSearchPanel();
 		sm->updateCondition();
 		sm->progressBarVisible(true);
 		sm->searchStopVisible(true);
@@ -172,7 +234,6 @@ void Paused::handleInput(KsSearchFSM* sm, sm_input_t input)
 {
 	switch(input) {
 	case sm_input_t::Start:
-		sm->lockSearchPanel();
 		sm->searchStopVisible(true);
 		sm->searchRestartVisible(false);
 
@@ -181,7 +242,7 @@ void Paused::handleInput(KsSearchFSM* sm, sm_input_t input)
 
 	case sm_input_t::Change:
 		sm->_searchProgBar.setValue(0);
-		sm->_searchCountLabel.setText("");
+		sm->setResultText({});
 		sm->progressBarVisible(false);
 		sm->searchRestartVisible(false);
 		sm->changeState(std::shared_ptr<NotDone>(new NotDone));
@@ -196,27 +257,22 @@ void Paused::handleInput(KsSearchFSM* sm, sm_input_t input)
 /** Act according to the provided input. */
 void InProgress::handleInput(KsSearchFSM* sm, sm_input_t input)
 {
-	auto lamUnlock = [&sm] () {
-		sm->searchStopVisible(false);
-		sm->unlockSearchPanel();
-	};
-
 	switch(input) {
 	case sm_input_t::Stop:
-		lamUnlock();
+		sm->searchStopVisible(false);
 		sm->searchRestartVisible(true);
 		sm->changeState(std::shared_ptr<Paused>(new Paused));
 		break;
 
 	case sm_input_t::Finish:
-		lamUnlock();
+		sm->searchStopVisible(false);
 		sm->progressBarVisible(false);
 		sm->changeState(std::shared_ptr<Done>(new Done));
 		break;
 	case sm_input_t::Change:
-		lamUnlock();
+		sm->searchStopVisible(false);
 		sm->setProgress(0);
-		sm->_searchCountLabel.clear();
+		sm->setResultText({});
 		sm->progressBarVisible(false);
 		sm->changeState(std::shared_ptr<NotDone>(new NotDone));
 		break;
@@ -234,7 +290,7 @@ void Done::handleInput(KsSearchFSM* sm, sm_input_t i)
 	case sm_input_t::Change:
 		sm->_searchProgBar.setValue(0);
 		sm->progressBarVisible(false);
-		sm->_searchCountLabel.setText("");
+		sm->setResultText({});
 		sm->searchStopVisible(false);
 		sm->searchRestartVisible(false);
 		sm->changeState(std::shared_ptr<NotDone>(new NotDone));

@@ -118,7 +118,8 @@ python3 docs/img/make_shots.py tl_detail
 
 打包前先执行 `python3 third_party/check_pins.py --allow-uninitialized`，核对所有
 子模块 gitlink 与锁文件一致；已初始化的仓库还必须 HEAD 匹配、已跟踪源码干净。
-原生构建脚本会进一步要求其所需子模块已初始化。详见
+使用子模块的原生构建脚本会进一步要求初始化其依赖。可选的 KernelShark 桌面版
+直接从[仓库内的源码](../third_party/kernel-shark/FUNCGRAPH.md)构建，不依赖 gitlink。详见
 [依赖版本锁说明](../third_party/README.md)。
 
 使用临时虚拟环境，避免修改系统 Python；输出到全新目录，避免混入旧的 `dist/` 包。

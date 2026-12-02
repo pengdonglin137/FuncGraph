@@ -75,7 +75,7 @@ Skip capture and use the command for your input below. Without capture access, y
 | uftrace recording directory | `fgreport --open --uftrace capture.data`; don't pass the directory as a trace file. | FuncGraph's patched uftrace, selected automatically when bundled. |
 | FuncGraph uftrace JSONL export | `fgreport --open capture.jsonl` | No local uftrace needed; not an arbitrary upstream JSON format. |
 
-**Prefer the desktop UI?** [Build KernelShark and add it to your application menu in one step](integrations/kernelshark/README.md#application-menu--应用菜单). Then open a recording from the menu, your file manager, or `./fgreport kernelshark trace.dat`.
+**Prefer the desktop UI?** [Build the bundled KernelShark and add it to your application menu in one step](integrations/kernelshark/README.md#application-menu--应用菜单). The source is already in this repository; no separate KernelShark checkout is needed. Open a recording from the menu, your file manager, or `./fgreport kernelshark trace.dat`. Press `Ctrl+K` to find a CPU or task track without moving the time window. To keep a track in view while scrolling, right-click its label and choose **Pin track to top**. Export a session to restore the pin later.
 
 ### Optional: save a kernel preset
 

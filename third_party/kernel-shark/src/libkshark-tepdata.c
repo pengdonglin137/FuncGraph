@@ -154,14 +154,12 @@ static struct tep_format_field *get_sched_comm(struct kshark_data_stream *stream
 	return tep_handle->sched_switch_comm_field;
 }
 
-static void set_entry_values(struct kshark_data_stream *stream,
-			     struct tep_record *record,
-			     struct kshark_entry *entry)
+static int set_entry_values(struct tep_handle *tep,
+			    struct tep_record *record,
+			    struct kshark_entry *entry)
 {
-	struct tep_handle *tep = kshark_get_tep(stream);
-
 	if (!tep)
-		return;
+		return -1;
 
 	/* Offset of the record */
 	entry->offset = record->offset;
@@ -173,7 +171,8 @@ static void set_entry_values(struct kshark_data_stream *stream,
 	entry->ts = record->ts;
 
 	/* Event Id of the record */
-	entry->event_id = tep_data_type(tep, record);
+	const int event_id = tep_data_type(tep, record);
+	entry->event_id = event_id;
 
 	/*
 	 * Is visible mask. This default value means that the entry
@@ -183,6 +182,7 @@ static void set_entry_values(struct kshark_data_stream *stream,
 
 	/* Process Id of the record */
 	entry->pid = tep_data_pid(tep, record);
+	return event_id;
 }
 
 /** Prior time offset of the "missed_events" entry. */
@@ -304,6 +304,11 @@ static ssize_t get_records(struct kshark_context *kshark_ctx,
 	if (!input)
 		return -EFAULT;
 
+	struct tep_handle *tep = kshark_get_tep(stream);
+	const int sched_switch_id = get_sched_switch_id(stream);
+	const bool has_callbacks = stream->event_handlers || stream->calib;
+	const bool filter_ids = has_callbacks || kshark_filter_is_set(kshark_ctx, stream->stream_id);
+
 	cpu_list = calloc(stream->n_cpus, sizeof(*cpu_list));
 	if (!cpu_list)
 		return -ENOMEM;
@@ -316,7 +321,9 @@ static ssize_t get_records(struct kshark_context *kshark_ctx,
 		cpu_list[cpu] = NULL;
 		temp_next = &cpu_list[cpu];
 
-		rec = tracecmd_read_cpu_first(kshark_get_tep_input(stream), cpu);
+		bool have_task = false;
+		int last_pid = 0;
+		rec = tracecmd_read_cpu_first(input, cpu);
 		while (rec) {
 			*temp_next = temp_rec = calloc(1, sizeof(*temp_rec));
 			if (!temp_rec)
@@ -327,7 +334,7 @@ static ssize_t get_records(struct kshark_context *kshark_ctx,
 			switch (type) {
 			case REC_RECORD:
 				temp_rec->rec = rec;
-				pid = tep_data_pid(kshark_get_tep(stream), rec);
+				pid = tep_data_pid(tep, rec);
 				break;
 			case REC_ENTRY: {
 				struct kshark_entry *entry;
@@ -341,7 +348,8 @@ static ssize_t get_records(struct kshark_context *kshark_ctx,
 					missed_events_action(stream, rec, entry);
 
 					/* Apply time calibration. */
-					kshark_postprocess_entry(stream, rec, entry);
+					if (has_callbacks)
+						kshark_postprocess_entry(stream, rec, entry);
 
 					entry->stream_id = stream->stream_id;
 
@@ -355,9 +363,13 @@ static ssize_t get_records(struct kshark_context *kshark_ctx,
 				}
 
 				entry = &temp_rec->entry;
-				set_entry_values(stream, rec, entry);
+				const int raw_event_id = set_entry_values(tep, rec, entry);
+				const int64_t raw_offset = entry->offset;
+#ifdef __LP64__
+				const int raw_pid = entry->pid;
+#endif
 
-				if (entry->event_id == get_sched_switch_id(stream)) {
+				if (entry->event_id == sched_switch_id) {
 					next_pid = get_next_pid(stream, rec);
 					if (next_pid >= 0)
 						register_command(stream, rec, next_pid);
@@ -369,12 +381,22 @@ static ssize_t get_records(struct kshark_context *kshark_ctx,
 				 * Post-process the content of the entry. This includes
 				 * time calibration and event-specific plugin actions.
 				 */
-				kshark_postprocess_entry(stream, rec, entry);
+				if (has_callbacks)
+					kshark_postprocess_entry(stream, rec, entry);
+				entry->visible &= ~KS_RAW_EVENT_ID_VALID_MASK;
+				if (raw_event_id >= 0 && entry->event_id == raw_event_id &&
+				    entry->offset == raw_offset && entry->stream_id == stream->stream_id) {
+#ifdef __LP64__
+					entry->raw_pid = raw_pid;
+#endif
+					entry->visible |= KS_RAW_EVENT_ID_VALID_MASK;
+				}
 
 				pid = entry->pid;
 
 				/* Apply Id filtering. */
-				kshark_apply_filters(kshark_ctx, stream, entry);
+				if (filter_ids)
+					kshark_apply_filters(kshark_ctx, stream, entry);
 
 				/* Apply advanced event filtering. */
 				if (adv_filter && adv_filter->filters &&
@@ -386,12 +408,15 @@ static ssize_t get_records(struct kshark_context *kshark_ctx,
 			} /* REC_ENTRY */
 			}
 
-			kshark_hash_id_add(stream->tasks, pid);
+			if (has_callbacks || !have_task || pid != last_pid) {
+				have_task = kshark_hash_id_add(stream->tasks, pid) >= 0;
+				last_pid = pid;
+			}
 
 			temp_next = &temp_rec->next;
 
 			++count;
-			rec = tracecmd_read_data(kshark_get_tep_input(stream), cpu);
+			rec = tracecmd_read_data(input, cpu);
 		}
 
 		if (!count)
@@ -696,14 +721,10 @@ static const int tepdata_get_event_id(struct kshark_data_stream *stream,
 	int event_id = KS_EMPTY_BIN;
 	struct tep_record *record;
 
-	if (entry->visible & KS_PLUGIN_UNTOUCHED_MASK) {
+	if (entry->visible & (KS_PLUGIN_UNTOUCHED_MASK | KS_RAW_EVENT_ID_VALID_MASK)) {
 		event_id = entry->event_id;
 	} else {
 		/*
-		 * The entry has been touched by a plugin callback function.
-		 * Because of this we do not trust the value of
-		 * "entry->event_id".
-		 *
 		 * Currently the data reading operations are not thread-safe.
 		 * Use a mutex to protect the access.
 		 */
@@ -791,6 +812,10 @@ static const int tepdata_get_pid(struct kshark_data_stream *stream,
 
 	if (entry->visible & KS_PLUGIN_UNTOUCHED_MASK) {
 		pid = entry->pid;
+#ifdef __LP64__
+	} else if (entry->visible & KS_RAW_EVENT_ID_VALID_MASK) {
+		pid = entry->raw_pid;
+#endif
 	} else {
 		/*
 		 * The entry has been touched by a plugin callback function.
@@ -872,7 +897,7 @@ static char *get_info_str(struct kshark_data_stream *stream,
 			  struct tep_record *record,
 			  struct tep_event *event)
 {
-	char *buffer;
+	size_t length;
 
 	if (!init_thread_seq() || !record || !event)
 		return NULL;
@@ -881,19 +906,14 @@ static char *get_info_str(struct kshark_data_stream *stream,
 	tep_print_event(kshark_get_tep(stream), &seq, record,
 			"%s", TEP_PRINT_INFO);
 
-	if (!seq.len)
+	if (!seq.len || !seq.buffer[0])
 		return NULL;
 	/*
 	 * The event info string contains a trailing newline.
 	 * Remove this newline.
 	 */
-	if (seq.buffer[seq.len - 1] == '\n')
-		seq.buffer[seq.len - 1] = '\0';
-
-	if (asprintf(&buffer, "%s", seq.buffer)  <= 0)
-		return NULL;
-
-	return buffer;
+	length = seq.len - (seq.buffer[seq.len - 1] == '\n');
+	return length ? strndup(seq.buffer, length) : NULL;
 }
 
 static char *tepdata_get_info(struct kshark_data_stream *stream,

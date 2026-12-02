@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/funcgraph/timeline">
+    <file alias="inline-style.json">../../assets/timeline/inline-style.json</file>
+  </qresource>
+</RCC>

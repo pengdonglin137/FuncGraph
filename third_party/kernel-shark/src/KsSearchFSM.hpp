@@ -133,12 +133,14 @@ public:
 
 	/** Get the Matching condition function. */
 	search_condition_func condition() const {return _cond;}
+	bool containsMode() const { return _selectComboBox.currentIndex() == Condition::Containes; }
+	bool fullMatchMode() const { return _selectComboBox.currentIndex() == Condition::Match; }
 
 	/** Get the text to search for. */
 	QString searchText() const {return _searchLineEdit.text();}
 
 	/** Set the value of the Search Progress Bar. */
-	void setProgress(int v) {_searchProgBar.setValue(v);}
+	void setProgress(int value);
 
 	/** Increment the value of the Search Progress Bar. */
 	void incrementProgress()
@@ -148,14 +150,9 @@ public:
 
 	void updateCondition();
 
-	/** Disable the user searching input (lock the panel). */
-	void lockSearchPanel() {_lockSearchPanel(true);}
-
-	/** Enable the user searching input (unlock the panel). */
-	void unlockSearchPanel() {_lockSearchPanel(false);}
-
 	/** Set the visibility of the Search Progress Bar. */
-	void progressBarVisible(bool visible) {_searchProgBar.setVisible(visible);}
+	void progressBarVisible(bool visible);
+	void setResultText(const QString &text);
 
 	/** Set the visibility of the Search Stop button. */
 	void searchStopVisible(bool visible) {_searchStopButton.setVisible(visible);}
@@ -184,11 +181,16 @@ public:
 
 //! @endcond
 
+signals:
+	void feedbackVisibilityChanged();
+
 private:
+	void _updateProgressTooltip();
+	void _syncFeedbackVisibility();
+	QWidget *_feedbackGroup = nullptr;
+	QWidget *_searchTransport = nullptr;
 
 	search_condition_func	_cond;
-
-	void _lockSearchPanel(bool lock);
 
 	enum Condition
 	{

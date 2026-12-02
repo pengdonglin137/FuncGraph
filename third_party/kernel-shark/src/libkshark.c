@@ -1313,9 +1313,12 @@ static inline uint16_t apply_filter_groups(uint8_t mask,
 	else if ((groups & FILTER_EVENTS) && !kshark_show_event(stream, entry->event_id))
 		visible &= ~(mask & ~KS_GRAPH_VIEW_FILTER_MASK);
 
-	entry->visible = visible;
-	track_cpu_visibility(changes, entry, previous ^ visible);
-	return previous ^ visible;
+	const uint16_t difference = previous ^ visible;
+	if (difference) {
+		entry->visible = visible;
+		track_cpu_visibility(changes, entry, difference);
+	}
+	return difference;
 }
 
 static uint16_t filter_all_streams(struct kshark_context *kshark_ctx,
@@ -1451,9 +1454,14 @@ uint16_t kshark_clear_filters_changed(struct kshark_context *kshark_ctx,
 	for (size_t row = 0; row < n_entries; ++row) {
 		struct kshark_entry *entry = data[row];
 		const uint16_t previous = entry->visible;
-		set_all_visible(&entry->visible);
-		track_cpu_visibility(changes, entry, previous ^ entry->visible);
-		changed |= previous ^ entry->visible;
+		uint16_t visible = previous;
+		set_all_visible(&visible);
+		const uint16_t difference = previous ^ visible;
+		if (difference) {
+			entry->visible = visible;
+			track_cpu_visibility(changes, entry, difference);
+			changed |= difference;
+		}
 	}
 
 	stream_ids = kshark_all_streams(kshark_ctx);
@@ -1663,6 +1671,12 @@ bool kshark_match_pid(struct kshark_context *kshark_ctx,
 	return false;
 }
 
+static inline bool entry_matches_cpu(const struct kshark_entry *entry,
+				     int stream, int cpu)
+{
+	return entry->stream_id == stream && entry->cpu == cpu;
+}
+
 /**
  * @brief Simple Cpu matching function to be user for data requests.
  *
@@ -1677,10 +1691,7 @@ bool kshark_match_pid(struct kshark_context *kshark_ctx,
 bool kshark_match_cpu(struct kshark_context *kshark_ctx,
 		      struct kshark_entry *e, int sd, int *cpu)
 {
-	if (e->stream_id == sd && e->cpu == *cpu)
-		return true;
-
-	return false;
+	return entry_matches_cpu(e, sd, *cpu);
 }
 
 /**
@@ -1827,22 +1838,26 @@ get_entry(const struct kshark_entry_request *req,
 	if (!kshark_instance(&kshark_ctx))
 		return e;
 
+	const bool match_cpu = req->cond == kshark_match_cpu;
+	const int cpu = match_cpu ? *req->values : -1;
 	/*
 	 * We will do a sanity check in order to protect against infinite
 	 * loops.
 	 */
 	assert((inc > 0 && start < end) || (inc < 0 && start > end));
 	for (i = start; i != end; i += inc) {
-		if (req->cond(kshark_ctx, data[i], req->sd, req->values)) {
+		struct kshark_entry *entry = data[i];
+		if (match_cpu ? entry_matches_cpu(entry, req->sd, cpu) :
+		    req->cond(kshark_ctx, entry, req->sd, req->values)) {
 			/*
 			 * Data satisfying the condition has been found.
 			 */
 			if (req->vis_only &&
-			    !(data[i]->visible & req->vis_mask)) {
+			    !(entry->visible & req->vis_mask)) {
 				/* This data entry has been filtered. */
 				e = &dummy_entry;
 			} else {
-				e = data[i];
+				e = entry;
 				break;
 			}
 		}

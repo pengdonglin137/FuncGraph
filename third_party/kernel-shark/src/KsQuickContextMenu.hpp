@@ -45,9 +45,13 @@ class KsQuickContextMenu : public KsQuickMarkerMenu {
 public:
 	KsQuickContextMenu() = delete;
 
+	enum class Content { Full, EventTableTools };
+
 	KsQuickContextMenu(KsDualMarkerSM *dm,
 			   KsDataStore *data, size_t row,
 			   QWidget *parent = nullptr);
+	KsQuickContextMenu(KsDualMarkerSM *dm, KsDataStore *data, size_t row,
+			   Content content, QWidget *parent);
 
 signals:
 	/** Signal to add a task plot. */
@@ -63,6 +67,8 @@ signals:
 	void removeCPUPlot(int sd, int cpu);
 
 private:
+	void _populate(Content content);
+
 	void _hideTask();
 
 	void _showTask();

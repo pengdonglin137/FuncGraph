@@ -540,7 +540,7 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
         self.checkout = self.home / 'FuncGraph tree'
-        self.source = self.checkout / 'build/kernelshark-upstream/current/source'
+        self.source = self.checkout / 'build/kernelshark'
         self.program = self.source / 'bin/kernelshark'
         self.program.parent.mkdir(parents=True)
         self.program.write_text(
@@ -699,6 +699,23 @@ class KernelSharkLaunchTest(unittest.TestCase):
         process = self.run_launch('--check-launch')
         self.assertEqual(process.returncode, 2)
         self.assertIn('Bundled KernelShark is unavailable', process.stderr)
+
+    def test_migration_requires_rebuilding_instead_of_using_the_old_patch_build(self):
+        old_bundle = self.checkout / 'build/kernelshark-upstream/current/source'
+        old_bundle.parent.mkdir(parents=True)
+        self.source.rename(old_bundle)
+        build = self.checkout / 'integrations/kernelshark/build.sh'
+        build.parent.mkdir(parents=True)
+        build.touch()
+
+        process = self.run_launch('--check-launch')
+        self.assertEqual(process.returncode, 2)
+        self.assertIn('Build it first: bash', process.stderr)
+        self.assertIn(str(build), process.stderr)
+
+        shutil.copytree(old_bundle, self.source)
+        process = self.run_launch('--check-launch')
+        self.assertEqual(process.returncode, 0, process.stderr)
 
     def test_desktop_registration_enables_installed_launcher_from_any_directory(self):
         self.use_fake_desktop_tools(include_desktop=False)
