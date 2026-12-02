@@ -277,28 +277,39 @@ class TextViewportTest(unittest.TestCase):
                             }
                             return bounds.apply(this, args);
                         };
-                        window.hoverRoundtrip = async () => {
+                        const nextFrame = () => new Promise(requestAnimationFrame);
+                        const rootHover = () => {
                             const canvas = document.querySelector('.tl-canvas');
                             const [center, vertical] = model.xyOf(0);
-                            const move = offset => canvas.dispatchEvent(new MouseEvent('mousemove',
+                            return offset => canvas.dispatchEvent(new MouseEvent('mousemove',
                                 {bubbles:true, clientX:center + offset, clientY:vertical}));
-                            move(0);
-                            await new Promise(resolve => requestAnimationFrame(resolve));
+                        };
+                        window.settleRoundtripHover = async () => {
+                            await document.fonts.ready;
+                            await nextFrame();
+                            await nextFrame();
+                            rootHover()(0);
+                            await nextFrame();
+                            await nextFrame();
+                        };
+                        window.hoverRoundtrip = async () => {
                             const tip = document.querySelector('.tl-tip');
                             const node = tip.firstElementChild;
                             const text = tip.textContent;
-                            const first = tip.getBoundingClientRect().toJSON();
+                            const first = bounds.call(tip).toJSON();
+                            const move = rootHover();
                             for (let offset = 1; offset <= 12; offset++) move(offset);
-                            await new Promise(resolve => requestAnimationFrame(resolve));
+                            await nextFrame();
                             return {sameNode:node === tip.firstElementChild, sameText:text === tip.textContent,
-                                first, last:tip.getBoundingClientRect().toJSON(),
+                                first, last:bounds.call(tip).toJSON(),
                                 hiddenMeasurements:hiddenTextMeasurements};
                         };
-                        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                     }''')
                     session = page.context.new_cdp_session(page)
                     session.send('Performance.enable')
                     for iteration in range(4):
+                        page.evaluate('settleRoundtripHover()')
+                        self.assertEqual(page.locator('.tl-tip .t-name').inner_text(), 'root')
                         before = {metric['name']: metric['value'] for metric in
                                   session.send('Performance.getMetrics')['metrics']}
                         result = page.evaluate('hoverRoundtrip()')
@@ -309,7 +320,6 @@ class TextViewportTest(unittest.TestCase):
                         self.assertEqual(result['hiddenMeasurements'], 0)
                         self.assertAlmostEqual(abs(result['last']['x'] - result['first']['x']), 12, delta=1)
                         self.assertLessEqual(after['LayoutCount'] - before['LayoutCount'], 2)
-                        self.assertEqual(page.locator('.tl-tip .t-name').inner_text(), 'root')
                         self.assertTrue(page.evaluate('JSON.stringify(roundtripSnapshot()) === JSON.stringify(originalRoundtrip)'))
                         if iteration == 3:
                             break
@@ -320,7 +330,6 @@ class TextViewportTest(unittest.TestCase):
                         self.assertLess(tab['y'] + tab['height'], 844)
                         page.locator('.view-tab[data-view=timeline]').click()
                         page.wait_for_function("() => fgCurrentView() === 'timeline'")
-                        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
 
     def test_tooltips_fit_the_viewport_and_update_on_different_hover_targets(self):
         for mode in ('single', 'sidecar'):
