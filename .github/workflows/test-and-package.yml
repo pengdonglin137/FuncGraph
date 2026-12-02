@@ -85,6 +85,7 @@ jobs:
           LD_LIBRARY_PATH: ${{ runner.temp }}/funcgraph-raw/lib
           FG_RAW_REQUIRED: "1"
         run: |
+          bash tests/ci.sh bash -euo pipefail <<'BASH'
           pkg-config --modversion libtracecmd libtraceevent libtracefs
           for library in libtracecmd libtraceevent libtracefs; do
             test "$(pkg-config --variable=libdir "$library")" = "$RUNNER_TEMP/funcgraph-raw/lib"
@@ -99,11 +100,13 @@ jobs:
             "$virtualenv/bin/python" -m pip install "$package"
             "$virtualenv/bin/python" -I "$workspace/tests/smoke_installed.py" --with-raw
           done
+          BASH
       - name: Build bundled KernelShark from the source distribution
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/funcgraph-raw/lib/pkgconfig
           LD_LIBRARY_PATH: ${{ runner.temp }}/funcgraph-raw/lib
         run: |
+          bash tests/ci.sh bash -euo pipefail <<'BASH'
           source_dir="$(mktemp -d)"
           tar -xf dist/*.tar.gz -C "$source_dir"
           cd "$source_dir"/funcgraph-*
@@ -461,6 +464,7 @@ jobs:
             xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts-$coverage.dat" "--event-counts=$coverage"
           done
+          BASH
       - name: Upload the tested desktop preview
         uses: actions/upload-artifact@v4
         with:
