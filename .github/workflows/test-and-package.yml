@@ -17,6 +17,22 @@ jobs:
             browser: false
           - python: "3.12"
             browser: true
+            shard: '0/6'
+          - python: "3.12"
+            browser: true
+            shard: '1/6'
+          - python: "3.12"
+            browser: true
+            shard: '2/6'
+          - python: "3.12"
+            browser: true
+            shard: '3/6'
+          - python: "3.12"
+            browser: true
+            shard: '4/6'
+          - python: "3.12"
+            browser: true
+            shard: '5/6'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,6 +54,7 @@ jobs:
       - name: Run tests
         env:
           FG_SAMPLE_BROWSER_REQUIRED: ${{ matrix.browser && '1' || '0' }}
+          FG_TEST_SHARD: ${{ matrix.shard }}
         run: |
           python third_party/check_pins.py --allow-uninitialized
           bash tests/ci.sh tests/run.sh
@@ -120,6 +137,7 @@ jobs:
               --timeline --output smoke.html Demo/trace.dat
             grep -q read_value smoke.html
           )
+          mv "$preview_dir/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz.sha256" "$preview_dir/SHA256SUMS-desktop-linux_x86_64"
           ks="$PWD/build/kernelshark"
           cmake -S integrations/kernelshark -B "$ks/plugin" -DFG_KERNELSHARK_SMOKE=ON \
             -DKERNELSHARK_SOURCE="$PWD/third_party/kernel-shark" \
@@ -443,6 +461,14 @@ jobs:
             xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts-$coverage.dat" "--event-counts=$coverage"
           done
+      - name: Upload the tested desktop preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux_x86_64-dist
+          path: |
+            ${{ runner.temp }}/desktop preview/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
+            ${{ runner.temp }}/desktop preview/SHA256SUMS-desktop-linux_x86_64
+          if-no-files-found: error
 
   uftrace:
     runs-on: ${{ matrix.runner }}

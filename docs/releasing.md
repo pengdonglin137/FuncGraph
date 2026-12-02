@@ -12,7 +12,7 @@
 - [ ] Stage explicit paths and write a detailed commit message; push `master` first and record its release commit SHA.
 - [ ] Wait for all CI checks and the `pages` job for that SHA, then compare every deployed Pages file.
 - [ ] Create an annotated tag for that verified commit only, and push the tag separately.
-- [ ] Wait for the complete tag workflow; verify version, draft/prerelease/latest state and all six attachments.
+- [ ] Wait for the complete tag workflow; verify version, draft/prerelease/latest state and all seven attachments.
 - [ ] Download the published attachments; check SHA-256, both native payload manifests and corresponding source, then install in isolation.
 - [ ] Record time, tag, commit, run IDs, tests/skips, attachments and Pages verification before declaring completion.
 
@@ -288,16 +288,17 @@ gh run list --workflow release.yml --limit 5
 For each relevant run, use `gh run watch RUN_ID --exit-status` (replace `RUN_ID`
 with the actual ID). Inspect `gh run view RUN_ID --log-failed` on failure.
 Then confirm the Release is published, not a draft, has the intended stable or
-prerelease status, and contains all six intended attachments:
+prerelease status, and contains all seven intended attachments:
 
 - `funcgraph-VERSION-py3-none-linux_x86_64.whl`: bundled recorder for Linux x86_64.
 - `funcgraph-VERSION-py3-none-linux_aarch64.whl`: bundled recorder for Linux ARM64.
 - `funcgraph-VERSION-py3-none-any.whl`: Python-only wheel.
 - `funcgraph-VERSION.tar.gz`: Python source distribution.
 - `funcgraph-uftrace-VERSION-source.tar.gz`: fully patched native corresponding source.
-- `SHA256SUMS`: checksums for all five distributions/source archives.
+- `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`: bundled KernelShark and desktop demos for Linux x86_64.
+- `SHA256SUMS`: checksums for all six distributions/source archives.
 
-GitHub's two automatic Source code snapshots do not count toward these six
+GitHub's two automatic Source code snapshots do not count toward these seven
 attachments and cannot replace the native corresponding source. Verify that a
 stable release becomes the intended latest; a prerelease must not replace it.
 
@@ -334,7 +335,7 @@ manifests, pinned upstream and file hashes. The x86_64 wheel's
 `fglib/_native/uftrace/source.tar.gz` must exactly match the separate source attachment.
 
 `gh` is not required to publish: normal Git SSH pushes trigger the workflows.
-Use Actions / Releases in the browser and download the six attachments to a fresh
+Use Actions / Releases in the browser and download the seven attachments to a fresh
 `download_dir`, then continue the checksum and installation checks. Public REST
 endpoints `actions/runs?head_sha=COMMIT`, `actions/runs/RUN_ID/jobs`,
 `releases/tags/TAG` and `releases/latest` also expose the relevant results without
@@ -399,7 +400,7 @@ Tag object / release commit SHA:
 CI run ID / head_sha / all jobs and Pages outcome:
 Release run ID / head_sha / all jobs and publish outcome:
 Local test commands, counts and every skip reason:
-Six attachments, SHA256SUMS, native manifests / corresponding source:
+Seven attachments, SHA256SUMS, desktop launch and native manifests / corresponding source:
 Downloaded-package isolated install: architecture, extras, raw, uftrace, tests:
 Pages deployment commit, seven-file comparisons and hashes:
 Uncovered cases, failures and retry reasons, if any:

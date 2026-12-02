@@ -67,6 +67,8 @@ jobs:
         shell: bash
         run: |
           cd dist
+          test -s FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
+          test -s SHA256SUMS-desktop-linux_x86_64
           for checksums in SHA256SUMS*; do
             sha256sum --check "$checksums"
           done

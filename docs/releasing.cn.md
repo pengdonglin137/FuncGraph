@@ -15,7 +15,7 @@
 - [ ] 明确暂存文件，写详细提交日志；先 push `master`，记录发布提交 SHA。
 - [ ] 等待该 SHA 的全部 CI 检查和 `pages` job 成功，逐文件验收线上 Pages。
 - [ ] 只为这个已验证的提交创建 annotated tag，再单独 push 标签。
-- [ ] 等待标签的完整 Release 流水线成功；确认版本、draft/prerelease/latest 状态及六个附件。
+- [ ] 等待标签的完整 Release 流水线成功；确认版本、draft/prerelease/latest 状态及七个附件。
 - [ ] 下载实际发布的附件，核对 SHA-256、双架构内置 uftrace 清单及对应源码，再隔离试装。
 - [ ] 记录时间、标签、提交、Actions 运行 ID、测试与跳过项、附件和 Pages 验收结果，再宣布完成。
 
@@ -267,16 +267,17 @@ gh run list --workflow release.yml --limit 5
 不要仅凭最近一次其他提交的成功记录判断本次发布。
 
 再检查 Releases 页面：标签正确、已发布而非 draft、正式版/预发布状态正确，
-并且有以下六个附件：
+并且有以下七个附件：
 
 - `funcgraph-<版本>-py3-none-linux_x86_64.whl`：内含采集程序的 Linux x86_64 包。
 - `funcgraph-<版本>-py3-none-linux_aarch64.whl`：内含采集程序的 Linux ARM64 包。
 - `funcgraph-<版本>-py3-none-any.whl`：不含原生程序的 Python wheel。
 - `funcgraph-<版本>.tar.gz`：源码发布包，不是 GitHub 自动附加的源码快照。
 - `funcgraph-uftrace-<版本>-source.tar.gz`：已应用全部补丁的原生对应源码。
-- `SHA256SUMS`：上述五个包 / 源码归档的 SHA-256 校验值。
+- `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`：包含 KernelShark 和交互演示的 Linux x86_64 桌面预览包。
+- `SHA256SUMS`：上述六个包 / 源码归档的 SHA-256 校验值。
 
-GitHub 自动附加的两份 Source code 快照不计入这六个附件，也不能替代原生对应源码。
+GitHub 自动附加的两份 Source code 快照不计入这七个附件，也不能替代原生对应源码。
 正式发布还应检查它已成为预期的 latest；预发布应为 prerelease，不能错误替换正式 latest。
 
 下载真正的 Release 附件，再校验和试装，而不只是检查本地构建结果：
@@ -310,7 +311,7 @@ env -u FG_UFTRACE -u FG_UFTRACE_PREFIX "$download_dir/venv/bin/fguftrace" --vers
 `fglib/_native/uftrace/source.tar.gz` 与单独发布的 uftrace 源码附件逐字节一致。
 
 没有 `gh` 不影响发布：Git SSH 推送即可触发工作流，使用 Actions / Releases 网页检查状态，
-把六个附件下载到新建的 `download_dir` 后继续校验和试装。公开 REST API 的
+把七个附件下载到新建的 `download_dir` 后继续校验和试装。公开 REST API 的
 `actions/runs?head_sha=提交SHA`、`actions/runs/运行ID/jobs`、`releases/tags/标签` 和
 `releases/latest` 也可核对对应状态，无需为了读公开结果配置 PAT。遇到 403 / 429 限流应
 按 `X-RateLimit-Reset` / `Retry-After` 等待或查网页；不要高频轮询，也不要把限流误报成构建失败。
@@ -368,7 +369,7 @@ sample 更新走分支 CI，不依赖版本标签。只有共享检查**全部�
 CI 运行 ID / head_sha / 全部 job 与 Pages 结果：
 Release 运行 ID / head_sha / 全部 job 与 publish 结果：
 本地测试命令、计数、所有 skip 原因：
-六个附件、SHA256SUMS 验证、原生 manifest / 对应源码结果：
+七个附件、SHA256SUMS 验证、桌面启动及原生 manifest / 对应源码结果：
 实际下载包的隔离安装：架构、extras、raw、uftrace、测试结果：
 Pages 部署提交、七文件比较和哈希结果：
 未覆盖项、失败及重试原因（若有）：
