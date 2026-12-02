@@ -4004,15 +4004,29 @@ void verifyWorkspaceWidth(KsMainWindow &window)
                 label->fontMetrics().horizontalAdvance(label->text()) <= label->contentsRect().width(),
                 "a narrow A/B readout was clipped or changed");
     }
-    for (const auto *name : {"trace-events-cpu", "trace-events-type", "trace-events-time", "trace-event-search-toggle"})
+    for (const auto *name : {"trace-events-cpu", "trace-events-type", "trace-events-time", "trace-events-follow-time", "trace-event-search-toggle"})
         require(fits(window.findChild<QWidget *>(QString::fromLatin1(name))), "an Events filter or search action was clipped");
     const auto controlY = [&window](const char *name) {
         const auto *widget = window.findChild<QWidget *>(QString::fromLatin1(name));
         return widget->mapTo(&window, widget->rect().center()).y();
     };
-    require(qAbs(controlY("trace-events-cpu") - controlY("trace-events-time")) <= 4 &&
-            controlY("trace-event-search-toggle") > controlY("trace-events-time"),
-            "the compact Events filters did not fit together above the actions");
+    const int facetY = controlY("trace-events-cpu");
+    const int timeY = controlY("trace-events-time");
+    const int findY = controlY("trace-event-search-toggle");
+    const auto *bar = window.findChild<QWidget *>(QStringLiteral("trace-events-search"));
+    const auto *timeControl = bar->findChild<QToolButton *>(QStringLiteral("trace-events-time"));
+    const auto *followControl = bar->findChild<QToolButton *>(QStringLiteral("trace-events-follow-time"));
+    const auto *findControl = bar->findChild<QToolButton *>(QStringLiteral("trace-event-search-toggle"));
+    const auto *scopeLayout = timeControl->parentWidget()->layout();
+    const auto *actions = findControl->parentWidget()->parentWidget();
+    const int scopeAndActions = timeControl->minimumSizeHint().width() + followControl->minimumSizeHint().width() +
+                                2 * scopeLayout->spacing() + actions->minimumSizeHint().width();
+    require(qAbs(facetY - controlY("trace-events-type")) <= 4 &&
+            qAbs(timeY - controlY("trace-events-follow-time")) <= 4 &&
+            ((qAbs(facetY - timeY) <= 4 && findY > timeY + 4) ||
+             (timeY > facetY + 4 && (qAbs(findY - timeY) <= 4 ||
+                                     (findY > timeY + 4 && scopeAndActions > bar->width())))),
+            "the compact Events toolbar separated related controls or used an unnecessary extra row");
     require(window.viewPtr()->selectedRow() == selected && window.traceMarkers()->markerAPos() == 0 &&
             window.traceMarkers()->markerBPos() == data->size() - 1, "resizing changed the selection or A/B");
     if (const auto shot = qEnvironmentVariable("FG_WORKSPACE_WIDTH_SCREENSHOT"); !shot.isEmpty())
@@ -4057,7 +4071,7 @@ void verifyWorkspaceWidth(KsMainWindow &window)
     const auto readableOrNoSpace = [&] {
         if (readableScope())
             return true;
-        const auto *lastScopeControl = task->isVisible() ? task : time;
+        const auto *lastScopeControl = task->isVisible() ? task : followControl;
         const int scopeEnd = lastScopeControl->mapTo(toolbar, QPoint(lastScopeControl->width(), 0)).x();
         const bool inlineSearch = qAbs(controlY("trace-event-search-toggle") - controlY("trace-events-time")) <= 4;
         const int limit = inlineSearch ? find->mapTo(toolbar, QPoint()).x() : toolbar->width();
@@ -4166,13 +4180,15 @@ void verifyWorkspaceWidth(KsMainWindow &window)
                 "Back to view did not restore the range and Events focus after filtered Locate");
     };
     locateWithoutReader([&] { QTest::mouseClick(locate, Qt::LeftButton); });
+    window.resize(560, window.height());
+    waitFor([&] { return window.width() == 560 && fits(locate); }, "could not narrow the preview before forcing overflow");
     const auto locateLabel = locate->text();
     locate->setFocus(Qt::OtherFocusReason);
     require(locate->hasFocus(), "could not focus Locate before the overflow transition");
     locate->setText((locateLabel + QLatin1Char(' ')).repeated(24).trimmed());
     require(locate->sizeHint().width() > preview->width(), "the long Locate label must overflow the preview");
-    window.resize(560, window.height());
-    waitFor([&] { return fits(more) && fits(reveal) && fits(read) && locate->isHidden() && locateAction->isVisible(); },
+    waitFor([&] { return window.width() == 560 && fits(more) && fits(reveal) && fits(read) &&
+                         locate->isHidden() && locateAction->isVisible(); },
             "overflowing Locate was not available in More");
     require(more->hasFocus(), "moving Locate into More lost keyboard focus");
     const auto visibleActions = visibleMoreActions();
@@ -4200,7 +4216,7 @@ void verifyWorkspaceWidth(KsMainWindow &window)
     waitFor([&] { return window.viewPtr()->eventTable()->hasFocus(); }, "dismissing via More did not restore Events keyboard focus");
     locate->setText(locateLabel);
     copy->setFont(copyFont);
-    constexpr int wideWorkspace = 1400;
+    const int wideWorkspace = std::min(1850, QGuiApplication::primaryScreen()->availableGeometry().width());
     window.resize(wideWorkspace, window.height());
     waitFor([&] { return window.width() == wideWorkspace && fits(summary); }, "could not settle the restored wide workspace");
     window.viewPtr()->revealRow(selected);
@@ -4304,7 +4320,7 @@ void verifyWorkspaceWidth(KsMainWindow &window)
             "closing search did not restore the compact Events toolbar and table focus");
     openEventSearch(window.viewPtr());
     waitFor(searchControlsFit, "opening search at 560 px did not reserve room for the Events table");
-    qInfo("PASS workspace width: 560 px, readable A/B, two-row Events toolbar, inline actions and mouse Copy/Dismiss in More");
+    qInfo("PASS workspace width: 560 px, readable A/B, grouped Events toolbar, inline actions and mouse Copy/Dismiss in More");
     qInfo("PASS Events scope: readable count, compact search before results and after edits, and preserved query/focus");
     qInfo("PASS narrow Call Tree toolbar: scope, Inspect, both endpoints and shortcuts fit at 560 px");
 }
@@ -4320,12 +4336,13 @@ void verifyMultiStreamEventLayout(KsMainWindow &window, const QString &file)
     auto *cpu = viewer->findChild<QComboBox *>(QStringLiteral("trace-events-cpu"));
     auto *type = viewer->findChild<QComboBox *>(QStringLiteral("trace-events-type"));
     auto *time = viewer->findChild<QToolButton *>(QStringLiteral("trace-events-time"));
+    auto *follow = viewer->findChild<QToolButton *>(QStringLiteral("trace-events-follow-time"));
     auto *task = viewer->findChild<QToolButton *>(QStringLiteral("trace-events-task-filter"));
     auto *find = viewer->findChild<QToolButton *>(QStringLiteral("trace-event-search-toggle"));
     auto *move = viewer->findChild<QCheckBox *>(QStringLiteral("trace-events-move-timeline"));
     auto *clear = viewer->findChild<QToolButton *>(QStringLiteral("trace-events-clear-filters"));
     auto *inspect = viewer->findChild<QToolButton *>(QStringLiteral("funcgraph-inspect-selected-event"));
-    require(bar && stream && cpu && type && time && task && find && move && clear && inspect,
+    require(bar && stream && cpu && type && time && follow && task && find && move && clear && inspect,
             "missing multi-stream Events controls");
     waitFor([&] { return stream->isVisible() && stream->count() == 3 && task->isVisible(); },
             "the two recordings did not expose all Events filters");
@@ -4340,10 +4357,14 @@ void verifyMultiStreamEventLayout(KsMainWindow &window, const QString &file)
     const auto markers = std::make_pair(window.traceMarkers()->markerAPos(), window.traceMarkers()->markerBPos());
     waitFor([&] { return sameRow(stream, time); }, "the Events filters did not fit together in the wide workspace");
     const int facetsWidth = stream->minimumSizeHint().width() + cpu->minimumSizeHint().width() + type->minimumSizeHint().width();
-    const int timeWidth = time->minimumSizeHint().width() + task->minimumSizeHint().width();
-    const int actionsWidth = find->minimumSizeHint().width() + move->minimumSizeHint().width() +
-                             inspect->minimumSizeHint().width();
-    const int narrowWidth = std::max({500, window.minimumWidth(), facetsWidth + 40, timeWidth + actionsWidth + 50});
+    const int scopeGap = time->parentWidget()->layout()->spacing();
+    const int timeWidth = time->minimumSizeHint().width() + follow->minimumSizeHint().width() +
+                          task->minimumSizeHint().width() + 2 * scopeGap;
+    const auto *actions = find->parentWidget()->parentWidget();
+    const int actionsWidth = actions->minimumSizeHint().width();
+    const int toolbarInsets = window.width() - bar->width();
+    const int narrowWidth = std::max({500, window.minimumWidth(), facetsWidth + 40,
+                                     toolbarInsets + timeWidth + scopeGap + actionsWidth});
     window.activateWindow();
     move->setFocus();
     waitFor([&] { return move->hasFocus(); }, "could not focus Move timeline before reflow");
@@ -4355,11 +4376,11 @@ void verifyMultiStreamEventLayout(KsMainWindow &window, const QString &file)
     qInfo("Events multi-stream layout: window %d px, toolbar %d px, stream/CPU/type/time/task centers %d/%d/%d/%d/%d",
           window.width(), bar->height(), position(stream).y(), position(cpu).y(), position(type).y(), position(time).y(), position(task).y());
     require(window.width() == narrowWidth && sameRow(stream, cpu) && sameRow(stream, type) &&
-            position(time).y() > position(type).y() && sameRow(time, task),
+            position(time).y() > position(type).y() && sameRow(time, task) && sameRow(time, follow),
             "narrow Events did not keep recording, CPU and type together above time and task");
     require(sameRow(time, find) && sameRow(time, move) && sameRow(time, inspect) && move->hasFocus(),
             "Events used a third row despite room by the time filters, or lost focus");
-    const QList<QWidget *> controls{stream, cpu, type, time, task, find, move, inspect};
+    const QList<QWidget *> controls{stream, cpu, type, time, follow, task, find, move, inspect};
     for (const auto *control : controls) {
         require(bar->rect().contains(QRect(control->mapTo(bar, QPoint()), control->size())) &&
                 control->visibleRegion().contains(control->rect()), "a wrapped Events filter was clipped");
@@ -5649,7 +5670,8 @@ void verifyCursorTime(KsMainWindow &window, const QString &file)
     resets.clear();
     browseFromRuler("trace-time-ruler-follow-events");
     require(viewer->isVisible() && table->hasFocus() && back->isVisible() && undo->isVisible() && viewer->followsTimelineWindow() &&
-            viewer->capturedTimeFilter()->range == visibleRange && resets.count() == 1 && proxy->rowCount() == 1 &&
+            viewer->capturedTimeFilter()->range == visibleRange && resets.isEmpty() && proxy->rowCount() == 1 &&
+            proxy->mapToSource(proxy->index(0, 0)).row() == 1 &&
             viewer->selectedRow() == 1 && viewer->localFilters() == qMakePair(int(picked->cpu), name),
             "ruler follow did not open live Events with the current bounds and retained filters");
     showRange(graph, latestRange.first, latestRange.second);
@@ -33154,9 +33176,16 @@ void verifyWaitPixel(KsMainWindow &window)
     require(pointAt(start) == pointAt(reason) && pointAt(wake) == pointAt(reason) && pointAt(end) == pointAt(reason),
             "fixture does not put the two wait phases in the same column");
     graph->grabFramebuffer();
+    QRect groupOutline;
     for (int row : {0, 1, 2, 3}) {
         moveOverEvent(row);
-        require(!outline->isVisible(), "Events hover outlined a grouped wait pixel as an exact phase");
+        require(outline->isVisible() && outline->width() == 3 &&
+                graph->mapFromGlobal(outline->mapToGlobal(QPoint())).x() == xAt(graph, start) - 1,
+                "Events hover did not outline the wait group in its painted column");
+        if (row == 0)
+            groupOutline = outline->geometry();
+        else
+            require(outline->geometry() == groupOutline, "wait members did not outline the same group");
     }
     expectNoHover();
     const auto coarse = histo->bin_size;
@@ -33191,7 +33220,9 @@ void verifyWaitPixel(KsMainWindow &window)
     for (int row : {0, 1, 2, 3}) {
         moveOverEvent(row);
         if (tied) {
-            require(!outline->isVisible(), "Events hover outlined a tied phase that cannot separate at 1 ns/bin");
+            require(outline->isVisible() && outline->width() == 3 &&
+                    graph->mapFromGlobal(outline->mapToGlobal(QPoint())).x() == xAt(graph, start) - 1,
+                    "Events hover lost the tied wait group at 1 ns/bin");
         } else {
             const auto position = graph->mapFromGlobal(outline->mapToGlobal(QPoint()));
             const auto first = row < 2 ? start : wake;
@@ -33205,7 +33236,7 @@ void verifyWaitPixel(KsMainWindow &window)
             markers->markerAPos() == markerA && markers->markerBPos() == markerB,
             "wait hover changed selection, focus, or A/B");
     expectNoHover();
-    qInfo("PASS Events-to-wait hover: exact blocked/woken phases, no outline for shared pixels, unchanged selection and A/B");
+    qInfo("PASS Events-to-wait hover: exact blocked/woken phases or their shared group, unchanged selection and A/B");
     if (tied) {
         const auto bounds = std::make_pair(histo->min, histo->max);
         const auto choose = [&](const QString &title, const QString &duration, ssize_t row) {
@@ -33894,12 +33925,12 @@ void verifyWaitDetails(KsMainWindow &window, bool hasReason, bool gapped = false
     };
     waitFor(inSingleHeaderRow, "wait title and actions did not fit in one row in the short pane");
     for (auto *pane : {waitText, events})
-        pane->setMaximumHeight(pane->fontMetrics().lineSpacing() * 2);
+        pane->setFixedHeight(pane->fontMetrics().lineSpacing() + 2 * pane->frameWidth());
     const auto setReading = [&](QWidget *page, QTextBrowser *pane) {
         waitTabs->setCurrentWidget(page);
         auto *scroll = pane->verticalScrollBar();
         waitFor([&] { return pane->isVisible() && pane->viewport()->height() > 0 && scroll->maximum() > 2; },
-                "wait revisit must have a scrollable text viewport");
+                page == events ? "wait revisit: Related events must scroll" : "wait revisit: Summary must scroll");
         scroll->setValue(scroll->maximum() / 2);
         return scroll->value();
     };

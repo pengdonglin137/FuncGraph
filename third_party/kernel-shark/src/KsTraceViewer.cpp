@@ -1866,10 +1866,12 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
 	auto *preview = new QVBoxLayout(&_filteredEvent);
 	preview->setContentsMargins(0, 0, 0, 0);
 	preview->setSpacing(3);
+	_filteredEvent.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 	_filteredEventControls.setContentsMargins(0, 0, 0, 0);
 	_filteredEventControls.setSpacing(6);
 	_filteredEventHeading.setSpacing(4);
 	_filteredEventActions.setLayout(&_filteredEventControls);
+	_filteredEventActions.installEventFilter(this);
 	_filteredEventHeading.addWidget(&_filteredEventTitle, 1);
 	_filteredEventHeading.addWidget(&_filteredEventActions, 0, Qt::AlignLeft | Qt::AlignVCenter);
 	_filteredEventControls.addWidget(&_filteredEventReveal);
@@ -4605,6 +4607,13 @@ void KsTraceViewer::changeEvent(QEvent *event)
 			_arrangeEventToolbar(width());
 		});
 	}
+}
+
+bool KsTraceViewer::eventFilter(QObject *object, QEvent *event)
+{
+	if (object == &_filteredEventActions && event->type() == QEvent::LayoutRequest && !_filteredEvent.isHidden())
+		_arrangeFilteredEvent(width());
+	return KsDataWidget::eventFilter(object, event);
 }
 
 void KsTraceViewer::showEvent(QShowEvent *event)

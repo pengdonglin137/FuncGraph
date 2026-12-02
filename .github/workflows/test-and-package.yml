@@ -102,11 +102,13 @@ jobs:
           done
           BASH
       - name: Build bundled KernelShark from the source distribution
+        timeout-minutes: 25
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/funcgraph-raw/lib/pkgconfig
           LD_LIBRARY_PATH: ${{ runner.temp }}/funcgraph-raw/lib
         run: |
-          bash tests/ci.sh bash -euo pipefail <<'BASH'
+          bash tests/ci.sh bash -exuo pipefail <<'BASH'
+          ulimit -c 0
           source_dir="$(mktemp -d)"
           tar -xf dist/*.tar.gz -C "$source_dir"
           cd "$source_dir"/funcgraph-*

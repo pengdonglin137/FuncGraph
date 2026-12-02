@@ -238,6 +238,7 @@ public:
 	void setTopRow(size_t r);
 
 	void resizeEvent(QResizeEvent* event) override;
+	bool eventFilter(QObject *object, QEvent *event) override;
 
 	void markSwitch();
 
