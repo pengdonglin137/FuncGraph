@@ -4216,7 +4216,7 @@ void verifyWorkspaceWidth(KsMainWindow &window)
     waitFor([&] { return window.viewPtr()->eventTable()->hasFocus(); }, "dismissing via More did not restore Events keyboard focus");
     locate->setText(locateLabel);
     copy->setFont(copyFont);
-    const int wideWorkspace = std::min(1850, QGuiApplication::primaryScreen()->availableGeometry().width());
+    constexpr int wideWorkspace = 1850;
     window.resize(wideWorkspace, window.height());
     waitFor([&] { return window.width() == wideWorkspace && fits(summary); }, "could not settle the restored wide workspace");
     window.viewPtr()->revealRow(selected);

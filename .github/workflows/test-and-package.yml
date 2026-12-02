@@ -406,7 +406,7 @@ jobs:
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --events-empty-navigation
             QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1400x1000x24' "$ks/plugin/calltree-smoke" \
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/events-cursor.dat" --multi-stream-event-layout
-            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 2400x1500x24' "$ks/plugin/calltree-smoke" \
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --workspace-width
             QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/combo-viewport.dat" --combo-viewport
@@ -417,7 +417,7 @@ jobs:
           done
           QT_SCALE_FACTOR=1 xvfb-run -a -s '-screen 0 1280x800x24' "$ks/plugin/calltree-smoke" \
             "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --adaptive-workspace
-          QT_FONT_DPI=144 xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
+          QT_FONT_DPI=144 xvfb-run -a -s '-screen 0 2400x1500x24' "$ks/plugin/calltree-smoke" \
             "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-type-filter.dat" --workspace-width
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/renamed-task.dat").write_bytes(container(task_name=b"recorded-long-name", timestamp_base=2000000000))'
           xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
