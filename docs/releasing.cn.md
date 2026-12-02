@@ -76,11 +76,11 @@ git log -5 --oneline
 
 ### 选择版本并更新版本号
 
-以下以 **`0.9.8` 为下一次发布的示例**，并不表示已经升级或发布该版本。
+将下方的 **`X.Y.Z`** 换成待发布、尚未使用的版本；示例本身不会升级或发布。
 每次都应先检查是否已使用；`v0.9.4` 已经发布，不能重新创建或移动到新提交。
 
 ```bash
-next_version=0.9.8
+next_version=X.Y.Z
 release_tag="v${next_version}"
 git tag --list "$release_tag"
 git ls-remote --tags origin "refs/tags/$release_tag" "refs/tags/$release_tag^{}"

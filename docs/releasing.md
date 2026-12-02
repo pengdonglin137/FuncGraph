@@ -51,8 +51,8 @@ history; do not move or reuse them.
 ## Release checklist
 
 Run commands from the repository root in the same Bash session. **Stop if any
-command fails.** `0.9.8` below is an example for a future release, not an upgrade
-or publication of that version. Always check availability; published tags such as `v0.9.4` must not be moved or overwritten.
+command fails.** The version below is an example, not a publication or upgrade instruction.
+Always check availability; published tags must not be moved or overwritten.
 
 ### 1. Prepare the release commit
 
@@ -80,7 +80,7 @@ git log -5 --oneline
 Choose an unused version; the following future-version example must not be copied blindly:
 
 ```bash
-next_version=0.9.8
+next_version=X.Y.Z
 release_tag="v${next_version}"
 git tag --list "$release_tag"
 git ls-remote --tags origin "refs/tags/$release_tag" "refs/tags/$release_tag^{}"
