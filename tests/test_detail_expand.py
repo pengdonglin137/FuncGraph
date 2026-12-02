@@ -472,7 +472,7 @@ class DetailExpandTest(unittest.TestCase):
                 self.page = context.new_page()
                 self.page.on('pageerror', lambda error: self.errors.append(str(error)))
                 self.page.add_init_script("localStorage.setItem('fgTl.detailFrac', '0.27')")
-                self.open_report(mode=mode, with_calls=True, count=8, no_text=False)
+                self.open_report(mode=mode, with_calls=True, count=8, no_text=False, serve=True)
                 chart = self.page.locator('.tl-stage')
                 pane = self.page.locator('.tl-detail')
                 resize = self.page.locator('.tl-resizer')

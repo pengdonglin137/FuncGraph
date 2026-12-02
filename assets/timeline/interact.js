@@ -1449,6 +1449,11 @@ window.addEventListener('keydown', ev => {
         return;
     }
     ev.stopPropagation();
+    if (ev.key === ' ' && ev.target.matches?.('.tl-value-evidence > summary')) {
+        ev.preventDefault();
+        if (!ev.repeat) ev.target.click();
+        return;
+    }
     if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.closest && ev.target.closest('button, a[href], summary')) return;
     const navigation = callNavigationKeys.get(ev.key);
     if (navigation) {

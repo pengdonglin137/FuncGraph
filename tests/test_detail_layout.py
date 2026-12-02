@@ -389,7 +389,11 @@ class DetailLayoutBrowserTest(unittest.TestCase):
                             return Math.abs(bounds.left - grid.left) < 1 && Math.abs(bounds.right - grid.right) < 1 &&
                                 body.scrollWidth <= body.clientWidth + 1;
                         }'''))
-                        summary.press('Space')
+                        summary.focus()
+                        self.assertTrue(summary.evaluate('node => node === document.activeElement'))
+                        self.page.keyboard.down('Space')
+                        self.page.evaluate('() => new Promise(requestAnimationFrame)')
+                        self.page.keyboard.up('Space')
                         evidence.locator(':scope > .tl-value-evidence-body').wait_for(state='hidden')
                         self.assertFalse(evidence.evaluate('node => node.open'))
                         self.assertTrue(summary.evaluate('node => node === document.activeElement'))
