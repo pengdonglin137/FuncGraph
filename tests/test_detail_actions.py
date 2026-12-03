@@ -1655,23 +1655,22 @@ class DetailActionsBrowserTest(unittest.TestCase):
         self.page = self.context.new_page()
         self.page.set_default_timeout(5000)
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
-        self.page.goto(self.urls['focus', 'sidecar'])
-        self.page.evaluate('''async () => {
-            await fgSwitchView('text');
-            if (fgData.ready('tlData')) throw Error('Expected an unloaded Timeline');
-            const load = fgData.load;
-            fgData.load = (name, options) => name === 'tlData' ?
-                new Promise(resolve => { window.continueTimelineLoad = resolve; })
-                    .then(() => load(name, options)) : load(name, options);
-        }''')
+        routes = []
+        timeline = '**/timeline.json'
+        self.page.route(timeline, lambda route: routes.append(route))
+        self.page.goto(self.urls['focus', 'sidecar'] + '#L1')
         row = self.page.locator('.line-container[data-func="outer"]').first
         row.locator('.line-content').click()
         number = row.get_attribute('data-line-number')
-        self.page.get_by_role('button', name=f'In Timeline · L{number}', exact=True).press('Enter')
-        self.page.wait_for_function('typeof window.continueTimelineLoad === "function"')
+        self.assertEqual(self.page.evaluate('fgCurrentView()'), 'text')
+        self.assertFalse(self.page.evaluate("fgData.ready('tlData')"))
+        self.assertEqual(routes, [])
+        with self.page.expect_request(timeline):
+            self.page.get_by_role('button', name=f'In Timeline · L{number}', exact=True).press('Enter')
         back = self.page.get_by_role('button', name='Return to Text', exact=True)
         back.focus()
-        self.page.evaluate('continueTimelineLoad()')
+        self.assertEqual(len(routes), 1)
+        routes[0].continue_()
         self.page.locator('[data-recorded-call="0"]').wait_for()
         self.assertTrue(back.evaluate('button => button === document.activeElement'))
         back.press('Enter')
