@@ -30,10 +30,11 @@ workflow must finish successfully.
 | Push to `master` | CI tests and packages; deploys GitHub Pages after checks pass |
 | Pull request or manual `ci` run | CI tests and packages; no Release or Pages deployment |
 | Push to `timeline` or another feature branch only | No workflow triggered by that push |
-| Push a `v*` tag | Checks the version, tests and packages, then publishes a Release |
+| Push a `v*` tag | Checks the version and publishes packages from successful `master` CI for that exact commit |
 
-`.github/workflows/ci.yml` and `.github/workflows/release.yml` share
-`.github/workflows/test-and-package.yml`. Only the release publishing job has
+`.github/workflows/ci.yml` calls `.github/workflows/test-and-package.yml`
+and publishes the tested artifacts. The release workflow reuses those artifacts
+without rebuilding or rerunning the same tests. Only the release publishing job has
 `contents: write`. GitHub Actions must be enabled; publication uses the automatic
 `GITHUB_TOKEN`, so no personal access token or PyPI token needs to be configured.
 Push the tag with your normal authenticated Git connection, not another
@@ -271,11 +272,11 @@ git push origin "refs/tags/$release_tag"
 Do not use a combined `--atomic` branch/tag push as the default: it bypasses
 pre-tag CI / Pages acceptance. No force push is required.
 
-The tag workflow runs `check-tag` → `build` (shared tests and packaging) →
-`publish` (checksum verification and Release creation with generated notes).
-It does not publish if an earlier release job fails. The branch CI, including
-Pages, is a separate run; check both workflows rather than assuming one proves
-the other passed.
+The tag workflow runs `check-tag` → `publish`. It requires a successful `master`
+push CI run for the tagged commit, downloads its `*-dist` artifacts, and verifies
+checksums before publishing. A PR, a manual CI run, another commit, or missing or
+expired artifacts cannot substitute for that CI run's packages. Check both the
+branch CI (including Pages) and the tag workflow before reporting success.
 
 ### 4. Verify the published result
 

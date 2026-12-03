@@ -14,8 +14,12 @@ concurrency:
 jobs:
   check-tag:
     runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: read
     outputs:
       prerelease: ${{ steps.version.outputs.prerelease }}
+      ci-run: ${{ steps.ci.outputs.run_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,20 +45,35 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write("prerelease=" + str(bool(match.group(1))).lower() + "\n")
           PY
-
-  build:
-    needs: check-tag
-    uses: ./.github/workflows/test-and-package.yml
+      - name: Find the successful master CI run for this commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          run_id=$(gh api --method GET "repos/$GH_REPO/actions/workflows/ci.yml/runs" \
+            -f branch=master -f event=push -f status=success -f head_sha="$commit" -F per_page=1 \
+            --jq '.workflow_runs[0].id // empty')
+          if [[ ! $run_id =~ ^[0-9]+$ ]]; then
+            echo "::error::No successful master CI run for $commit; wait for its checks and Pages deployment before tagging."
+            exit 1
+          fi
+          printf 'Using master CI run %s for %s\n' "$run_id" "$commit"
+          printf 'run_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
 
   publish:
-    needs: [check-tag, build]
+    needs: check-tag
     runs-on: ubuntu-22.04
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.check-tag.outputs.ci-run }}
           pattern: '*-dist'
           merge-multiple: true
           path: dist
@@ -67,6 +86,12 @@ jobs:
         shell: bash
         run: |
           cd dist
+          version=${RELEASE_TAG#v}
+          for arch in any linux_x86_64 linux_aarch64; do
+            test -s "funcgraph-$version-py3-none-$arch.whl"
+          done
+          test -s "funcgraph-$version.tar.gz"
+          test -s "funcgraph-uftrace-$version-source.tar.gz"
           test -s FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
           test -s SHA256SUMS-desktop-linux_x86_64
           for checksums in SHA256SUMS*; do

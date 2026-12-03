@@ -296,8 +296,10 @@ class ToolbarOverlayBrowserTest(unittest.TestCase):
                 self.open_report(width=640, height=480, touch=False, mode=mode)
                 requests = []
                 self.page.on('request', lambda request: requests.append(request.url))
-                before = self.state()
                 self.page.locator('[data-act=options]').press('Enter')
+                self.page.evaluate('document.fonts.ready.then(() => undefined)')
+                self.settle()
+                before = self.state()
                 field = self.page.locator('.tl-ftext')
                 field.fill('func:write')
                 field.evaluate('''element => {
@@ -314,6 +316,7 @@ class ToolbarOverlayBrowserTest(unittest.TestCase):
                 self.assertEqual(picker.input_value(), 'name')
                 picker.press('ArrowUp')
                 self.assertEqual(picker.input_value(), 'ctx')
+                self.settle()
                 self.assertEqual(self.state(), before)
                 self.assertFalse(any(url.endswith(('text.html', 'text-index.json', 'compare.json')) for url in requests))
                 if mode == 'sidecar':

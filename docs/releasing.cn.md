@@ -36,7 +36,7 @@
 | push 到 `master` | CI 测试、打包；检查通过后部署 GitHub Pages |
 | 创建 PR 或手动运行 `ci` | CI 测试、打包；不创建 Release，也不部署 Pages |
 | 仅 push 到 `timeline` 等功能分支 | 该 push 不会触发工作流 |
-| push 一个 `v*` 版本标签 | 校验版本、测试、打包，成功后创建 GitHub Release |
+| push 一个 `v*` 版本标签 | 校验版本，使用同一提交通过的 `master` CI 安装包创建 GitHub Release |
 
 **普通 push 成功不等于发布成功；有 Git 标签也不等于已经有 GitHub Release。**
 “未创建版本标签，因此不会触发 Release”是指只推送了分支提交，还没有将
@@ -45,8 +45,8 @@
 相关配置：
 
 - `.github/workflows/ci.yml`：分支/PR CI 和 Pages 部署入口。
-- `.github/workflows/release.yml`：标签发布入口，依次执行 `check-tag` → `build` → `publish`。
-- `.github/workflows/test-and-package.yml`：两种流程共用的测试、构建和安装检查。
+- `.github/workflows/release.yml`：标签发布入口，依次执行 `check-tag` → `publish`，复用分支 CI 产物，不重复测试和打包。
+- `.github/workflows/test-and-package.yml`：分支 CI 中的测试、构建和安装检查。
 - `fglib/constants.py` 的 `APP_VERSION`：唯一版本源，`pyproject.toml` 自动读取。
 
 GitHub Actions 必须启用。发布 job 使用自动提供的 `GITHUB_TOKEN`，只有该 job
@@ -249,9 +249,9 @@ git push origin "refs/tags/$release_tag"
 ```
 
 默认不要把 master 与标签一起 `--atomic` 推送，否则会跳过标签前的 CI / Pages 验收关卡。
-发布工作流先比较**标签指向的提交**中的版本，再运行共用测试/打包，最后下载
-全部 `*-dist` artifacts、核对各自校验清单并合并 `SHA256SUMS`，创建带自动生成说明的 Release。任何前置 job
-失败都不会发布。`master` CI（含 Pages）和标签 Release 是两次独立运行，需分别检查。
+发布工作流先校验**标签指向的提交**中的版本，再从该提交对应的成功 `master` push CI
+下载 `*-dist` 产物、核对校验清单并合并 `SHA256SUMS`，最后创建 Release。其他提交、PR、手动 CI
+或者缺失、过期的产物都不能用来发布。`master` CI（含 Pages）和标签 Release 需分别检查。
 
 ## 5. 确认真正发布成功
 
