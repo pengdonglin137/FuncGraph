@@ -9,6 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -41,16 +42,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Install dependencies
+      - name: Check preinstalled tools and install Python dependencies
+        timeout-minutes: 5
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q binutils shellcheck
-          pip install pyelftools pygments
+          addr2line --version
+          shellcheck --version
+          python -m pip install pyelftools pygments
       - name: Install Playwright + Chromium
         if: matrix.browser
+        timeout-minutes: 8
         run: |
-          pip install playwright
-          python -m playwright install --with-deps chromium
+          python -m pip install playwright
+          python -m playwright install chromium
+          launch_chromium() {
+            python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as playwright:
+              playwright.chromium.launch().close()
+          PY
+          }
+          if ! launch_chromium; then
+            python -m playwright install-deps chromium
+            launch_chromium
+          fi
       - name: Run tests
         env:
           FG_SAMPLE_BROWSER_REQUIRED: ${{ matrix.browser && '1' || '0' }}
@@ -138,14 +153,14 @@ jobs:
             sha256sum -c -- ./*.sha256
             tar -xzf ./*.tar.gz
             cd FuncGraph-Desktop-Preview
+            unset LD_LIBRARY_PATH PKG_CONFIG_PATH
             cmp README.md "$source_dir"/funcgraph-*/integrations/kernelshark/preview-guide.en.md
             cmp 打开说明.md "$source_dir"/funcgraph-*/integrations/kernelshark/preview-guide.md
             ./start --app --check-launch
             ./start --inline-demo --check-launch
             test -s Demo/events-browsing.dat
             test -s Demo/incomplete-task.dat
-            export LD_LIBRARY_PATH="$PWD/build/kernelshark/lib"
-            xvfb-run -a ./build/kernelshark/bin/kernelshark -v
+            LD_LIBRARY_PATH="$PWD/build/kernelshark/lib" xvfb-run -a ./build/kernelshark/bin/kernelshark -v
             PATH=/nonexistent CC=/nonexistent "$(command -v python3)" ./funcgraph.py \
               --timeline --output smoke.html Demo/trace.dat
             grep -q read_value smoke.html

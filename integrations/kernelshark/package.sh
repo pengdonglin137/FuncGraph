@@ -62,11 +62,6 @@ for link in "$build/lib/"libkshark*.so.*; do
     fi
 done
 
-read -r -a compiler <<< "${CC:-cc}"
-"${compiler[@]}" -std=c11 -O2 -Wall -Wextra "${decoder_flags[@]}" \
-    "$root/fglib/native/raw.c" -o "$runtime/bin/funcgraph-raw-decode" \
-    -Wl,-rpath-link,"$lib" "${decoder_libs[@]}"
-
 cat > "$stage/strip-rpath.cmake" <<'EOF'
 file(RPATH_REMOVE FILE "${CMAKE_ARGV3}")
 EOF
@@ -74,7 +69,12 @@ for binary in "$runtime/bin/"* "$lib/"*.so*; do
     [[ -L $binary ]] || cmake -P "$stage/strip-rpath.cmake" "$binary"
 done
 
-export LD_LIBRARY_PATH="$lib"
+read -r -a compiler <<< "${CC:-cc}"
+"${compiler[@]}" -std=c11 -O2 -Wall -Wextra "${decoder_flags[@]}" \
+    "$root/fglib/native/raw.c" -o "$runtime/bin/funcgraph-raw-decode" \
+    -Wl,-rpath-link,"$lib" -Wl,--disable-new-dtags,-rpath,"\$ORIGIN/../lib" "${decoder_libs[@]}"
+
+unset LD_LIBRARY_PATH
 export PYTHONDONTWRITEBYTECODE=1
 PYTHONPATH="$root/tests" python3 - "$stage" "$runtime/bin/funcgraph-raw-decode" <<'PY'
 import resource
@@ -95,8 +95,9 @@ try:
 except (OSError, subprocess.TimeoutExpired) as error:
     sys.exit(f'Cannot check the packaged trace-cmd reader: {error}\n{guidance}')
 if result.returncode != 1 or b'invalid or unsupported trace-cmd container' not in result.stderr:
+    detail = result.stderr.decode(errors='replace').strip()
     sys.exit(f'Packaged trace-cmd reader did not safely reject a truncated recording '
-             f'(exit status {result.returncode}).\n{guidance}')
+             f'(exit status {result.returncode}).\n{detail}\n{guidance}')
 PY
 if [[ $(uname -m) == x86_64 ]]; then
     python3 "$integration/demo/inline-demo.py" build "$package/Demo/Inline"
