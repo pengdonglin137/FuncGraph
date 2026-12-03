@@ -9,6 +9,7 @@ English: [examples.md](examples.md)。完整字段说明见[使用指南](guide.
 | 目标 | 使用案例 | 需要什么 |
 | --- | --- | --- |
 | 找到一次调用的耗时去向 | [从总耗时找到证据](#从总耗时找到证据) | 浏览器，无需安装 |
+| 区分任务可运行前后的等待 | [读懂一次 off-CPU 等待](#读懂一次-off-cpu-等待) | 浏览器，无需安装 |
 | 不采集，立即查看内核与混合调用 | [离线复现](#离线复现) | 安装 Python 包和本仓库的样例文件 |
 | 判断总耗时变化是否来自函数自身 | [读 Compare 的次数和耗时](#读-compare-的次数和耗时) | Python 包和两份仓库样例 |
 | 不重新编译程序，只跟踪内核 | [纯内核案例](capture.cn.md#案例三不重新编译应用只跟踪内核) | root、空闲 tracefs |
@@ -41,6 +42,16 @@ x86_64 / aarch64 原生 wheel 带采集程序和 libmcount；Python-only wheel /
 3. 要核对原始证据，点 **trace lines** 的 `line 276` 或 `line 644`，回到 **Text** 查看同一次调用的入口或返回。返回值是 `512`，这次调用耗时较长并不代表失败。
 
 分析自己的记录时，先核对报告顶部有没有缺数据的提示。耗时拆分包含已记录的信息，不等于完整的 CPU 采样；**tracing overhead** 是自身和子调用中的估算值，不是可再加到总耗时上的一项。需要解释阻塞与唤醒时，再检查是否采到了[调度事件](guide.cn.md#核对采集证据)。
+
+## 读懂一次 off-CPU 等待
+
+打开[混合示例](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)。要回答的问题是：这个 worker 等了约 240 ms，是不是已经可运行，却一直没分到 CPU？
+
+1. 在 **Timeline** 点 **Fit trace**，再打开 **Tools → Tasks**。找到 `kworker/7:0`（PID `9405`），点 **Show**。报告会定位到该任务轨道，并缩放到该任务的记录范围。
+2. 点击 `kworker/7:0` 轨道名下方长条形等待段的中间。**Wait chain** 标题区域显示 **Switch-out → wakeup**，整段约 **239.9 ms**。若没看到这条，先确认 **Tools** 里的 **Off-CPU** 已开启。
+3. 看首行的 **wake latency** 和 **run again on**（窄窗可点 **All columns**）：**14.69 µs**、**CPU 7**。唤醒者一栏是 `demo_mixed` 的 **softirq** 上下文，不能据此认定它的应用代码直接唤醒了 worker。约 239.9 ms 几乎都发生在任务可运行之前；只有 14.69 µs 是可运行但还没得到 CPU 的时间。
+
+想核对数值，可以用 **Export chain CSV**。首行的 `wait_end_ns − ready_time_ns` 为 `347566289 − 347551604 = 14685 ns`。不要用 `wake_time_ns` 代替 `ready_time_ns`：该列在此例记录的是较早的 `sched_waking` 请求，不是 `sched_wakeup` 标记的可运行边界。如果自己的记录缺少可运行边界或恢复事件，**not recorded** 表示未知，不是零。更多限制见[等待链](guide.cn.md#75-等待链点击-off-cpu-段)。
 
 ## 离线复现
 
@@ -122,10 +133,10 @@ funcgraph --no-config samples/sample_mixed.jsonl --timeline --enable-fold --filt
 fgview build/examples/mixed.report --open
 ```
 
-用终端打印的本地 HTTP 地址打开，按 Ctrl+C 停止服务。共享时复制**整个目录**，
-不要只复制或以 `file://` 打开 `index.html`。Timeline 默认先打开，已保存的 Text 偏好或
-行号锚点可覆盖初始视图。Text 在首次访问时加载；进入后完整模型与 DOM 仍常驻，
-sidecar 不是窗口化或全局内存上限。
+用终端打印的本地 HTTP 地址打开，按 Ctrl+C 停止服务。给 `fgview` 传**目录**，不要传
+`index.html`。默认先进入 Timeline；已保存的偏好或行号锚点可能直接打开 Text。
+Text 首次访问时加载。**Full Text** 会渲染全部行；**Windowed Text** 只渲染一个窗口，
+但仍用完整索引筛选。两者都不保证整体内存上限。参见[何时切换 Text 模式](viewer.cn.md#窗口化-text-与-full-text)。
 
 也可只在完整 HTML 超过明确的字节阈值时切换；下面的 64 MiB 是示例，不是默认值：
 
@@ -136,6 +147,24 @@ fgreport -P --report-mode auto --sidecar-threshold 67108864 \
 
 小于或等于阈值时仍在该独立目录里生成单文件 `index.html`。目录输出不要与输入 trace
 或源码混放。更多加载、取消、重试及只保留 Timeline 的选项见[查看器指南](viewer.cn.md)。
+
+### 分享并重新打开 sidecar
+
+核对报告中有无敏感数据，再从仓库根目录打包整个独立报告目录。
+如果曾在同一路径生成过不同报告，请先生成到新目录，避免带上旧资源。
+
+```bash
+tar -czf mixed.report.tar.gz -C build/examples mixed.report
+```
+
+接收方安装 FuncGraph 后，在新的工作目录解压可信压缩包并打开：
+
+```bash
+tar -xzf mixed.report.tar.gz
+fgview mixed.report --open
+```
+
+接收方不需要原始 trace 或源码树。用自己电脑上打印的新地址，不使用发送方的本地地址。
 
 ## 自己采集后保留什么
 

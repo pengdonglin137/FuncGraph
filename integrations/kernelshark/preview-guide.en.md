@@ -1,6 +1,18 @@
 # FuncGraph desktop preview: first run
 
-This Linux x86_64 preview includes KernelShark, the FuncGraph plugin, a trace-cmd decoder, and synthetic recordings. It is not a Python wheel. You can open a demo without installing or compiling the app, recording a trace, or using `sudo`. The archive's Chinese guide is `打开说明.md`.
+This Linux x86_64 preview includes KernelShark, the FuncGraph plugin, a trace-cmd decoder, and synthetic recordings. It is not a Python wheel. After installing the host runtime, launch the viewer as your regular desktop user, without `sudo`. The archive's Chinese guide is `打开说明.md`.
+
+## Before you start
+
+- **Want a preview without installing anything?** Open `离线交互报告.html` from the extracted archive in a browser. It needs no Qt, decoder, or server. For your own `.dat`, see [convert a trace-cmd recording to HTML](https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.md#quick-start).
+- **Want the native viewer?** The release archive is built and tested on **Ubuntu 24.04 x86_64** and requires a graphical desktop. Ubuntu 22.04 cannot launch this build; the filename only identifies the architecture, not compatibility with every Linux distribution. Use a compatible desktop or [build on your target system](https://github.com/pengdonglin137/FuncGraph/tree/master/integrations/kernelshark#build-the-bundled-ui--构建仓库自带的界面).
+
+On Ubuntu 24.04, install any missing runtime packages before running `./start`:
+
+```bash
+sudo apt install python3 libqt5widgets5t64 libqt5network5t64 libglut3.12 \
+    libglu1-mesa libjson-c5 fonts-freefont-ttf
+```
 
 ## One minute: open a demo and inspect a call
 
@@ -36,7 +48,11 @@ In Events, press `C` to return to the selected event. If the table is narrow, us
 
 The demo selects `read_value` and shows its caller source. In **Source**, click **Inline tracks** (under **More** in a narrow pane). Select `prepare` or `decode` in the timeline and check that the source pane jumps to the corresponding line. Inline frames are source context recovered from debug information, not separately recorded calls. Do not count them as extra calls.
 
-The example uses bundled source and DWARF. In addition to the desktop runtime, it needs `addr2line` (binutils) and `pyelftools` in the `python3` environment. It does not need your kernel image or preset.
+The example uses bundled source and DWARF. In addition to the desktop runtime, it needs `addr2line` and `pyelftools` in the `python3` environment used by the launcher. It does not need your kernel image or preset. On Ubuntu 24.04:
+
+```bash
+sudo apt install binutils python3-pyelftools
+```
 
 ## Open your own recording
 
@@ -52,8 +68,10 @@ For source, use a [kernel preset](https://github.com/pengdonglin137/FuncGraph/tr
 
 | Symptom | Next step |
 | --- | --- |
-| No window, a missing library, or a Qt platform error | Run `./start --app` in a terminal in your Linux graphical session and read the first error. The host needs compatible Linux libraries, Python 3.8+, Qt 5, OpenGL/GLUT, and json-c. The archive bundles its decoder, not a complete desktop runtime. Do not start the viewer with `sudo`. |
-| You want to check that the archive was fully extracted and the launcher and plugin are present | Run `./start --app --check-launch`. It checks launch files without opening a window. It does not prove that the Qt runtime or graphical session works. |
+| `GLIBC_… not found` or `GLIBCXX_… not found` | The host's system libraries are too old for this build. Use a compatible system or rebuild on the target; do not replace system libraries or create compatibility symlinks. |
+| Missing `libglut.so.3.12`, `libGLU.so.1`, or `FreeSans.ttf` on Ubuntu 24.04 | Install the runtime packages in [Before you start](#before-you-start), then run `./start --app` to see any remaining error. |
+| Qt cannot connect to a display or initialize its platform plugin | Run `./start --app` from a terminal inside your graphical session as your regular user. A headless SSH session does not provide a desktop; use the HTML report instead. |
+| Want to check the extracted launcher and plugin files | Run `./start --app --check-launch`. It checks launch files without starting Qt. Passing it does not prove the host can open the GUI. |
 | The ordinary demo opens but the inline demo lacks source | Check terminal errors, `addr2line`, and whether `python3` can import `pyelftools`. Make sure you extracted the whole `Demo/Inline` directory. |
 | A recording opens, but a task has no complete calls | Run `./start --empty-task-demo` and choose **Try PID 42** to see the difference. For your own trace, check the selected task, buffer, and capture settings. Scheduler events alone do not include `function_graph` calls. |
 

@@ -38,7 +38,9 @@ fgreport --help
 
 ### 试用 KernelShark 桌面包
 
-从 [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest) 下载 `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`。这是带示例的桌面包，不是 Python wheel。打开内置示例不需要检出仓库、编译或采集权限，但系统需具备[桌面运行依赖](integrations/kernelshark/README.md#local-demo--本机体验版)。
+桌面发布包在 **Ubuntu 24.04 x86_64** 上构建和验证，并非适用于所有 x86_64 Linux；Ubuntu 22.04 无法启动此构建。下载前先核对[运行依赖和替代方案](integrations/kernelshark/preview-guide.md#启动前先核对系统)。
+
+从 [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest) 下载 `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`。这是带示例的桌面包，不是 Python wheel。装齐运行依赖后，不需要检出仓库、编译或采集权限即可打开内置示例。
 
 ```bash
 tar -xzf FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
@@ -46,7 +48,7 @@ cd FuncGraph-Desktop-Preview
 ./start
 ```
 
-运行 `./start /path/to/trace.dat` 打开自己的 trace-cmd 记录。想试试 Events 随时间轴缩放、从内联帧跳到源码，或排查启动失败？请看[桌面上手指南](integrations/kernelshark/preview-guide.md)。要从源码构建或添加应用菜单入口，请看 [KernelShark 集成参考](integrations/kernelshark/README.md#application-menu--应用菜单)。
+运行 `./start /path/to/trace.dat --no-preset` 打开自己的 trace-cmd 记录。如果只想看示例，包内的 `离线交互报告.html` 可直接用浏览器打开，不需要桌面运行依赖。想试试 Events、内联源码或排查启动失败，请看[桌面上手指南](integrations/kernelshark/preview-guide.md)。需要本机构建时，参照[构建说明](integrations/kernelshark/README.md#build-the-bundled-ui--构建仓库自带的界面)。
 
 ## 快速开始
 
@@ -152,11 +154,11 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 需要分析调度和唤醒时，在纯内核采集命令的 `--` 前加 `--sched`。用户态和混合模式每次使用新的采集目录，录完用 `fgreport --open --uftrace DIR` 打开。
 Android 内核若提供 `sched:sched_blocked_reason`，开启调度采集时会自动记录。点击 Timeline 的 off-CPU 段，在 **Wait chain** 查看内核记录的阻塞位置和 I/O wait 标记。
 短时采集全系统调度：先运行 `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`，再运行 `fgreport --open sched.dat` 生成并打开浏览器报告，不依赖 `function_graph`。如果想用桌面界面看同一份文件，[构建可选的 KernelShark](integrations/kernelshark/README.md)后，在仓库运行 `./fgreport kernelshark sched.dat`。参见[二进制采集与配置](docs/raw-input.cn.md)。
-从编译、插桩到生成报告的可执行命令见[用户态与混合采集示例](docs/capture.cn.md#最短流程)；跟踪额外事件见[函数调用与额外事件一起采集](docs/capture.cn.md#函数调用与额外事件一起采集)。
+可以先试[无 root 的用户态采集](docs/capture.cn.md#用户态采集)。如果要同时观察一次运行的用户态和内核态调用，再到[专用测试机做混合采集](docs/capture.cn.md#混合采集)。两条路线都提供编译示例和生成报告的步骤。跟踪额外事件见[函数调用与额外事件一起采集](docs/capture.cn.md#函数调用与额外事件一起采集)。
 
 ## 源码与类型信息
 
-**用户态与内核态源码分别配置。** 用[混合模式示例](docs/capture.cn.md#最短流程)得到 `mixed.data` 后，可按下面的方式添加源码。内核路径和版本必须对应**采集时运行的内核**，而不是分析机的内核：
+**用户态与内核态源码分别配置。** 用[混合模式示例](docs/capture.cn.md#混合采集)得到 `mixed.data` 后，可按下面的方式添加源码。内核路径和版本必须对应**采集时运行的内核**，而不是分析机的内核：
 
 ```bash
 VMLINUX=/path/to/matching/vmlinux
@@ -191,7 +193,7 @@ fgreport -P --uftrace mixed.data -o mixed.html -- --no-config \
 fgreport --report-mode sidecar -o trace.report --open trace.txt
 ```
 
-用 `fgview trace.report --open` 重新打开，分享时发送**整个目录**，不是单独的 `index.html`。
+用 `fgview trace.report --open` 重新打开。发给别人时[打包整个目录](docs/examples.cn.md#分享并重新打开-sidecar)，不要只发 `index.html` 或本地地址。
 需要浏览器原生整篇查找时，在窗口化 Text 中切换 **Full Text**。其他模式和阈值见[本地查看器](docs/viewer.cn.md)。
 
 分享报告前，检查嵌入的参数、路径和源码是否有敏感信息。要能重生成报告，请单独保存原始 trace 和匹配的调试文件。

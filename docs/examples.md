@@ -10,6 +10,7 @@ requires the appropriate target, instrumented program and privileges.
 | Goal | Example | Requirements |
 | --- | --- | --- |
 | Find where one call spent its time | [Go from elapsed time to evidence](#go-from-elapsed-time-to-evidence) | Browser only |
+| Separate time before a task could run from time it spent runnable | [Read an off-CPU wait](#read-an-off-cpu-wait) | Browser only |
 | Explore kernel and mixed calls without recording | [Offline replay](#offline-replay) | Python package and the sample files in this checkout |
 | Check whether a change in total time came from the function itself | [Read calls and durations in Compare](#read-calls-and-durations-in-compare) | Python package and two sample traces |
 | Trace the kernel without rebuilding the application | [Kernel-only case](capture.md#case-3-kernel-only-recording-without-rebuilding-an-application) | Root and idle tracefs |
@@ -45,6 +46,16 @@ Open the [kernel-only sample](https://pengdonglin137.github.io/FuncGraph/sample.
 3. To verify the evidence, click `line 276` or `line 644` under **trace lines**. **Text** shows the entry or return of the same invocation. The recorded return is `512`; a longer call is not necessarily a failure.
 
 For your own trace, check the report's notes about missing data first. The breakdown uses recorded evidence; it is not complete CPU sampling. **Tracing overhead** is estimated within own code and callee time, not an extra term to add to the total. If you need to explain blocking and wakeups, check whether you recorded [scheduler events](guide.en.md#check-what-was-recorded).
+
+## Read an off-CPU wait
+
+Open the [mixed sample](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html). Did the worker wait about 240 ms because it was runnable but could not get CPU time?
+
+1. In **Timeline**, click **Fit trace**, then open **Tools → Tasks**. Click **Show** for `kworker/7:0` (PID `9405`). This brings its track into view and zooms to that task's recorded span.
+2. Click the middle of the long shaded bar below the `kworker/7:0` track label. The **Wait chain** header shows **Switch-out → wakeup** and a whole wait of **239.9 ms**. If the bar is missing, verify that **Off-CPU** is enabled in **Tools**.
+3. In the first row, check **wake latency** and **run again on** (select **All columns** if needed): **14.69 µs**, **CPU 7**. The waker column shows `demo_mixed` in **softirq** context, not proof that its application code directly woke the worker. Almost all the 239.9 ms was *before* the worker became runnable; only the 14.69 µs was spent runnable before it ran again.
+
+To check the arithmetic, use **Export chain CSV**. For the selected row, `wait_end_ns − ready_time_ns` is `347566289 − 347551604 = 14685 ns`. Do not subtract `wake_time_ns` instead: here it marks the earlier `sched_waking` request, not the `sched_wakeup` runnable boundary. If the boundary or the resume is missing in your trace, **not recorded** means unknown, not zero. See [Wait chain](guide.en.md#75-wait-chain-click-an-off-cpu-segment) for coverage and limits.
 
 ## Offline replay
 
@@ -135,11 +146,12 @@ funcgraph --no-config samples/sample_mixed.jsonl --timeline --enable-fold --filt
 fgview build/examples/mixed.report --open
 ```
 
-Use the printed local HTTP address; Ctrl+C stops the server. Share the **complete
-directory**, not just `index.html`, and do not open its entry point through
-`file://`. Timeline is the default initial view; saved Text preferences or line
-anchors may override it. Text loads on first use. Once opened, the complete Text
-model and DOM remain resident: sidecar is not windowing or an overall memory bound.
+Use the printed local HTTP address; Ctrl+C stops the server. Pass the **directory**
+to `fgview`, not `index.html`. Timeline normally opens first; a saved preference
+or a line anchor can open Text instead. Text loads on first use. In **Full Text**,
+all rows are mounted; with **Windowed Text**, only a window of rows is mounted
+while the complete index is available for filtering. Neither mode guarantees an
+overall memory limit. See [when to switch Text modes](viewer.md#windowed-text-or-full-text).
 
 To switch only above an explicit complete-HTML byte threshold, use auto mode. The
 64 MiB below is an example, not a default:
@@ -152,6 +164,27 @@ fgreport -P --report-mode auto --sidecar-threshold 67108864 \
 At or below the threshold, the dedicated directory contains a single-file
 `index.html`. Do not mix report output with input traces or source files. See the
 [viewer guide](viewer.md) for loading, cancellation, retry and Timeline-only options.
+
+### Share and reopen a sidecar
+
+After reviewing the report for sensitive data, package the entire dedicated
+directory from the checkout root. Use a fresh report directory if you have
+regenerated a different report at the same path; old resources may remain.
+
+```bash
+tar -czf mixed.report.tar.gz -C build/examples mixed.report
+```
+
+On the receiving machine with FuncGraph installed, extract the trusted archive
+in a fresh working directory and open it:
+
+```bash
+tar -xzf mixed.report.tar.gz
+fgview mixed.report --open
+```
+
+The recipient does not need the original trace or source tree. Use the new
+URL printed on their machine, rather than forwarding your local viewer URL.
 
 ## What to retain after recording
 

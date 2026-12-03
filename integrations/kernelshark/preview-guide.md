@@ -1,6 +1,18 @@
 # FuncGraph 桌面预览：第一次打开
 
-这是 Linux x86_64 的 KernelShark 桌面包，包含 FuncGraph 插件、trace-cmd 解码器和合成示例。不是 Python wheel，也不需要安装、编译、录制或使用 `sudo` 才能看示例。包内的英文说明是 `README.md`。
+这是 Linux x86_64 的 KernelShark 桌面包，包含 FuncGraph 插件、trace-cmd 解码器和合成示例，不是 Python wheel。装齐主机运行依赖后，用普通桌面用户启动查看器，不要用 `sudo`。包内的英文说明是 `README.md`。
+
+## 启动前先核对系统
+
+- **只想看看示例，不想安装？** 解压后用浏览器打开 `离线交互报告.html`，不需要 Qt、解码器或本地服务。自己的 `.dat` 可按[使用方法](https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.cn.md#使用方法)转成 HTML。
+- **要用原生桌面查看器？** 发布包在 **Ubuntu 24.04 x86_64** 上构建和验证，需要图形桌面。Ubuntu 22.04 无法启动此构建；文件名只标明架构，并非支持所有 Linux 发行版。可换到兼容桌面或[在目标系统上构建](https://github.com/pengdonglin137/FuncGraph/tree/master/integrations/kernelshark#build-the-bundled-ui--构建仓库自带的界面)。
+
+Ubuntu 24.04 如缺少运行依赖，请在运行 `./start` 前安装：
+
+```bash
+sudo apt install python3 libqt5widgets5t64 libqt5network5t64 libglut3.12 \
+    libglu1-mesa libjson-c5 fonts-freefont-ttf
+```
 
 ## 一分钟：打开示例，找到一次调用
 
@@ -36,7 +48,11 @@ cd FuncGraph-Desktop-Preview
 
 启动后会选中 `read_value` 并显示调用处源码。在 **Source** 点 **Inline tracks**（窄栏在 **More** 中），再点时间轴上的 `prepare` 或 `decode`，确认右侧跳到对应源码行。内联帧是由调试信息恢复的源码上下文，不是额外录到的函数调用，不要把它们再计入调用次数。
 
-这个示例使用随包附带的 DWARF 和源码。除普通桌面依赖外，还需主机提供 `addr2line`（binutils）和当前 `python3` 环境内的 `pyelftools`；不需要自己的内核镜像或预设。
+这个示例使用随包附带的 DWARF 和源码。除普通桌面依赖外，还需主机提供 `addr2line`，并且启动器使用的 `python3` 能导入 `pyelftools`；不需要自己的内核镜像或预设。在 Ubuntu 24.04 上可安装：
+
+```bash
+sudo apt install binutils python3-pyelftools
+```
 
 ## 打开自己的记录
 
@@ -52,8 +68,10 @@ cd FuncGraph-Desktop-Preview
 
 | 现象 | 下一步 |
 | --- | --- |
-| 窗口没出现、提示缺少共享库或 Qt 平台插件 | 在 Linux 图形会话的终端运行 `./start --app`，查看第一条错误。宿主需要兼容的 Linux 运行库、Python 3.8+、Qt 5、OpenGL/GLUT 和 json-c；包里带解码器，但不自带整个桌面运行环境。不要用 `sudo` 启动查看器。 |
-| 想确认包完整解压、入口和插件文件都在 | 运行 `./start --app --check-launch`。它检查启动所需文件，不会打开窗口，也不能证明主机的 Qt 或图形会话可用。 |
+| `GLIBC_… not found` 或 `GLIBCXX_… not found` | 主机系统库比发布包需要的版本旧。换到兼容系统，或在目标系统上重新构建；不要替换系统库或靠软链接改库名。 |
+| Ubuntu 24.04 缺少 `libglut.so.3.12`、`libGLU.so.1` 或 `FreeSans.ttf` | 补齐[运行依赖](#启动前先核对系统)，再用 `./start --app` 看还有没有其他错误。 |
+| Qt 无法连接显示器，或无法初始化平台插件 | 在图形会话的终端用普通用户运行 `./start --app`。无图形桌面的 SSH 会话可改用 HTML 报告。 |
+| 想确认启动入口和插件文件完整 | 运行 `./start --app --check-launch`。它只检查启动文件，不启动 Qt；即使通过，也不能证明能开窗。 |
 | 普通示例能打开，但内联演示缺少源码 | 检查终端错误、`addr2line` 和 `python3` 能否导入 `pyelftools`，并确认 `Demo/Inline` 随包完整解压。 |
 | 文件可打开，但某任务没有完整调用 | 试 `./start --empty-task-demo`，点 **Try PID 42** 对比。自己的记录请核对所选任务、缓冲区和采集内容；加载调度事件不等于记录了 `function_graph`。 |
 

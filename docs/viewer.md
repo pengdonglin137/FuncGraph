@@ -1,21 +1,24 @@
 # Local Report Viewer
 
-`fgview` is an optional, read-only HTTP viewer for an existing report. Ordinary FuncGraph HTML still opens offline by double-clicking. The viewer adds no third-party dependencies and does not generate sidecar output, virtualize Text, choose a size threshold or reduce the report's DOM/memory footprint.
+`fgview` opens an existing report over read-only HTTP on your own machine. It
+does not convert a trace or change how the report renders. If you have a raw
+trace rather than a report, [generate a report first](../README.md#already-have-a-trace-generate-a-report-directly).
 
 ## Usage
 
-New chunked sidecars default to [Windowed Text](performance-text-window.md) at
-65,536 records or 64 MiB of rendered Text HTML. Use **Full Text** for
-whole-document browser operations. Append `?text=windowed` or `?text=full` to
-the URL printed by `fgview` to override the renderer. This does not affect
-single-file output or the threshold that selects sidecar in `auto` mode.
+| What you have | How to open it |
+| --- | --- |
+| A self-contained `.html` file, including offline Windowed Text | Open the file directly in a browser. `fgview` is optional. |
+| A sidecar directory with `index.html` and companion resources | Run `fgview REPORT_DIRECTORY --open`. Pass the **directory**, not its `index.html`. |
+| A directory generated in `auto` mode | `fgview REPORT_DIRECTORY --open` works for either result. If the generation summary says `single`, its `index.html` also works offline. |
 
-After installing FuncGraph:
+After installing FuncGraph, choose one of these commands. Here `trace-report`
+is the directory containing `index.html`:
 
 ```bash
 fgview trace.html
-fgview trace.html --open
-fgview /path/to/dedicated-report-directory --port 9000
+fgview trace-report --open
+fgview trace-report --port 9000
 ```
 
 From the source checkout, use `./fgview trace.html` or `python3 -m fglib.viewer trace.html`.
@@ -27,6 +30,20 @@ From the source checkout, use `./fgview trace.html` or `python3 -m fglib.viewer 
 - `--help` lists options and `--version` reports the installed FuncGraph version.
 
 Browser preferences belong to the HTTP origin. Use the same explicit `--port` and hostname across runs if you want to reuse saved view/fold/filter settings; an automatically selected port may change that origin. HTTP preferences are separate from `file://` preferences. The random path itself does not change the origin.
+
+## Share A Report
+
+- **Self-contained HTML:** send the file. The recipient needs only a browser.
+- **Sidecar:** send the complete report directory, preferably as one archive.
+  The recipient extracts it and starts their own `fgview`. Don't send the
+  printed `127.0.0.1` URL; it only works on the machine running that server.
+  See the [pack and reopen walkthrough](examples.md#share-and-reopen-a-sidecar).
+
+Check recorded arguments, addresses, paths and embedded source before sending
+either format. Filtering the display does not remove hidden records from the
+report. For sidecars, generate into a **fresh dedicated directory** before
+sharing; reused directories can retain resources from older reports. Keep
+the original trace and debug files separately for regeneration.
 
 ## File And Directory Modes
 
@@ -85,6 +102,17 @@ Auto mode also requires `--timeline` and a dedicated output **directory**, regar
 The CLI prints the actual mode, full HTML byte count, threshold and entry path; sidecar decisions also print a shell-safe `fgview` command. `fgview` works for either decision. `fgreport --open` in a directory mode runs the loopback viewer in the foreground until Ctrl+C, not a `file://` directory URL. Both options can be stored in INI defaults/presets or with `fgreport init NAME --report-mode auto --sidecar-threshold BYTES`. Explicit `--report-mode single` overrides configured auto mode and writes the ordinary HTML file. Explicit `single-windowed`, `sidecar` and `auto` preserve Text by default.
 
 Generation still renders the full report once and stages the filter index even for a below-threshold decision, then discards that index for single output. It needs temporary disk space for the full HTML plus index and, above threshold, the extracted resources; it does not skip parsing or symbol resolution. Updating a managed directory may switch in either direction without moving its entry path. Old sidecar resources remain available to already-open pages even after a switch back to single; do not interpret those historical directories as evidence that the current entry uses sidecar. Fresh single decisions publish only `index.html` and the hidden ownership marker. The same publication protections described below apply to both decisions.
+
+### Windowed Text or Full Text
+
+Use **Windowed Text** to browse large traces or use the report's own filters
+without mounting all rows. Use **Full Text** for the browser's whole-document
+Find, Select All and printing; allow time for all Text rows to load and render.
+On chunked sidecars, append `?text=windowed` or `?text=full` to the printed URL
+to choose the initial Text renderer. Neither changes the output mode or the
+`auto` byte threshold. New chunked sidecars default to
+[Windowed Text](performance-text-window.md) at 65,536 records or 64 MiB of
+rendered Text HTML.
 
 ### Sidecar loading
 

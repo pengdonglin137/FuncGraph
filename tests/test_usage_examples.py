@@ -10,13 +10,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unicodedata
 import unittest
 from unittest.mock import patch
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
+from urllib.request import urlopen
 
 import helpers
-from fglib import capture, cli
+from fglib import capture, cli, viewer
 from test_capture_examples import shell_blocks
 from test_timeline import invariant_errors
 
@@ -26,6 +28,7 @@ GUIDES = (ROOT / 'docs/examples.cn.md', ROOT / 'docs/examples.md')
 READMES = (ROOT / 'README.cn.md', ROOT / 'README.md')
 CLI_DOCS = (ROOT / 'docs/cli.cn.md', ROOT / 'docs/cli.md')
 USER_GUIDES = (ROOT / 'docs/guide.cn.md', ROOT / 'docs/guide.en.md')
+VIEWER_GUIDES = (ROOT / 'docs/viewer.cn.md', ROOT / 'docs/viewer.md')
 DESKTOP_GUIDES = (ROOT / 'integrations/kernelshark/preview-guide.md',
                   ROOT / 'integrations/kernelshark/preview-guide.en.md')
 OPTION = re.compile(r'(?<![\w-])--?[a-zA-Z][\w-]*')
@@ -81,14 +84,15 @@ class UsageExamplesTest(unittest.TestCase):
             self.assertEqual(invariant_errors(diagnostic), [])
 
     def test_shell_blocks_have_valid_syntax(self):
-        for document in GUIDES + READMES + USER_GUIDES + DESKTOP_GUIDES:
+        for document in GUIDES + READMES + USER_GUIDES + DESKTOP_GUIDES + VIEWER_GUIDES:
             for index, block in enumerate(shell_blocks(document)):
                 with self.subTest(document=document.name, block=index):
                     result = subprocess.run(['bash', '-n'], input=block, text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_local_links_and_section_anchors_resolve(self):
-        for document in GUIDES + READMES + CLI_DOCS + USER_GUIDES + (ROOT / 'docs/capture.cn.md',):
+        documents = GUIDES + READMES + CLI_DOCS + USER_GUIDES + DESKTOP_GUIDES + VIEWER_GUIDES
+        for document in documents + (ROOT / 'docs/capture.cn.md',):
             targets = re.findall(r'\[[^\]\n]+\]\(([^)\s]+)\)', document.read_text(encoding='utf-8'))
             for target in targets:
                 parsed = urlsplit(target)
@@ -277,21 +281,17 @@ class UsageExamplesTest(unittest.TestCase):
                                             mixed_html)), 5)
             comparison = helpers.json_script((output / 'compare.html').read_text(encoding='utf-8'), 'cmpData')
             self.assertTrue(comparison['rows'])
-            sidecar = output / 'mixed.report'
-            index = (sidecar / 'index.html').read_text(encoding='utf-8')
-            descriptor = helpers.json_script(index, 'fgDataManifest')
-            metadata = descriptor['manifest']
-            manifest_path = sidecar / metadata['file']
-            payload = manifest_path.read_bytes()
-            self.assertEqual(len(payload), metadata['bytes'])
-            self.assertEqual(hashlib.sha256(payload).hexdigest(), metadata['sha256'])
-            manifest = json.loads(payload)
-            resources = {}
-            for name, resource in manifest['resources'].items():
-                payload = (manifest_path.parent / resource['file']).read_bytes()
-                self.assertEqual(len(payload), resource['bytes'])
-                self.assertEqual(hashlib.sha256(payload).hexdigest(), resource['sha256'])
-                resources[name] = payload
+            pack, unpack = [line for block in shell_blocks(GUIDES[1]) for line in block.splitlines()
+                            if line.startswith('tar ')]
+            receiver = Path(directory) / 'receiver with spaces'
+            receiver.mkdir()
+            for recipe, working_directory in ((pack, root), (unpack, receiver)):
+                result = subprocess.run(shlex.split(recipe), cwd=working_directory, text=True,
+                                        capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if working_directory == root:
+                    shutil.copyfile(root / 'mixed.report.tar.gz', receiver / 'mixed.report.tar.gz')
+            resources = self.read_shared_sidecar(receiver / 'mixed.report')
             self.assert_models_equal(json.loads(resources['tlData']), mixed)
             sidecar_pool = [source for name, payload in resources.items()
                             if re.fullmatch(r'fgSrc\d+', name) for source in json.loads(payload)]
@@ -299,6 +299,30 @@ class UsageExamplesTest(unittest.TestCase):
             automatic = (output / 'kernel-auto.report/index.html').read_text(encoding='utf-8')
             self.assertIsNone(helpers.json_script(automatic, 'fgDataManifest'))
             self.assert_models_equal(helpers.json_script(automatic, 'tlData'), kernel)
+
+    def read_shared_sidecar(self, bundle):
+        with viewer.create_server(bundle) as server:
+            worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02})
+            worker.start()
+            try:
+                def fetch(relative=''):
+                    with urlopen(urljoin(server.url, relative), timeout=5) as response:
+                        return response.read()
+
+                def verified(path, descriptor):
+                    payload = fetch(path.as_posix())
+                    self.assertEqual(len(payload), descriptor['bytes'])
+                    self.assertEqual(hashlib.sha256(payload).hexdigest(), descriptor['sha256'])
+                    return payload
+
+                metadata = helpers.json_script(fetch().decode('utf-8'), 'fgDataManifest')['manifest']
+                manifest_path = Path(metadata['file'])
+                manifest = json.loads(verified(manifest_path, metadata))
+                return {name: verified(manifest_path.parent / resource['file'], resource)
+                        for name, resource in manifest['resources'].items()}
+            finally:
+                server.shutdown()
+                worker.join()
 
     def assert_models_equal(self, before, after):
         self.assertEqual(before.keys(), after.keys())

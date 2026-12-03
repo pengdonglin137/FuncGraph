@@ -1,20 +1,22 @@
 # 本地报告查看器
 
-`fgview` 是可选的本机只读 HTTP 查看器，用于打开已有报告。普通 FuncGraph HTML 仍可双击离线打开；查看器不新增第三方依赖，不生成 sidecar、不虚拟化 Text、不选择大小阈值，也不减少报告的 DOM 或浏览器内存。
+`fgview` 通过本机只读 HTTP 打开已有报告，不转换 trace，也不改变报告的渲染方式。
+如果手里只有原始 trace，请[先生成报告](../README.cn.md#已有记录直接生成报告)。
 
 ## 使用
 
-新生成的分块 sidecar 达到 65,536 条记录或 64 MiB Text 正文时默认使用
-[窗口化 Text](performance-text-window.md)。整篇查找、选择或打印可切换 **Full Text**。
-在 `fgview` 地址后加 `?text=windowed` 或 `?text=full` 可覆盖默认 renderer；这不改变
-默认输出格式或 `auto` 选择 sidecar 的阈值。
+| 手里有什么 | 怎么打开 |
+| --- | --- |
+| 自包含的 `.html` 文件，包括离线窗口化 Text | 直接用浏览器打开文件，不需要 `fgview`。 |
+| 含 `index.html` 和配套资源的 sidecar | 运行 `fgview REPORT_DIRECTORY --open`，传入**目录**，不要传 `index.html`。 |
+| `auto` 模式生成的报告目录 | 两种结果都能用 `fgview REPORT_DIRECTORY --open`。如果生成摘要显示 `single`，也可离线打开其中的 `index.html`。 |
 
-安装 FuncGraph 后：
+安装 FuncGraph 后，按需选一条命令。`trace-report` 是包含 `index.html` 的目录：
 
 ```bash
 fgview trace.html
-fgview trace.html --open
-fgview /path/to/dedicated-report-directory --port 9000
+fgview trace-report --open
+fgview trace-report --port 9000
 ```
 
 源码目录中可运行 `./fgview trace.html` 或 `python3 -m fglib.viewer trace.html`。
@@ -26,6 +28,17 @@ fgview /path/to/dedicated-report-directory --port 9000
 - `--help` 查看选项，`--version` 显示已安装的 FuncGraph 版本。
 
 浏览器设置按 HTTP 源保存。若希望跨次运行复用视图、折叠和过滤设置，应使用相同的显式 `--port` 和主机名；自动端口可能改变源。HTTP 与 `file://` 的设置也各自独立，随机路径本身不会改变源。
+
+## 分享报告
+
+- **自包含 HTML：** 发送文件即可，接收方只需要浏览器。
+- **Sidecar：** 发送整个报告目录，建议打成一个压缩包。接收方解压后在自己的电脑运行
+  `fgview`。不要发送终端打印的 `127.0.0.1` 地址，它只在运行服务的电脑上有效。
+  参见[打包和重新打开的示例](examples.cn.md#分享并重新打开-sidecar)。
+
+发送前检查报告里的参数、地址、路径和嵌入源码。界面筛选只是隐藏记录，并不从报告删除。
+分享 sidecar 时先生成到**新的独立目录**，避免把复用目录里残留的旧报告资源一起发出。
+原始 trace 和调试文件另行保存，供重新生成报告使用。
 
 ## 单文件与目录模式
 
@@ -79,6 +92,15 @@ Auto 同样需要 `--timeline`，且两种结果的输出目标都为独立**目
 CLI 输出实际模式、完整 HTML 字节数、阈值和入口路径；进入 sidecar 时还会输出经过 shell 引号处理的 `fgview` 命令。两种结果均可用 `fgview` 打开。目录模式下 `fgreport --open` 在前台启动本机只读服务，按 Ctrl+C 结束，不再打开 `file://` 目录地址。两个选项均支持 INI 默认值/preset，也可用 `fgreport init NAME --report-mode auto --sidecar-threshold BYTES` 保存；显式 `--report-mode single` 覆盖配置的 auto，恢复普通 HTML 文件输出。显式选择 `single-windowed`、`sidecar` 或 `auto` 会默认保留 Text。
 
 生成仍完整渲染一次，并暂存过滤索引；未超限时丢弃该索引。临时磁盘需要容纳完整 HTML、索引，以及超限后的外置资源，不减少解析或符号解析工作。更新已托管目录可在两种模式间切换，入口路径不变；切回 single 也保留旧 sidecar 资源供已打开页面使用，不能仅凭历史资源目录判断当前模式。首次生成的小报告只发布 `index.html` 和隐藏归属标记。下述发布保护同样适用于两种结果。
+
+### 窗口化 Text 与 Full Text
+
+浏览大 trace 或使用报告内筛选时，选 **Windowed Text**，不需要一次渲染全部行。
+要用浏览器原生的整篇查找、全选或打印，选 **Full Text**，等待全部 Text 加载和渲染。
+对于分块 sidecar，可在 `fgview` 打印的地址后加 `?text=windowed` 或 `?text=full`，
+指定 Text 的初始渲染模式；不会改变输出格式或 `auto` 的字节阈值。
+新生成的分块 sidecar 达到 65,536 条记录或 64 MiB Text 正文时默认使用
+[窗口化 Text](performance-text-window.md)。
 
 ### Sidecar 加载行为
 

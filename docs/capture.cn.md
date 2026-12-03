@@ -9,11 +9,12 @@
 ## 选择安装包与采集模式
 
 从 GitHub Release 下载与采集机架构匹配的 wheel，通过本地文件安装；本项目的发布
-流程不上传 PyPI。将下例的 `<version>` 替换为实际下载版本：
+流程不上传 PyPI。将下例的 `<version>` 和 `<arch>` 替换为已下载文件的版本和架构
+（`x86_64` 或 `aarch64`）：
 
 ```bash
 uname -m
-python3 -m pip install './funcgraph-<version>-py3-none-linux_x86_64.whl[all]'
+python3 -m pip install './funcgraph-<version>-py3-none-linux_<arch>.whl[all]'
 fgcapture --help
 fguftrace --version
 ```
@@ -42,29 +43,59 @@ wheel 时先取得本仓库的 `samples/demo_mixed.c`，wheel 不会向当前目
 
 ## 最短流程
 
-安装带内置 uftrace 的 Linux wheel；Python-only 包需要 PATH 上带补丁的 uftrace。
-默认使用内置程序及对应 libmcount，`--uftrace-bin PATH` 只是可选覆盖。
+先[安装采集工具](#选择安装包与采集模式)，再在仓库根目录编译示例。只想看应用自己的
+函数，选[用户态采集](#用户态采集)；只有确实要观察同一次运行的内核调用时，才选
+[混合采集](#混合采集)。两条路线不需要都跑。
+
+### 编译并准备输入
 
 ```bash
-# x86_64；ARM64 将 -pg 替换为 -fpatchable-function-entry=2
-cc -pg -g -O0 -fno-omit-frame-pointer -o demo_mixed samples/demo_mixed.c
+case "$(uname -m)" in
+    x86_64) instrumentation=-pg ;;
+    aarch64|arm64) instrumentation=-fpatchable-function-entry=2 ;;
+    *) printf 'This example covers x86_64 and ARM64 only\n' >&2; exit 1 ;;
+esac
+cc "$instrumentation" -g -O0 -fno-omit-frame-pointer -o demo_mixed samples/demo_mixed.c
 printf 'FuncGraph demo\n' > demo-input.txt
+```
+
+`demo_mixed` 不会创建输出文件。两条路线都先用 `: > demo-output.txt` 创建或清空它，
+避免重跑时留下旧数据。每次采集都用新的 `-o` 目录名；采集目录及旁边的 `.fgcapture`
+目录都不能已存在。
+
+### 用户态采集
+
+先[编译并准备输入](#编译并准备输入)。普通用户即可运行，不访问 tracefs。按顺序执行，
+看到报错先停下来检查：
+
+```bash
 : > demo-output.txt
-
-# 不需要 root，也不访问 tracefs
 fgcapture --user -o user.data -- ./demo_mixed demo-input.txt demo-output.txt
+cmp demo-input.txt demo-output.txt
+funcgraph --no-config --uftrace user.data --timeline --enable-fold --filter \
+    --user-src "$PWD" --output user.html
+```
 
-# 同一次运行的用户态 + 内核态；只在空闲的专用实验机执行
+`cmp` 无输出且退出码为 0，表示文件复制成功。用浏览器打开 `user.html`，在 **Timeline**
+搜索 `dispatch_datagram`，确认调用也已录到。到这里即可，不需要执行混合采集。
+
+### 混合采集
+
+先[编译并准备输入](#编译并准备输入)。仅在有 root 权限、tracefs 空闲的专用测试机执行；
+不在共享或生产主机上试跑。仅采集命令需要 `sudo`，文件核对与报告生成用普通用户：
+
+```bash
+: > demo-output.txt
 sudo "$(command -v fgcapture)" --mixed -o mixed.data -- ./demo_mixed demo-input.txt demo-output.txt
-
-# 离线 HTML；不需要额外传 uftrace 路径
+cmp demo-input.txt demo-output.txt
 funcgraph --no-config --uftrace mixed.data --timeline --enable-fold --filter \
     --user-src "$PWD" --output mixed.html
 ```
 
-`demo_mixed` 的输出文件必须预先存在：程序以 `O_WRONLY` 打开它，不会自行创建。
-一次运行完成后用 `cmp demo-input.txt demo-output.txt` 核对文件复制结果。重新采集请
-使用新目录，并在重用输出文件前再次执行 `: > demo-output.txt`，避免残留旧文件尾部。
+成功后打开 `mixed.html`；生成这个基础报告不需要 `vmlinux`。若采集失败，先看终端
+报错，保留已有的 `mixed.data` 及 `mixed.data.fgcapture/`。若恢复日志已生成，查看
+`mixed.data.fgcapture/tracefs-restore.json`。如果是 tracefs 正在使用，不要清除别人的设置；
+见[状态保护与限制](#状态保护与限制)。
 
 用户源码根要对应**导出记录中的路径**，不是固定指向源码文件的父目录。本例记录的是
 `samples/demo_mixed.c`，所以在仓库根目录使用 `--user-src "$PWD"`；传 `samples`
@@ -83,12 +114,9 @@ main → run_round → transfer_file → read_block / write_block
                                      → receive_frame → recvfrom
 ```
 
-先仅执行上面的 `fgcapture --user`，然后生成用户态报告：
+如果已完成[用户态采集](#用户态采集)，可直接打开 `user.html`。要保存可搬运的文本导出：
 
 ```bash
-funcgraph --no-config --uftrace user.data --timeline --enable-fold --filter \
-    --user-src "$PWD" --output user.html
-# 需要保存可搬运的文本导出时：
 fguftrace dump --fgraph --srcline -d user.data > user.jsonl
 ```
 

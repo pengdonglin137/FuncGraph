@@ -9,7 +9,7 @@
 | 不安装、不采集，先看一个真实案例 | 打开 [在线混合报告](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)，选中 `dispatch_datagram` 查看参数和调用点；要在本地重放记录，跟着 [离线样例](examples.cn.md) 做。 |
 | 已有 trace，想打开或生成报告 | 看 [输入方式](#43-输入方式) 或 [按格式选命令](../README.cn.md#已有记录直接生成报告)；用 [KernelShark 桌面包](../README.cn.md#试用-kernelshark-桌面包) 可以直接打开 `.dat`。 |
 | 录制自己的问题 | 先确定要看 [内核、用户态还是两者](capture.cn.md#选择安装包与采集模式)，再按对应步骤采集。 |
-| 判断一次调用为什么慢 | 跟做[耗时分析示例](examples.cn.md#从总耗时找到证据)，再对自己的记录查看[耗时明细](#65-悬停提示和详情面板)；看到 off-CPU 段时查[等待链与调度延迟](#7-分析面板)。 |
+| 判断一次调用为什么慢 | 跟做[耗时分析示例](examples.cn.md#从总耗时找到证据)，再对自己的记录查看[耗时明细](#65-悬停提示和详情面板)；看到 off-CPU 段时可先跟做[等待链示例](examples.cn.md#读懂一次-off-cpu-等待)。 |
 | 在长报告里找某条记录，或比较两次运行 | 按 CPU、任务或事件类型 [筛选 Text](#57-统一过滤器)，或按 [对比视图](#8-对比视图) 准备前后两份记录。 |
 | 看不到源码、参数或调度信息 | 先查 [常见问题](#10-常见问题)，再核对 [采集选项](#33-每个选项影响报告的哪部分) 和 [报告参数](#42-参数分组说明)。 |
 
@@ -168,7 +168,9 @@ FuncGraph 能处理任意的选项组合，缺少的信息会在报告顶部用�
 | `funcgraph-retaddr` | 调用点（返回地址） | 没有源码位置、调用点统计和内联帧 |
 | `funcgraph-tail` | 每个 `}` 后面打印函数名 | 调用配对的可靠性稍差（开了 retval 时内核本来也会打印函数名） |
 | `funcgraph-args` | 函数参数 | 只是看不到参数 |
-| `sched_switch` / `sched_waking` 事件 | 换出时的任务状态、谁唤醒了谁 | 等待链里看不到唤醒者 |
+| `sched_switch` | 换出时的状态、下次实际记录到的切入 | 等待段可能缺少实测状态或恢复点 |
+| `sched_waking` | 唤醒请求及其来源上下文 | 即使知道唤醒延迟，**woken by** 也可能未知 |
+| 匹配的 `sched_wakeup` | 阻塞任务变为可运行的时刻 | 只有请求无法确定唤醒延迟 |
 
 **关于 `funcgraph-args`，不同内核差别很大：**
 
@@ -812,7 +814,7 @@ LLVM 的 `.llvm.<十六进制摘要>`，以及已解码的已知 `[clone ...]` �
 | | 轨道标题底部的**琥珀色横条** | need-resched 窗口：从设置到真正发生调度的这段时间，即调度延迟 |
 | **Off-CPU** | 灰色斜纹段，标注 `off-CPU 7.640 ms · do_wait [S]` | 任务不在 CPU 上的时间，画在当时打开的那一帧的下一层。标注依次是：时长、在哪个函数里等待、换出时的状态（`S` 可中断睡眠、`D` 不可中断、`R` 仍可运行） |
 | | 同样的段带**琥珀色底** | 被抢占（任务本来还能继续运行） |
-| **Wakeups** | **青色箭头**，从唤醒者的圆点指向被唤醒者恢复运行的位置 | 谁在什么时候唤醒了谁（需要 `sched_waking` 或 `sched_wakeup`） |
+| **Wakeups** | **青色箭头**从唤醒请求指向目标任务恢复运行的位置；另有可运行标记 | 请求来源取自 `sched_waking`，可运行标记取自匹配的 `sched_wakeup` |
 | | 只有一个小三角 | 唤醒挤在一起时只画终点。悬停或选中某个任务、悬停某段 off-CPU 时，会画出相关的完整箭头；时间标尺在空间足够时显示“N of M wakeups bunched”，不遮挡轨道标题 |
 | **Preempt depth**（默认关闭） | 切片底部的灰色条，越深表示 preempt 深度越大 | |
 | **Markers** | 切片右边缘的**点线** | 只看到了进入，没看到返回（采集窗口在这里结束，或者事件丢失） |
@@ -1305,6 +1307,8 @@ CSV 的时间列在时间模式使用 `_ns`；count 模式使用 `_units`（调�
 
 ### 7.5 等待链（点击 off-CPU 段）
 
+可先跟做[混合样例](examples.cn.md#读懂一次-off-cpu-等待)。**Off-CPU** 是从换出到实际记录到恢复运行的整个区间，不等于阻塞时间。有匹配的 `sched_wakeup` 确认可运行边界时，等待条区分 **Switch-out → wakeup** 和 **Wakeup → resume**，点哪一段，标题就显示哪一段的时长。只有 `sched_waking` 时可能知道唤醒请求来自哪里，但不能拆分等待。只有 `sched_wakeup` 时，如果也记录到了恢复，就能算出唤醒延迟，但不能据此确定唤醒者。
+
 内核提供 `sched:sched_blocked_reason` 时，纯内核 `--sched` 和默认混合调度采集会同时记录它。悬浮提示和等待链将内核记录的阻塞位置及 `I/O wait` 标记，与调用栈推断出的等待函数分开显示。只给匹配目标 PID 的已观测等待段标注；无标记表示未知，不是 `no`。`I/O wait: yes` 也不表示整个 off-CPU 区间都是设备 I/O 时间。报告存在匹配记录时，等待链 CSV 增加 `blocked_function` 和 `io_wait`（`1`/`0`，未知留空）。
 
 窄幅详情默认显示 **任务、等待时长、等待函数、唤醒者**，不必横向滚动。点 **All columns** 可查看唤醒函数、唤醒延迟、恢复 CPU 和关联间隔；不会重置当前页，CSV 始终导出完整字段。
@@ -1313,7 +1317,7 @@ CSV 的时间列在时间模式使用 `_ns`；count 模式使用 `_units`（调�
 
 ![an_wait](img/an_wait.png)
 
-*等待链（tests/data/pi4_sched.txt）：`python3` 睡了 1.934 ms，被 CPU 2 上的硬中断唤醒，从唤醒到重新运行用了 526 us。*
+*等待链（`tests/data/pi4_sched.txt`）：选中的 `python3` 等待及其唤醒记录。*
 
 一行表示一次等待，从被点击的这段 off-CPU 开始：
 
@@ -1321,9 +1325,9 @@ CSV 的时间列在时间模式使用 `_ns`；count 模式使用 `_units`（调�
 |---|---|
 | task / waited | 任务和等待时长 |
 | waiting in | 在哪个函数里等待（栈上第一个不属于调度器的函数），方括号里是换出时的状态 |
-| woken by | 唤醒者；如果是在中断上下文中唤醒的，附上上下文标签 |
+| woken by | 唤醒请求的记录来源；中断上下文有标签，未知显示 `not recorded` |
 | waker was in | 唤醒者当时在执行什么：跳过了 `try_to_wake_up`、`__wake_up*` 等唤醒函数之后的第一帧，例如 `anon_pipe_write` |
-| wake latency | 从被唤醒到真正开始运行的时间，超过 1 ms 的标红 |
+| wake latency | 从记录到可运行到记录到恢复运行的时间；超过 1 ms 标红，缺任一边界显示 `not recorded` |
 | run again on | 在哪个 CPU 上恢复运行 |
 | link gap | 时间关联候选行恢复运行，到上一行唤醒事件之间的间隔；首行选中的等待没有关联间隔 |
 
@@ -1335,7 +1339,7 @@ CSV 的时间列在时间模式使用 `_ns`；count 模式使用 `_units`（调�
 
 trace 结束时仍未闭合的等待，在时长前显示 **≥**，表示下界。此时恢复 CPU 和唤醒延迟未知，CSV 将结束时间/恢复 CPU/延迟字段留空，并标记 `end_status=trace_end_lower_bound`。即使没有调度事件，已有等待信息仍可查看，同时提示如何采集。长任务名/函数名不会把关闭、导出按钮挤出紧凑窗口；宽表格在面板内部横向滚动。
 
-唤醒者优先取 `sched_waking` 事件：它在唤醒者自己的上下文里触发。`sched_wakeup` 有时在目标 CPU 的 IPI 里触发，这时看到的唤醒者会变成 idle。所以建议采集时开启 `sched_waking`，`fgcapture.sh --sched` 默认就会开。
+CSV 中的 `ready_time_ns` 是记录到的可运行边界。唤醒延迟用 `wait_end_ns − ready_time_ns`，不能改用 `wake_time_ns`。`sched_wakeup` 有时在目标 CPU 的 IPI 里记录，不能把记录该事件的线程当成发出请求的线程。纯内核采集可加 `fgcapture --sched`，启用目标内核提供的调度事件，包括可用的 `sched_waking` 和 `sched_wakeup`。
 
 ### 7.6 调度延迟（Sched latency）
 
@@ -1501,7 +1505,7 @@ fgreport -P -o diagnostic.html trace.txt -- --no-config
 | 现象 | 如何验证与处理 |
 | --- | --- |
 | Timeline 显示 `compressed time` | 没有可用的事件时间戳，横轴只是同任务内按耗时排列。不能从中推断真实空隙或跨任务先后；需要这些信息时，用支持 `funcgraph-abstime` 的采集重新录制。 |
-| 没有 off-CPU 等待链，或唤醒者显示 `<idle>` | 检查原记录是否有 `sched_switch`、`sched_waking` 或 `sched_wakeup`。唤醒可能来自中断，也可能只有目标 CPU 上的 `sched_wakeup`；不要把 `<idle>` 当成已确认的业务线程。重新采集纯内核文本时加 `--sched`，它会启用目标内核上可用的调度事件。 |
+| 缺少 off-CPU 段、唤醒者或唤醒延迟 | 查 `sched_switch` 有没有换出和恢复，`sched_waking` 有没有请求来源，有没有匹配的 `sched_wakeup` 标记可运行边界。中断或 `<idle>` 不代表业务线程；`not recorded` 不等于零。重新采集纯内核记录时加 `--sched`，启用可用调度事件。 |
 | 中断或临界区只显示 `(inferred)`，或缺少关中断、调度延迟 | 检查原始文本的 flags 列（`latency-format`）。从函数名推断的上下文不等同于实测 flags；需要完整分析时请按[采集选项](#33-每个选项影响报告的哪部分)重新录制。 |
 | 参数或返回值没显示 | 内核记录先查原始文本中的参数和 `ret=`；有些内核同时开启 `funcgraph-args` 和 `funcgraph-retaddr` 时不输出参数，`--args` 不会改变这个组合。用户态的 `fgcapture` 默认请求自动采集参数和返回值；如未使用 `--no-args` 仍缺失，查[采集要求与手动规格](capture.cn.md)。报告不能补齐从未记录的值。 |
 

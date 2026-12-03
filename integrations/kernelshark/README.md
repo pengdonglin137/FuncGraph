@@ -12,25 +12,23 @@ Open a `trace.dat` in the bundled KernelShark to inspect function calls and jump
 `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz` from [Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest),
 extract it, and run `./start` from `FuncGraph-Desktop-Preview`. `./start --app --check-launch`
 checks the launch files but does not start Qt; run `./start --app` to diagnose runtime errors.
-The preview needs compatible host Linux libraries,
-Qt 5, OpenGL/GLUT, json-c and Python 3.8+. No compilation or root access is needed to view a recording.
+The release build targets **Ubuntu 24.04 x86_64**. See the [runtime checklist](preview-guide.en.md#before-you-start) before downloading; the archive includes the decoder but not Qt, graphics libraries, or the host runtime.
 
 在 Linux x86_64 上，从发行页下载上面的桌面包，解压后进入 `FuncGraph-Desktop-Preview`，运行
-`./start`。`./start --app --check-launch` 只检查启动文件，不启动 Qt；运行时错误请用 `./start --app` 检查。系统需有兼容的 Linux 运行库、
-Qt 5、OpenGL/GLUT、json-c 和 Python 3.8+；打开记录不必编译，也不需要 root 权限。
+`./start`。`./start --app --check-launch` 只检查启动文件，不启动 Qt；运行时错误请用 `./start --app` 检查。发布包在 **Ubuntu 24.04 x86_64** 上构建和验证；下载前先看[运行依赖](preview-guide.md#启动前先核对系统)。包内有解码器，但不包含 Qt、图形库或主机运行环境。
 
 **Build a runnable preview / 构建可运行的体验包：** After building the bundled desktop UI, run
 `bash integrations/kernelshark/package.sh [output-directory]`. It writes a `.tar.gz` and a SHA-256
 checksum (default: `dist/`). Unpack it and run `./start` to open the synthetic recording in the
 native Timeline, or open `离线交互报告.html` in a browser. Use `./start /path/to/trace.dat` for your
 own recording. The preview does not install anything or contain a recording from the build machine.
-It has the same runtime requirements as the release build.
+It uses the same kinds of runtime libraries as the release build, but is linked against the build system's libraries. Test compatibility on the machines where it will run.
 Before distributing the archive externally, include the matching third-party source and license materials.
 Packaging checks that the bundled decoder can reject a truncated recording without crashing. If the check fails, build the private decoder with `third_party/build.sh`, then rebuild KernelShark against that prefix before packaging again.
 
 构建桌面界面后，运行 `bash integrations/kernelshark/package.sh [输出目录]`，默认在 `dist/`
 生成压缩包和校验文件。解压后运行 `./start` 可直接看合成记录，也可用浏览器打开
-`离线交互报告.html`。用 `./start /path/to/trace.dat` 打开自己的记录。无需安装，也不包含构建机的实采数据。
+`离线交互报告.html`。用 `./start /path/to/trace.dat` 打开自己的记录。无需安装应用，也不包含构建机的实采数据。此包链接的是构建环境的库，请在实际运行的系统上验证兼容性。
 打包时会检查包内解码库能否正常拒绝截断记录。若检查失败，用 `third_party/build.sh` 构建私有解码库，再用该库重新构建 KernelShark 后打包。
 
 **Inline-source demo / 内联源码演示：** Open **FuncGraph 内联演示** on the prepared desktop or run `./start --inline-demo` in the unpacked Linux x86_64 preview. It opens `read_value` and its caller source. Click **Source → Inline tracks** (under **More** in a narrow pane), then click `prepare` or `decode` to jump back to that frame's source. The trace is synthetic, but the source and inline chain are resolved from the included DWARF. It does not need a kernel image, recording permissions, or your usual presets. Building the x86_64 package uses GCC and GNU binutils to produce this fixture. Running the inline demo only needs `addr2line` (binutils) and Python `pyelftools` in addition to the regular desktop runtime.

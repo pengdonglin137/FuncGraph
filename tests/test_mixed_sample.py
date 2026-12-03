@@ -1,6 +1,7 @@
 """Validate the published mixed sample and its no-debug-image fallback."""
 
 from collections import Counter
+import csv
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -332,6 +333,42 @@ class MixedSampleBrowserTest(unittest.TestCase):
         return_row.wait_for(state='visible')
         self.assertIn('__x64_sys_sendto', return_row.inner_text())
         self.assertIn('512', return_row.inner_text())
+        self.assertEqual(errors, [])
+
+    def test_wait_walkthrough_distinguishes_wake_request_from_readiness(self):
+        page, errors, _requests = self.open_page((ROOT / 'sample_mixed.html').as_uri())
+        for label in ('Timeline', 'Fit trace', 'Tools', 'Tasks'):
+            page.get_by_role('button', name=label, exact=True).click()
+        detail = page.locator('.tl-detail')
+        detail.get_by_role('button', name='Show kworker/7:0 9405').click()
+        point = page.evaluate('''async () => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const data = fgData.read('tlData');
+            const wait = data.offcpu.find(record => data.tasks[record[0]].pid === 9405);
+            return fgView('timeline').probe().offXY(wait);
+        }''')
+        page.mouse.move(*point)
+        page.locator('.tl-tip').get_by_text('Switch-out → wakeup', exact=True).wait_for()
+        page.mouse.click(*point)
+        detail.get_by_text('Switch-out → wakeup · 239.9 ms', exact=True).wait_for()
+        self.assertIn('Wait chain · kworker/7:0 9405', ' '.join(detail.inner_text().split()))
+        table = detail.get_by_role('table', name='Wait chain', exact=True)
+        row_text = ' '.join(table.locator('tbody').inner_text().split())
+        self.assertIn('demo_mixed 9416 softirq', row_text)
+        self.assertIn('14.69 us CPU 7', row_text)
+        with page.expect_download() as downloaded:
+            detail.get_by_role('button', name='Export chain CSV', exact=True).click()
+        with downloaded.value.path().open(encoding='utf-8-sig', newline='') as exported:
+            row, = csv.DictReader(exported)
+        self.assertEqual(row['link_kind'], 'selected')
+        self.assertEqual(row['terminal_reason'], 'interrupt-context')
+        self.assertEqual(row['end_status'], 'recorded_resume')
+        self.assertEqual(row['waited_ns'], '239917260')
+        self.assertEqual(row['ready_time_ns'], '347551604')
+        self.assertEqual(row['wait_end_ns'], '347566289')
+        self.assertEqual(row['wake_latency_ns'], '14685')
+        self.assertLess(int(row['wake_time_ns']), int(row['ready_time_ns']))
+        self.assertEqual(int(row['wake_latency_ns']), int(row['wait_end_ns']) - int(row['ready_time_ns']))
         self.assertEqual(errors, [])
 
     def test_compare_walkthrough_distinguishes_self_and_total_time(self):

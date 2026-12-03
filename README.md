@@ -38,7 +38,9 @@ Add `[all]` after the wheel filename inside the quotes for fast symbol lookup an
 
 ### Try the KernelShark desktop preview
 
-Download `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest). It contains a viewer and demos, not a Python wheel. No checkout, compilation, or recording permission is needed to open the bundled recording, but your system needs the [desktop runtime](integrations/kernelshark/README.md#local-demo--本机体验版).
+The release preview is built and tested on **Ubuntu 24.04 x86_64**. It is not a portable build for all x86_64 Linux systems; Ubuntu 22.04 cannot launch this build. Check the [desktop runtime and alternatives](integrations/kernelshark/preview-guide.en.md#before-you-start) before downloading.
+
+Download `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest). It is a viewer with demos, not a Python wheel. With the runtime installed, no checkout, compiler, or recording permission is needed for the demo.
 
 ```bash
 tar -xzf FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
@@ -46,7 +48,7 @@ cd FuncGraph-Desktop-Preview
 ./start
 ```
 
-Use `./start /path/to/trace.dat` to open a trace-cmd recording. To try Events following the visible timeline, jump from inline frames to source, or troubleshoot launch errors, follow the [desktop quick-start guide](integrations/kernelshark/preview-guide.en.md). To build from source or add a permanent menu entry, see the [KernelShark integration reference](integrations/kernelshark/README.md#application-menu--应用菜单).
+Use `./start /path/to/trace.dat --no-preset` to open a trace-cmd recording. If you only want the bundled demo, `离线交互报告.html` in the archive opens in a browser without the desktop runtime. For Events, inline source, or launch errors, see the [desktop quick-start guide](integrations/kernelshark/preview-guide.en.md). To build locally, see the [build instructions](integrations/kernelshark/README.md#build-the-bundled-ui--构建仓库自带的界面).
 
 ## Quick start
 
@@ -154,11 +156,11 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 For scheduling and wakeup analysis, add `--sched` before `--` in the kernel-only capture command. For user or mixed capture, use a new recording directory for each run and open it with `fgreport --open --uftrace DIR`.
 On Android kernels exposing `sched:sched_blocked_reason`, scheduling capture also records it automatically. Click an off-CPU segment in Timeline to see the recorded blocking function and I/O-wait flag in **Wait chain**.
 For a short system-wide scheduling capture, run `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`, then `fgreport --open sched.dat` for a browser report. This does not need `function_graph`. To open the same file in the desktop UI, use `./fgreport kernelshark sched.dat` from a checkout with the [optional KernelShark build](integrations/kernelshark/README.md). See [binary capture and setup](docs/raw-input.md).
-See the [user and mixed capture walkthrough](docs/capture.md#quick-start) for commands from build and instrumentation through report generation, or [recording extra events](docs/capture.md#record-functions-and-extra-events-together) for event selection.
+Try [user-only capture without root](docs/capture.md#user-only-capture) first. If you need both user and kernel calls from the same run, use [mixed capture on a dedicated test host](docs/capture.md#mixed-capture). Both routes show how to build the demo and generate a report. See [recording extra events](docs/capture.md#record-functions-and-extra-events-together) for event selection.
 
 ## Source and type information
 
-Keep **user and kernel sources separate**. After the [mixed capture walkthrough](docs/capture.md#quick-start) produces `mixed.data`, add source as shown here. Use paths and revisions for the kernel **running during capture**, not the analysis machine's kernel:
+Keep **user and kernel sources separate**. After the [mixed capture walkthrough](docs/capture.md#mixed-capture) produces `mixed.data`, add source as shown here. Use paths and revisions for the kernel **running during capture**, not the analysis machine's kernel:
 
 ```bash
 VMLINUX=/path/to/matching/vmlinux
@@ -197,7 +199,7 @@ resources read from disk on demand, generate a **sidecar directory**:
 fgreport --report-mode sidecar -o trace.report --open trace.txt
 ```
 
-Reopen it with `fgview trace.report --open`, and share the **whole directory**, not just `index.html`.
+Reopen it with `fgview trace.report --open`. To send it to someone else, [package the whole directory](docs/examples.md#share-and-reopen-a-sidecar), not just `index.html` or the local URL.
 For the browser's own whole-document Find, switch from windowed Text to **Full Text**.
 See the [viewer guide](docs/viewer.md) for other modes and thresholds.
 

@@ -11,11 +11,12 @@ To explore saved recordings without preparing a capture environment, start with
 
 Download the wheel for the **recording host** from GitHub Releases and install
 the local file; this release workflow does not publish to PyPI. Replace
-`<version>` with the downloaded version:
+`<version>` and `<arch>` with the version and architecture (`x86_64` or
+`aarch64`) in the downloaded filename:
 
 ```bash
 uname -m
-python3 -m pip install './funcgraph-<version>-py3-none-linux_x86_64.whl[all]'
+python3 -m pip install './funcgraph-<version>-py3-none-linux_<arch>.whl[all]'
 fgcapture --help
 fguftrace --version
 ```
@@ -45,31 +46,66 @@ from a FuncGraph checkout; installing a wheel does not create
 
 ## Quick start
 
-Install the Linux wheel with bundled uftrace. Python-only installations need a
-patched uftrace on PATH. The bundled executable and recording libraries are
-selected automatically; `--uftrace-bin PATH` is an optional override.
+First [install the recorder](#choose-a-package-and-capture-mode), then build
+the demo from the checkout root. Choose [user-only capture](#user-only-capture)
+to inspect application functions. Choose [mixed capture](#mixed-capture) only
+if you need kernel calls from the same run. You don't need to do both.
+
+### Build the demo and prepare input
 
 ```bash
-# x86_64; use -fpatchable-function-entry=2 instead of -pg on ARM64
-cc -pg -g -O0 -fno-omit-frame-pointer -o demo_mixed samples/demo_mixed.c
+case "$(uname -m)" in
+    x86_64) instrumentation=-pg ;;
+    aarch64|arm64) instrumentation=-fpatchable-function-entry=2 ;;
+    *) printf 'This example covers x86_64 and ARM64 only\n' >&2; exit 1 ;;
+esac
+cc "$instrumentation" -g -O0 -fno-omit-frame-pointer -o demo_mixed samples/demo_mixed.c
 printf 'FuncGraph demo\n' > demo-input.txt
+```
+
+The demo does not create its output file. Both routes run `: > demo-output.txt`
+to create or truncate it so an earlier run can't leave trailing bytes. Use a
+fresh `-o` directory name each time: neither the capture directory nor its
+adjacent `.fgcapture` directory may already exist.
+
+### User-only capture
+
+[Build the demo and prepare input](#build-the-demo-and-prepare-input) first.
+Run as a regular user; this does not access tracefs. Run the commands in order
+and stop if one fails:
+
+```bash
 : > demo-output.txt
 fgcapture --user -o user.data -- ./demo_mixed demo-input.txt demo-output.txt
+cmp demo-input.txt demo-output.txt
+funcgraph --no-config --uftrace user.data --timeline --enable-fold --filter \
+    --user-src "$PWD" --output user.html
+```
+
+If `cmp` prints nothing and exits with status 0, the file copy succeeded.
+Open `user.html` in a browser and search **Timeline** for `dispatch_datagram`
+to confirm a call was recorded. You can stop here without running mixed capture.
+
+### Mixed capture
+
+[Build the demo and prepare input](#build-the-demo-and-prepare-input) first.
+Use only a dedicated test host with root access and idle tracefs, not a shared
+or production host. Only the recording command needs `sudo`; check the output
+and generate the report as a regular user:
+
+```bash
+: > demo-output.txt
 sudo "$(command -v fgcapture)" --mixed -o mixed.data -- ./demo_mixed demo-input.txt demo-output.txt
+cmp demo-input.txt demo-output.txt
 funcgraph --no-config --uftrace mixed.data --timeline --enable-fold --filter \
     --user-src "$PWD" --output mixed.html
 ```
 
-User-only recording needs no root and never inspects tracefs. Mixed recording
-is for an idle dedicated experimental host. Add matching `--vmlinux`,
-`--kernel-src`, `--func-links --highlight-code` and a pinned source revision
-when generating reports with kernel BTF/source. `--user-src` selects the
-separate user source tree; it never receives kernel web links.
-
-The demo opens its output with `O_WRONLY`, not `O_CREAT`: create it first as
-shown. Check the copied data with `cmp demo-input.txt demo-output.txt`. Use a
-fresh capture directory for every run, and truncate a reused output again with
-`: > demo-output.txt` to avoid retaining an older file's trailing bytes.
+After a successful run, open `mixed.html`; the basic report does not need
+`vmlinux`. If recording fails, read the terminal error and preserve any
+`mixed.data` and `mixed.data.fgcapture/` left behind. Check
+`mixed.data.fgcapture/tracefs-restore.json` if it was created. If tracefs is busy,
+do not clear another session's settings; see the [safety boundary](#safety-boundary).
 
 Choose the source root from the **exported paths**, not automatically the source
 file's parent. This case records `samples/demo_mixed.c`, so use `--user-src "$PWD"`
@@ -90,11 +126,10 @@ main → run_round → transfer_file → read_block / write_block
                                      → receive_frame → recvfrom
 ```
 
-Run the user-only command above, then generate a report or save a portable export:
+If you completed [user-only capture](#user-only-capture), `user.html` is ready
+to open. To save a portable text export:
 
 ```bash
-funcgraph --no-config --uftrace user.data --timeline --enable-fold --filter \
-    --user-src "$PWD" --output user.html
 fguftrace dump --fgraph --srcline -d user.data > user.jsonl
 ```
 

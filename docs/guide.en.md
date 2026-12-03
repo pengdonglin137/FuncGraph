@@ -9,7 +9,7 @@ Start with the task you have now; you do not need to read the guide in order:
 | Try a real example without installing or recording | Open the [live mixed report](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html) and select `dispatch_datagram` for its arguments and call site. To replay saved traces locally, follow the [offline examples](examples.md). |
 | Open a trace I already have | See [accepted inputs](#43-input) or [pick a command by format](../README.md#already-have-a-trace-generate-a-report-directly). The [KernelShark preview](../README.md#try-the-kernelshark-desktop-preview) can open `.dat` directly. |
 | Record my own workload | Decide whether you need [kernel calls, user calls, or both](capture.md#choose-a-package-and-capture-mode), then follow the matching capture recipe. |
-| Find out why a call was slow | Try the [timing walkthrough](examples.md#go-from-elapsed-time-to-evidence) before reading the [time breakdown](#65-tooltip-and-detail-panel) of your own trace. For off-CPU segments, see [wait chains and scheduling latency](#7-analysis-panels). |
+| Find out why a call was slow | Try the [timing walkthrough](examples.md#go-from-elapsed-time-to-evidence) before reading the [time breakdown](#65-tooltip-and-detail-panel) of your own trace. For off-CPU segments, try the [wait-chain walkthrough](examples.md#read-an-off-cpu-wait). |
 | Find an event in a large report or compare two runs | [Filter Text](#57-unified-filter) by CPU, task, or event type; use [Compare](#8-compare-view) for two recordings. |
 | Understand why source, arguments, or scheduling details are missing | Start with the [FAQ](#10-faq), then check [capture options](#33-what-each-option-contributes) and [report options](#42-options-by-topic). |
 
@@ -176,7 +176,9 @@ FuncGraph accepts any combination of options; missing information is explained b
 | `funcgraph-retaddr` | call sites (return addresses) | no source locations, no call-site statistics, no inline frames |
 | `funcgraph-tail` | the function name after every `}` | call pairing is slightly less robust (with retval the kernel prints the name anyway) |
 | `funcgraph-args` | function arguments | arguments are just not shown |
-| `sched_switch` / `sched_waking` events | task state at switch-out, who woke whom | the wait chain cannot name the waker |
+| `sched_switch` | switch-out state and the next recorded switch-in | the wait can lack a recorded state or resume point |
+| `sched_waking` | wake request and its source context | **woken by** may be unknown even when wake latency is known |
+| matching `sched_wakeup` | the point when a blocked task became runnable | a wake request alone cannot establish wake latency |
 
 **`funcgraph-args` behaves very differently between kernels:**
 
@@ -919,7 +921,7 @@ Each overlay can be switched off; buttons of overlays without data are hidden.
 | | **amber band** under the track header | need-resched window: from setting the flag until the schedule happens, i.e. scheduling latency |
 | **Off-CPU** | grey hatched segment labeled `off-CPU 7.640 ms · do_wait [S]` | the task was not on a CPU; drawn one level below the frame that was open. Label: duration, function it waited in, state at switch-out (`S` interruptible sleep, `D` uninterruptible, `R` still runnable) |
 | | the same with an **amber tint** | preempted (it could have kept running) |
-| **Wakeups** | **teal arrow** from a dot at the waker to where the woken task resumes | who woke whom and when (needs `sched_waking` or `sched_wakeup`) |
+| **Wakeups** | **teal arrow** from the recorded wake request to where the target resumes; a separate mark for readiness | request source from `sched_waking`; the readiness mark uses a matching `sched_wakeup` |
 | | only a small head | bunched wakeups show just the end point. Hovering or selecting a task, or hovering an off-CPU segment, draws its full arrows. The time ruler shows “N of M wakeups bunched” when it fits, without covering track headers |
 | **Preempt depth** (off by default) | grey bar at the bottom of a slice, darker for deeper | |
 | **Markers** | **dotted right edge** | entry seen, return not (the capture ended, or events were lost) |
@@ -1456,6 +1458,8 @@ The error navigator in the toolbar (`◀ N errors · to user ▶`): click the la
 
 ### 7.5 Wait chain (click an off-CPU segment)
 
+Try the [mixed-sample walkthrough](examples.md#read-an-off-cpu-wait) before interpreting your own trace. **Off-CPU** is the whole time between switch-out and the recorded resume, not necessarily time blocked. When a matching `sched_wakeup` marks a runnable boundary, the bar separates **Switch-out → wakeup** from **Wakeup → resume**; click either part to see its duration in the header. If only `sched_waking` was recorded, the request can identify the source but cannot split the wait. If only `sched_wakeup` was recorded, a matching resume can establish latency without naming a waker.
+
 When the kernel exposes `sched:sched_blocked_reason`, kernel `--sched` and default mixed scheduling capture include it. The tooltip and Wait chain show the recorded blocking site and `I/O wait` flag separately from the stack-derived **waiting in** function. Only records that match an observed wait for the target PID annotate it. A missing flag is unknown, not `no`; `I/O wait: yes` does not make the entire off-CPU interval device I/O time. For reports with matched evidence, Wait chain CSV adds `blocked_function` and `io_wait` (`1`/`0`, blank if unknown).
 
 Narrow detail panes show the task, wait duration, waiting function, and waker without horizontal scrolling. Select **All columns** for the waker's function, wake latency, resume CPU, and link gap. The toggle keeps the current page, and CSV always includes all fields.
@@ -1464,7 +1468,7 @@ At wide zoom levels, dense short waits starting in the same pixel and stack row 
 
 ![an_wait](img/an_wait.png)
 
-*Wait chain (tests/data/pi4_sched.txt): `python3` slept 1.934 ms, was woken by a hardirq on CPU 2 and ran again 526 us later.*
+*Wait chain from `tests/data/pi4_sched.txt`: the selected `python3` wait and its recorded wakeup details.*
 
 One row per wait, starting with the clicked off-CPU segment:
 
@@ -1472,9 +1476,9 @@ One row per wait, starting with the clicked off-CPU segment:
 |---|---|
 | task / waited | task and wait time |
 | waiting in | function it waited in (first frame on the stack that is not scheduler code), state at switch-out in brackets |
-| woken by | the waker, with a context tag if the wakeup came from an interrupt |
+| woken by | the recorded wake request source, with an interrupt tag when applicable; `not recorded` if the source is unknown |
 | waker was in | what the waker was doing: the first frame above `try_to_wake_up`, `__wake_up*` and similar, e.g. `anon_pipe_write` |
-| wake latency | time from the wakeup until the task ran again; red above 1 ms |
+| wake latency | time from recorded readiness until the recorded resume; red above 1 ms; `not recorded` if either boundary is missing |
 | run again on | CPU it resumed on |
 | link gap | for a temporal candidate: time from this row's resume to the wakeup in the preceding row; the selected wait has no link gap |
 
@@ -1486,7 +1490,7 @@ Resolved short chains download immediately. Long or not yet fully resolved chain
 
 An interval still open at trace end shows **≥** before its duration; this is a lower bound. Its resume CPU and wake latency are not known, and CSV leaves the end/resume/latency fields empty with `end_status=trace_end_lower_bound`. Recorded waiting information remains available even without scheduler events; the panel then also explains how to capture them. Long task/function names cannot push the close/export controls outside compact windows; wide tables scroll inside the panel.
 
-The waker is taken from `sched_waking` when available: it fires in the waker's context. `sched_wakeup` can fire in an IPI on the target CPU, and the waker would then look like idle. Enable `sched_waking` when capturing; `fgcapture.sh --sched` does.
+In CSV, `ready_time_ns` is the recorded runnable boundary. Use `wait_end_ns − ready_time_ns` for wake latency, not `wait_end_ns − wake_time_ns`. A `sched_wakeup` may be logged in an IPI on the target CPU; the task logging that event does not establish who requested the wake. `fgcapture --sched` in kernel mode enables available scheduler events, including `sched_waking` and `sched_wakeup` when the kernel exposes them.
 
 ### 7.6 Scheduling latency (Sched latency)
 
@@ -1652,7 +1656,7 @@ Replace `trace.txt` with your ftrace text file; see [commands for other input fo
 | Symptom | Check and next step |
 | --- | --- |
 | Timeline says `compressed time` | No usable event timestamps are available; calls are packed by duration within a task. Don't infer real gaps or cross-task ordering. If you need either, recapture with kernel support for `funcgraph-abstime`. |
-| No off-CPU wait chains, or the waker is `<idle>` | Look for `sched_switch`, `sched_waking`, or `sched_wakeup` in the recording. A wakeup might come from an interrupt, or the trace may only contain `sched_wakeup` on the target CPU; `<idle>` does not identify a confirmed application thread. Add `--sched` for a new kernel text capture to enable available scheduler events. |
+| Off-CPU segment, waker, or wake latency is missing | Check `sched_switch` for switch-out and resume, `sched_waking` for request source, and a matching `sched_wakeup` for readiness. An interrupt or `<idle>` source does not identify an application thread. `not recorded` is not zero. Add `--sched` to a new kernel capture to enable available scheduler events. |
 | Interrupts or critical sections are `(inferred)`, or IRQ-off and scheduling latency are missing | Check for the flags column (`latency-format`) in the raw text. Inference from function names is not equivalent to observed flags. See [capture options](#33-what-each-option-contributes) before recording again. |
 | Arguments or return values are missing | For kernel traces, check the raw text for arguments and `ret=`. Some kernels omit arguments when `funcgraph-args` and `funcgraph-retaddr` are both enabled; `--args` does not change that combination. For user capture, `fgcapture` requests automatic argument and return capture by default. If fields are missing without `--no-args`, check the [recording requirements and explicit specifications](capture.md). A report cannot add values that were never recorded. |
 

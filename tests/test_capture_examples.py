@@ -14,18 +14,36 @@ from urllib.parse import unquote, urlsplit
 import helpers
 from fglib import capture
 from test_timeline import invariant_errors
-from test_uftrace_export import AVAILABLE, COMPILE_FLAGS, EXECUTABLE
+from test_uftrace_export import AVAILABLE, EXECUTABLE
 
 
 ROOT = Path(helpers.ROOT)
 GUIDES = ('docs/capture.cn.md', 'docs/capture.md', 'docs/pigz.cn.md', 'docs/pigz.md')
+BASH_BLOCK = r'^```bash\n(.*?)^```'
 
 
 def shell_blocks(path):
-    return re.findall(r'^```bash\n(.*?)^```', path.read_text(encoding='utf-8'), re.M | re.S)
+    return re.findall(BASH_BLOCK, path.read_text(encoding='utf-8'), re.M | re.S)
+
+
+def quick_start_blocks(filename, heading):
+    content = (ROOT / 'docs' / filename).read_text(encoding='utf-8')
+    section = content.split('\n## ' + heading + '\n', 1)[1].split('\n## ', 1)[0]
+    return re.findall(BASH_BLOCK, section, re.M | re.S)
 
 
 class CaptureDocumentationTest(unittest.TestCase):
+    def test_quick_start_recipes_match_and_keep_sudo_out_of_user_capture(self):
+        blocks = quick_start_blocks('capture.md', 'Quick start')
+        self.assertEqual(blocks, quick_start_blocks('capture.cn.md', '最短流程'))
+        build, user, mixed = blocks
+        self.assertNotIn('sudo', build + user)
+        for recipe, mode in ((user, 'user'), (mixed, 'mixed')):
+            self.assertIn(f'--{mode} -o {mode}.data', recipe)
+            self.assertIn(f'--uftrace {mode}.data', recipe)
+            self.assertIn(f'--output {mode}.html', recipe)
+        self.assertIn('sudo', mixed)
+
     def test_all_capture_case_shell_blocks_have_valid_syntax(self):
         for filename in GUIDES:
             blocks = shell_blocks(ROOT / filename)
@@ -77,22 +95,25 @@ class NativeCaptureExampleTest(unittest.TestCase):
             source_directory.mkdir()
             source = source_directory / 'demo_mixed.c'
             shutil.copyfile(ROOT / 'samples/demo_mixed.c', source)
-            binary = root / 'demo_mixed'
-            environment = dict(os.environ, FG_CONFIG=str(root / 'absent.ini'))
-            compiler = next(line for block in shell_blocks(ROOT / 'docs/capture.md')
-                            for line in block.splitlines() if line.startswith('cc '))
-            compiler = compiler.replace('-pg', ' '.join(COMPILE_FLAGS))
-            subprocess.run(['bash', '-eu', '-c', compiler], cwd=root, check=True, capture_output=True)
-            original = root / 'input.bin'
-            original.write_bytes(bytes(range(256)) * 4)
-            output = root / 'output.bin'
-            output.touch()
+            tools = root / 'tools'
+            tools.mkdir()
+            executables = {
+                'fgcapture': [sys.executable, str(ROOT / 'fgcapture')],
+                'funcgraph': [sys.executable, str(ROOT / 'funcgraph.py')],
+                'uftrace': [str(EXECUTABLE.resolve())],
+            }
+            for name, command in executables.items():
+                launcher = tools / name
+                launcher.write_text('#!/bin/sh\nexec ' + shlex.join(command) + ' "$@"\n')
+                launcher.chmod(0o755)
+            environment = dict(os.environ, FG_CONFIG=str(root / 'absent.ini'),
+                               PATH=str(tools) + os.pathsep + os.environ.get('PATH', os.defpath))
+            build, user, _ = quick_start_blocks('capture.md', 'Quick start')
+            self.assertNotIn('sudo', build + user)
+            recorded = subprocess.run(['bash', '-eu', '-c', build + user], cwd=root,
+                                      env=environment, text=True, capture_output=True, timeout=30)
+            self.assertEqual(recorded.returncode, 0, recorded.stdout + recorded.stderr)
             data = root / 'user.data'
-            recorded = subprocess.run([sys.executable, str(ROOT / 'fgcapture'), '--user',
-                '--uftrace-bin', str(EXECUTABLE.resolve()), '-o', str(data), '--', str(binary),
-                str(original), str(output)], cwd=root, env=environment, text=True, capture_output=True, timeout=30)
-            self.assertEqual(recorded.returncode, 0, recorded.stderr)
-            self.assertEqual(output.read_bytes(), original.read_bytes())
             evidence = root / 'user.data.fgcapture'
             invocation = json.loads((evidence / 'command.json').read_text())
             self.assertIn('--auto-args', invocation)
@@ -113,15 +134,14 @@ class NativeCaptureExampleTest(unittest.TestCase):
                               record.get('name') == 'receive_frame' and record['type'] == 'exit'], ['512', '-1'])
             trace = root / 'user.jsonl'
             trace.write_text(exported.stdout, encoding='utf-8')
+            jsonl_report = root / 'jsonl.html'
+            rendered = subprocess.run([sys.executable, str(ROOT / 'funcgraph.py'), '--no-config',
+                '--timeline', '--enable-fold', '--filter', '--user-src', str(root),
+                '--output', str(jsonl_report), str(trace)], cwd=root, env=environment, text=True,
+                capture_output=True, timeout=30)
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
             reports = []
-            for mode, arguments in [('directory', ['--uftrace', str(data), '--uftrace-bin', str(EXECUTABLE.resolve())]),
-                                    ('jsonl', [str(trace)])]:
-                report = root / (mode + '.html')
-                rendered = subprocess.run([sys.executable, str(ROOT / 'funcgraph.py'), '--no-config',
-                    '--timeline', '--enable-fold', '--filter', '--user-src', str(root),
-                    '--output', str(report), *arguments], cwd=root, env=environment, text=True,
-                    capture_output=True, timeout=30)
-                self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            for report in (root / 'user.html', jsonl_report):
                 html = report.read_text(encoding='utf-8')
                 model = helpers.json_script(html, 'tlData')
                 sources = model['sources']
