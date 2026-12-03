@@ -2802,6 +2802,7 @@ class BrowserSmokeTest(unittest.TestCase):
                 const canvas = document.querySelector('.tl-canvas');
                 return {taskY: probe.TRACKS[target].y, scrollTop: pane.scrollTop, maxScroll: pane.scrollHeight - pane.clientHeight,
                     paneHeight: pane.clientHeight, totalHeight: pane.scrollHeight,
+                    paneContentHeight: pane.getBoundingClientRect().height - pane.clientTop,
                     selection: probe.sel(), view: probe.view(), point: probe.xyOf(target),
                     canvasHeight: canvas.getBoundingClientRect().height};
             };
@@ -2820,7 +2821,7 @@ class BrowserSmokeTest(unittest.TestCase):
         for key in ('taskY', 'scrollTop', 'totalHeight', 'selection', 'view'):
             self.assertEqual(resized[key], initial[key], key)
         self.assertLess(resized['paneHeight'], initial['paneHeight'])
-        self.assertEqual(resized['canvasHeight'], resized['paneHeight'])
+        self.assertEqual(resized['canvasHeight'], resized['paneContentHeight'])
         self.assertEqual(resized['maxScroll'] - initial['maxScroll'], initial['paneHeight'] - resized['paneHeight'])
         self.page.mouse.move(*resized['point'])
         self.ev('settleTrackResize()')
@@ -3000,17 +3001,24 @@ class BrowserSmokeTest(unittest.TestCase):
         self.page.click('.tl-detail .tl-close')
         self.ev('fgNotifyFilter("", null)')
         self.assertEqual(self.ev("fgView('timeline').probe().TRACKS.filter(track => track.h > 0).length"), count)
-        gap = self.ev('''target => {
+        gap = self.ev('''async target => {
             const probe = fgView('timeline').probe(), track = probe.TRACKS[target];
             const scroll = document.querySelector('.tl-scroll'), canvas = document.querySelector('.tl-canvas');
             scroll.scrollTop = track.y;
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const box = canvas.getBoundingClientRect();
-            return [box.left + box.width / 2, box.top + track.h - 3];
+            return [box.left + box.width / 2, box.top + track.y + track.h - scroll.scrollTop - 3];
         }''', target)
         self.page.mouse.click(*gap)
         self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
         self.assertFalse(self.ev("fgView('timeline').probe().TRACKS.some(track => track.collapsed)"))
-        self.page.mouse.click(gap[0], gap[1] + 3)
+        next_header = self.ev('''target => {
+            const track = fgView('timeline').probe().TRACKS[target + 1];
+            const scroll = document.querySelector('.tl-scroll');
+            const box = document.querySelector('.tl-canvas').getBoundingClientRect();
+            return [box.left + box.width / 2, box.top + track.y - scroll.scrollTop + 6];
+        }''', target)
+        self.page.mouse.click(*next_header)
         self.assertTrue(self.ev('target => fgView("timeline").probe().TRACKS[target + 1].collapsed', target))
         self.assertFalse(self.ev('target => fgView("timeline").probe().TRACKS[target].collapsed', target))
 

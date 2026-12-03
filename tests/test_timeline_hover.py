@@ -803,7 +803,8 @@ class TimelineHoverTest(unittest.TestCase):
                         const boundsAfter = band?.getBoundingClientRect();
                         const facts = {trackPaints, rulerChanged:ruler.toDataURL() !== before.ruler,
                             bandGrew:boundsAfter?.width > before.width,
-                            coverage:!!boundsAfter && (globalRange ? boundsAfter.height === bounds.height :
+                            coverage:!!boundsAfter && (globalRange ? boundsAfter.height === canvas.clientHeight &&
+                                Math.abs(boundsAfter.height - bounds.height) < 1 :
                                 boundsAfter.height > 0 && boundsAfter.height < bounds.height &&
                                 boundsAfter.top <= clientY && clientY < boundsAfter.bottom),
                             hitCanvas:document.elementFromPoint(clientX + 20, clientY) === canvas};
