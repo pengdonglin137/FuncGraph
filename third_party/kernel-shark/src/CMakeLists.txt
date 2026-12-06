@@ -11,11 +11,32 @@ add_library(kshark SHARED libkshark.c
                           libkshark-configio.c
                           libkshark-collection.c)
 
-target_link_libraries(kshark trace::cmd
-                             trace::fs
-                             trace::event
-                             jsonc::jsonc
-                             ${CMAKE_DL_LIBS})
+if (FG_KERNELSHARK_STATIC_TRACE)
+    find_package(Threads REQUIRED)
+    foreach(library IN ITEMS TraceCmd TraceFS TraceEvent)
+        get_filename_component(directory "${${library}_LIBRARY}" DIRECTORY)
+        get_filename_component(basename "${${library}_LIBRARY}" NAME_WE)
+        set(archive "${directory}/${basename}.a")
+        if (NOT EXISTS "${archive}")
+            message(FATAL_ERROR "Missing ${archive}; build the private libraries with FG_STATIC_RAW_DECODER=1 first")
+        endif()
+        list(APPEND trace_archives "${archive}")
+        target_include_directories(kshark PUBLIC "${${library}_INCLUDE_DIR}")
+    endforeach()
+    get_filename_component(jsonc_libdir "${JSONC_LIBRARY}" DIRECTORY)
+    find_library(FG_JSONC_ARCHIVE NAMES libjson-c.a HINTS "${jsonc_libdir}" NO_DEFAULT_PATH REQUIRED)
+    find_library(FG_ZSTD_ARCHIVE NAMES libzstd.a REQUIRED)
+    find_library(FG_ZLIB_ARCHIVE NAMES libz.a REQUIRED)
+    target_include_directories(kshark PUBLIC "${JSONC_INCLUDE_DIR}")
+    target_compile_definitions(kshark PUBLIC ${JSONC_DEFINITIONS})
+    target_link_options(kshark PRIVATE "LINKER:-z,defs"
+        "LINKER:--exclude-libs,libzstd.a:libz.a")
+    target_link_libraries(kshark PRIVATE -Wl,--whole-archive ${trace_archives} "${FG_JSONC_ARCHIVE}"
+        -Wl,--no-whole-archive "${FG_ZSTD_ARCHIVE}" "${FG_ZLIB_ARCHIVE}" Threads::Threads)
+else()
+    target_link_libraries(kshark PUBLIC trace::cmd trace::fs trace::event jsonc::jsonc)
+endif()
+target_link_libraries(kshark PUBLIC ${CMAKE_DL_LIBS})
 
 set_target_properties(kshark  PROPERTIES
                                   SOVERSION ${KS_VERSION_MAJOR}

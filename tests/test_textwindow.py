@@ -394,6 +394,24 @@ class TextWindowTest(unittest.TestCase):
         self.assertEqual(facts['visible'], facts['total'])
         self.assertLessEqual(self.mounted(), 160)
 
+    def test_wakeup_filter_reaches_events_outside_the_text_window(self):
+        self.page.goto(urljoin(self.server.url, 'mixed/index.html?text=windowed'))
+        self.page.locator('[data-view=text]').click()
+        content = self.page.locator('#content')
+        rows = content.locator('.line-container:visible')
+        rows.first.wait_for()
+        initially_mounted = rows.evaluate_all('rows => Math.max(...rows.map(row => +row.dataset.lineNumber))')
+        field = self.page.get_by_role('textbox', name='Filter trace lines', exact=True)
+        if not field.is_visible():
+            self.page.get_by_role('button', name='Filter', exact=True).click()
+        field.fill('event:="sched:sched_wakeup"')
+        self.page.locator('#filterBox').get_by_role('button', name='Apply', exact=True).click()
+        self.page.locator('#textFilterStatus:not([hidden])').wait_for(state='attached')
+        self.assertGreater(self.page.evaluate('Math.max(...fgFilterState.lines)'), initially_mounted)
+        rows.filter(has_text='sched_wakeup:').first.wait_for()
+        self.assertTrue(self.page.get_by_role('button', name='Full Text', exact=True).is_visible())
+        self.assertLessEqual(self.mounted(), 160)
+
     def test_fold_hides_complete_descendants_and_keeps_zero_return_in_summary(self):
         self.open_report()
         facts = self.page.evaluate('''async () => {
@@ -1012,6 +1030,19 @@ class TextWindowTest(unittest.TestCase):
                 else:
                     self.assertGreater(self.mounted(), 9000)
                 self.assertEqual(self.page.evaluate('!!fgTextWindow'), windowed)
+
+    def test_documented_windowed_link_opens_same_line_without_loading_full_text(self):
+        for query in ('?text=windowed', '?tag=shared&text=windowed'):
+            with self.subTest(query=query):
+                self.requests.clear()
+                self.page.goto(urljoin(self.server.url, f'index.html{query}#L8500'))
+                self.page.wait_for_function('''() => {
+                    const row = document.getElementById('L8500');
+                    return row && fgTextWindow && keyboardSelectedLine === row;
+                }''')
+                self.assertEqual(self.text_html_requests(), ['text-8192.html'])
+                self.assertLessEqual(self.mounted(), 160)
+                self.assertTrue(self.page.get_by_role('button', name='Full Text', exact=True).is_visible())
 
     def text_html_requests(self):
         return [url.rsplit('/', 1)[-1] for url in self.requests if '/text-' in url and url.endswith('.html')]

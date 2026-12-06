@@ -21,6 +21,7 @@
 #include <QComboBox>
 #include <QCursor>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QFormLayout>
 #include <QHelpEvent>
 #include <QLabel>
@@ -134,7 +135,10 @@ void KsGLWidget::initializeGL()
 	_dpr = QApplication::desktop()->devicePixelRatio();
 	ksplot_init_opengl(_dpr);
 
-	ksplot_init_font(&_font, 15, TT_FONT_FILE);
+	const QString bundledFont = QCoreApplication::applicationDirPath() +
+				    QStringLiteral("/../share/fonts/FreeSans.ttf");
+	const QByteArray fontFile = QFile::encodeName(bundledFont);
+	ksplot_init_font(&_font, 15, QFile::exists(bundledFont) ? fontFile.constData() : TT_FONT_FILE);
 
 	_updateLabelSize();
 	update();

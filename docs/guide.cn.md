@@ -7,11 +7,12 @@
 | 我想…… | 从这里开始 |
 | --- | --- |
 | 不安装、不采集，先看一个真实案例 | 打开 [在线混合报告](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)，选中 `dispatch_datagram` 查看参数和调用点；要在本地重放记录，跟着 [离线样例](examples.cn.md) 做。 |
-| 已有 trace，想打开或生成报告 | 看 [输入方式](#43-输入方式) 或 [按格式选命令](../README.cn.md#已有记录直接生成报告)；用 [KernelShark 桌面包](../README.cn.md#试用-kernelshark-桌面包) 可以直接打开 `.dat`。 |
-| 录制自己的问题 | 先确定要看 [内核、用户态还是两者](capture.cn.md#选择安装包与采集模式)，再按对应步骤采集。 |
-| 判断一次调用为什么慢 | 跟做[耗时分析示例](examples.cn.md#从总耗时找到证据)，再对自己的记录查看[耗时明细](#65-悬停提示和详情面板)；看到 off-CPU 段时可先跟做[等待链示例](examples.cn.md#读懂一次-off-cpu-等待)。 |
+| 手里已有文件，想打开或生成报告 | [按报告或记录的格式选择打开方式](../README.cn.md#已有记录直接生成报告)；用 [KernelShark 桌面包](../README.cn.md#试用-kernelshark-桌面包) 可以直接打开 trace-cmd 的 `.dat`。 |
+| 报告已打开，不确定该用哪个控件 | [按任务找入口：定位调用、跳到时间戳或核对事件](#打开报告后从哪里下手)。 |
+| 录制自己的问题 | [先决定要录哪些调用、调度事件或返回值](capture.cn.md#先决定要采集什么)，用短录核对。 |
+| 找到慢调用，或判断慢在哪里 | 不知道函数名时，[先选时间范围](examples.cn.md#在一段时间内找慢调用)；已知是哪次调用时，[看耗时拆分](examples.cn.md#从总耗时找到证据)；看到 off-CPU 段时，[读等待链](examples.cn.md#读懂一次-off-cpu-等待)。 |
 | 在长报告里找某条记录，或比较两次运行 | 按 CPU、任务或事件类型 [筛选 Text](#57-统一过滤器)，或按 [对比视图](#8-对比视图) 准备前后两份记录。 |
-| 看不到源码、参数或调度信息 | 先查 [常见问题](#10-常见问题)，再核对 [采集选项](#33-每个选项影响报告的哪部分) 和 [报告参数](#42-参数分组说明)。 |
+| 看不到预期的调用、参数或调度事件 | [先判断数据在哪一步缺失](#判断数据在哪一步缺失)，再决定重生成报告还是重录。只缺源码时，先[核对调试文件和源码](#核对源码和类型)。 |
 
 ## 目录
 
@@ -41,18 +42,17 @@ sidecar 目录并通过 `fgview` 打开。报告包含以下标签页：
 | **Timeline** | 每个任务一条轨道的时序火焰图，横轴是时间，纵轴是调用深度；附带错误、临界区、调度延迟、唤醒等分析 | `--timeline` |
 | **Compare** | 和另一份 trace 按函数比较调用次数和耗时 | `--compare BASE` |
 
-一个典型流程：
+### 打开报告后从哪里下手
 
-```bash
-# 目标机上（root）：采集一条命令的执行过程，带调度事件和开销标定
-fgcapture.sh --sched --calibrate -o /tmp/ftrace.txt -- cat /nonexistent
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 按名字找一次调用 | 在 **Timeline → Find function** 输入名字或正则并按回车。它在当前筛选范围内选中匹配，不隐藏其他调用。[用同一份记录对比查找和筛选](examples.cn.md#选择搜索筛选还是裁剪)。 |
+| 核对一次调用实际记录了什么 | 在 **Timeline** 选中切片，用详情里的 **trace lines** 跳到 **Text**。缩放和筛选不会补出未采集的字段。[跟着示例从调用找到原始证据](examples.cn.md#从总耗时找到证据)。 |
+| 跳到日志里的时间戳 | 如果支持 **Recorded timestamp**，在 **Timeline → Tools → Go to…** 里选择它。定位只移动视区，不会选中调用。不要把绝对时间戳填进报告起点偏移栏。[对照两种时间坐标](examples.cn.md#按原始时间戳定位)。 |
+| 不知道函数名，想找慢调用 | 在 **Timeline** 的任务轨道上按住 Shift 拖出慢区间，打开范围汇总。按 **max** 找最慢的单次调用，按 **self** 看各函数自身代码的估算耗时。[跟着区间示例练习](examples.cn.md#在一段时间内找慢调用)。 |
+| 按类型找原始事件 | 在 **Text** 中确认事件已显示（需要时把 **Events: hidden** 切到 **Events: shown**），再用 **Event type**（如果有）。计数针对整份报告，不限于当前可见行。[核对筛选和缺失数据](#判断数据在哪一步缺失)。 |
 
-# 开发机上：生成报告
-python3 funcgraph.py --timeline --enable-fold --filter --fast \
-    --vmlinux vmlinux --kernel-src linux/ \
-    --base-url https://elixir.bootlin.com/linux/v6.18/source \
-    --output report.html ftrace.txt
-```
+还没生成报告？先[安装并用样例试跑](../README.cn.md#安装)，或[采集第一份记录](../README.cn.md#快速开始)。如果少了某个标签页或控件，先[核对报告生成选项](#报告缺少标签页)，不必急着重录。
 
 ## 2. 安装
 
@@ -62,7 +62,7 @@ python3 funcgraph.py --timeline --enable-fold --filter --fast \
 
 - **ftrace 文本、已导出的 FuncGraph JSONL、纯内核采集：** 通用 `py3-none-any` wheel 即可。
 - **用户态或混合采集、uftrace 记录目录：** 选匹配架构的原生 wheel，自动使用内置的补丁版 uftrace；见[系统运行库和采集模式](capture.cn.md#选择安装包与采集模式)。
-- **trace-cmd `.dat`：** 生成 HTML 前先配置 [raw 解码器](raw-input.cn.md#可选依赖)，或直接使用 [KernelShark 桌面包](../README.cn.md#试用-kernelshark-桌面包)。
+- **trace-cmd `.dat`：** 无需 root 即可[将已有记录转成 HTML](raw-input.cn.md#使用方法)，也可用 [KernelShark 桌面包](../README.cn.md#试用-kernelshark-桌面包)直接打开。
 
 下表列出生成报告时可能用到的依赖。只看 ftrace 文本中的调用结构，不需要内核镜像或源码树。
 
@@ -85,6 +85,41 @@ export CROSS_COMPILE=aarch64-linux-gnu-     # GCC 工具链
 export LLVM=1                               # 或使用 llvm-addr2line
 ```
 
+### 在离线分析机上安装 wheel
+
+如果只处理 ftrace 文本或 FuncGraph 导出的 JSONL，从同一个 GitHub Release 下载**通用 wheel** 和 `SHA256SUMS`，连同记录一起复制到离线分析机。把 wheel 和校验文件放在同一个目录。这个流程不需要源码包、本地仓库或可选 Python 依赖；分析机需要预先安装 Python 3.8+、`venv` 和 pip。
+
+在该目录用 Bash 执行，把示例中的 `WHEEL` 换成实际文件名。命令只校验选中的文件；如果文件缺失、校验清单里找不到它或哈希不匹配，安装不会继续。每次都安装到新环境，即使之前装过同一版本，也不会复用旧安装。
+
+```bash
+WHEEL=funcgraph-0.9.14-py3-none-any.whl
+(
+  set -euo pipefail
+  awk -v file="$WHEEL" '$2 == file { entry = $0; count++ } END {
+    if (count != 1) { print "Expected one SHA256SUMS entry for " file > "/dev/stderr"; exit 1 }
+    print entry
+  }' SHA256SUMS | sha256sum --check --strict -
+  mkdir -p -- "$HOME/.venvs"
+  venv=$(mktemp -d "$HOME/.venvs/funcgraph-offline.XXXXXX")
+  python3 -m venv "$venv"
+  "$venv/bin/python" -I -m pip --isolated --disable-pip-version-check \
+    install --no-index "./$WHEEL"
+  "$venv/bin/funcgraph" --help >/dev/null
+  printf 'Installed in: %s\n' "$venv"
+)
+```
+
+把 `Installed in:` 打印的路径填到下面的 `venv`，再把 `trace.txt` 换成实际记录路径。如果已有 `report.html`，选一个新的输出名。此命令直接使用刚安装的转换器，无需激活虚拟环境，也不读取本地 FuncGraph 配置：
+
+```bash
+venv="/path/from/Installed-in"
+"$venv/bin/funcgraph" --no-config --timeline --filter --output report.html "trace.txt"
+```
+
+命令成功后，再用浏览器打开新报告。
+
+如果没同时带上可选依赖的 wheel，不要在文件名后加 `[all]`。这个示例安装的是**通用 wheel**。如需离线转换 trace-cmd `.dat`、又不想安装解码库，可[用独立桌面包无界面转换](../integrations/kernelshark/preview-guide.md#不用启动桌面也能生成-html)，或提前带上[包含桌面程序的 x86_64 wheel](../integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容)及其对应的校验清单。
+
 ## 3. 采集 trace
 
 ### 3.1 用 fgcapture 采集（推荐）
@@ -93,13 +128,14 @@ export LLVM=1                               # 或使用 llvm-addr2line
 
 | 模式 | 入口 | 输出 / 权限 |
 | --- | --- | --- |
-| 内核态（默认） | `fgcapture --kernel -o kernel.txt -- CMD` | 文本文件；root、tracefs |
+| 内核文本（默认） | [`fgcapture --kernel`](capture.cn.md#案例三不重新编译应用只跟踪内核) | 函数图文本；root、空闲顶层 tracefs |
+| 调度记录或桌面端使用的内核记录 | [`fgcapture --raw`](raw-input.cn.md#采集新记录) | trace-cmd `.dat`；root、`trace-cmd` 及 tracefs 实例，默认不录函数图 |
 | 用户态 | `fgcapture --user -o user.data -- ./app` | uftrace 目录；无需 root / tracefs |
 | 同次运行的用户态 + 内核态 | `fgcapture --mixed -o mixed.data -- ./app` | uftrace 目录及恢复证据；root、空闲专用 tracefs |
 
 用户 / 混合模式默认自动记录参数、返回值、调用点和源码元数据；混合模式还记录
 可用的调度及 exec / exit 事件。默认范围为架构 syscall 根、8 层内核深度，不是全内核。
-从编译、采集到生成 HTML 的可复现命令见[三种模式完整案例](capture.cn.md)，业务依赖库
+从编译、采集到生成 HTML 的可复现命令见[采集案例](capture.cn.md)，业务依赖库
 的编译与跟踪见 [pigz + zlib](pigz.cn.md)。原始 `fguftrace record` 保留为专家接口。
 
 `fgcapture.sh` 在目标机上以 root 运行。它会按场景设置 tracefs、采集、检查是否丢事件，最后恢复所有被它改过的设置。
@@ -118,7 +154,7 @@ fgcapture.sh -n __schedule -d 1                      # 不跟踪调度器内部�
 |---|---|
 | `-o FILE` | 输出文件，默认 `./ftrace.txt` |
 | `-d SECONDS` | 没有指定命令时的采集时长，默认 1 秒 |
-| `-p PID[,PID]` | 只跟踪这些进程（`set_ftrace_pid`） |
+| `-p TID[,TID]` | 函数跟踪只选这些线程（`set_ftrace_pid`），不自动按 TID 过滤事件；见[如何查找线程](capture.cn.md#跟踪正在运行的进程的线程) |
 | `-g FUNC[,..]` | 只跟踪这些函数的调用树（`set_graph_function`） |
 | `-n FUNC[,..]` | 不跟踪这些函数的调用树（`set_graph_notrace`） |
 | `-b KB` | 每个 CPU 的环形缓冲区大小，默认 16384 KB |
@@ -127,7 +163,7 @@ fgcapture.sh -n __schedule -d 1                      # 不跟踪调度器内部�
 | `--args` | 内核支持时开启函数参数（默认行为，见 3.3 节） |
 | `--no-args` | 仅禁用函数参数，保留 retval、retaddr 等其他选项 |
 | `--keep` | 采集后不恢复 tracefs 的原有设置 |
-| `-- CMD ...` | 运行 CMD 并只跟踪它和它的子进程。命令启动时先暂停，把 pid 写入 `set_ftrace_pid` 后再继续运行 |
+| `-- CMD ...` | 启动命令时先暂停，将其 PID 写入 `set_ftrace_pid` 再继续；内核支持 `function-fork` 时，函数跟踪范围扩展到它新建的线程和子进程 |
 
 内核支持时默认开启的 ftrace 选项是 `funcgraph-abstime`、`funcgraph-proc`、`funcgraph-args`、`funcgraph-retval`、`funcgraph-retaddr`、`funcgraph-tail`、`latency-format`、`funcgraph-duration`、`funcgraph-cpu`、`funcgraph-overhead` 和 `funcgraph-irqs`。不支持的选项提示后跳过。
 
@@ -326,7 +362,8 @@ funcgraph trace.txt --vmlinux /path/to/vmlinux --fast --func-links \
 | `--overhead CHILD[,SELF]` | 跟踪开销估计值（纳秒）。默认从 `fgcapture.sh --calibrate` 写入的文件头读取 |
 | `--export FILE.json\|FILE.csv` | 另外导出分析结果（见第 9 节） |
 | `--output FILE` | 输出的 HTML 文件，默认 `ftrace_viz.html` |
-| `--report-mode single\|sidecar\|auto` | 默认离线文件，或专用报告目录；目录模式需 Timeline，sidecar 在首次使用时准备完整 Text |
+| `--report-mode single\|single-windowed\|sidecar\|auto` | 前两种输出离线 HTML，后两种输出专用目录。显式选择后三种时需要 `--timeline`。不指定时，符合条件的大报告会自动启用窗口化 Text。见[格式选择](viewer.cn.md#生成报告时怎么选格式)。 |
+| `--windowed-compression none\|gzip` | 窗口化 HTML 的压缩方式；目标浏览器无法解压时[显式选 `none`](viewer.cn.md#浏览器无法解压窗口化报告)。 |
 | `--sidecar-threshold BYTES` | auto 必填：完整未压缩 UTF-8 HTML 严格超过字节阈值才 sidecar，否则保留离线 index.html；无默认值 |
 
 **预过滤**：在转换前执行，保留完整的调用树，不会从中间截断。
@@ -335,58 +372,126 @@ funcgraph trace.txt --vmlinux /path/to/vmlinux --fast --func-links \
 |---|---|
 | `--pid 1,2` | 只保留这些任务 |
 | `--comm RE[,RE]` | 只保留进程名匹配这些正则的任务 |
-| `--cpu 0,1` | 只保留这些 CPU |
-| `--time-range START:END` | 只保留在这个时间窗口内开始的调用（连同它们的子调用）。可以写绝对秒数，如 `2003249.69:2003249.70`；也可以写相对第一个时间戳的偏移并带单位，如 `+2ms:+5ms`；两端都可以省略 |
+| `--cpu 0,1` | 按调用树根的入口 CPU 筛选；树内迁核后的子调用和匹配返回仍保留。只想调整 Timeline 的初始显示时，用 `--initial-timeline-cpu`。[对照两者](examples.cn.md#核对跨-cpu-的调用)。 |
+| `--time-range START:END` | 按调用树根的起点筛选，保留整棵树，不按重叠裁切。可用绝对秒数（`2003249.69:2003249.70`），或相对输入首个时间戳的偏移（`+2ms:+5ms`）；任一端可留空。只想缩放初始视野时，[不要裁剪](examples.cn.md#让报告打开时停在指定区间)。 |
 | `--graph RE[,RE]` | 只保留这些函数的调用树 |
 | `--notrace RE[,RE]` | 去掉这些函数的调用树 |
 
 ### 4.3 输入方式
 
 ```bash
-python3 funcgraph.py ftrace.txt                  # 普通文件
-python3 funcgraph.py ftrace.txt.gz               # 自动解压 .gz / .xz / .bz2
-ssh target cat /sys/kernel/tracing/trace | python3 funcgraph.py -   # 从 stdin 读取
-python3 funcgraph.py cpu0.txt cpu1.txt cpu2.txt  # 多个文件按时间戳合并
+python3 funcgraph.py ftrace.txt
+python3 funcgraph.py cpu0.txt cpu1.txt cpu2.txt
 ```
 
-多个文件都有 `funcgraph-abstime` 时间戳时按时间合并；只要有一个文件没有时间戳，就按给出的顺序直接拼接，命令行会提示。
+同次采集的多个文件可按时间戳合并；缺少用于合并的 `funcgraph-abstime` 时间戳时，工具会提示并按参数顺序拼接。见[合并命令和检查方法](examples.cn.md#合并同次采集的分文件)。不要用合并来对比两次采集。
+
+#### 压缩文件与管道
+
+手里已有压缩文件时，直接传路径。FuncGraph 按文件名后缀解压，支持 `.gz`、`.xz`、`.lzma` 和 `.bz2`。解压失败时，转换会报错，不会发布只读到一部分的报告：
+
+```bash
+fgreport -P -o trace.html trace.txt.gz -- --no-config
+```
+
+如果转换失败，已有的 `trace.html` 会保留；不要把它当作这次生成的结果。
+
+如果输入是压缩的 trace-cmd 容器，而 `/tmp` 空间不够，[把解压工作文件放到另一个盘](raw-input.cn.md#临时盘空间不足时怎么转换)。
+
+只有需要从管道读取时才用 `-`。它接收未压缩的文本或 trace-cmd 容器，不会自动解压。转换前仍要把收到的标准输入写入临时文件，因此不是实时查看，也不能省去临时磁盘空间。二进制记录仍需 [trace-cmd 解码器](raw-input.cn.md)。
+
+##### 管道失败却生成了 HTML
+
+`pipefail` 能让上游的解压错误反映在退出码里，但无法阻止 `fgreport` 把已收到的部分输入写成 HTML。确实需要管道时，在 Linux 上用 Bash 运行下面的示例：先生成临时报告，整条管道成功后才将它放到 `from-stdin.html`。
+
+```bash
+(
+  set -eo pipefail
+  work=$(mktemp -d "$PWD/.fgreport.XXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  gzip -dc -- trace.txt.gz | fgreport -P --report-mode single -o "$work/report.html" - -- --no-config
+  ln -T -- "$work/report.html" from-stdin.html
+  printf 'Report: %s\n' "$PWD/from-stdin.html"
+)
+```
+
+输入完整时，两种方式得到同样的 Timeline。只在命令成功并打印最后的 `Report:` 行后打开该路径；`fgreport` 自己打印的是临时路径，退出时会清理。若 `from-stdin.html` 已存在，示例会报错而不覆盖；要保留旧报告并另存一份，请把 `ln` 和 `printf` 中的文件名一起改掉。如果看到 `unexpected end of file`，重新获取完整的压缩文件，优先按路径转换。
+
+**远程记录也先复制再转换。** 在本机用 Bash 运行，把 `target:/path/to/trace.txt` 换成实际主机和文件路径。每次新建目录，保留原始副本和报告，传输失败就不运行转换器：
+
+```bash
+(
+  set -eu
+  work=$(mktemp -d "$PWD/remote-trace.XXXXXX")
+  scp target:/path/to/trace.txt "$work/trace.txt"
+  fgreport -P -o "$work/remote-report.html" "$work/trace.txt" -- --no-config
+)
+```
+
+成功后打开 `fgreport` 最后打印的 HTML 路径。若 `scp` 失败，新目录可能留有不完整的 `trace.txt`；不要拿它分析，重新传输即可。传输成功也不能证明采集时没有丢事件。
 
 ### 4.4 配置文件和预设
 
-把每次都一样的参数写进 INI 文件，工具会按 `--config` 指定的文件、`./funcgraph.ini`、`~/.config/funcgraph/config.ini` 的顺序查找：
+如果结果与预期不同，先确认**哪条命令读了哪份 INI**。两条命令都不会合并项目配置和用户配置：
+
+| 入口 | 怎么选文件和预设 |
+| --- | --- |
+| `funcgraph` | 有 `--config FILE` 就用指定文件，否则依次找当前目录的 `funcgraph.ini` 和 `~/.config/funcgraph/config.ini`，只读找到的第一份。通过 `--preset NAME` 选预设；不读 `FG_CONFIG` 或 `FG_PRESET`。 |
+| `fgreport` | 包装器读 `FG_CONFIG` 指向的文件，未设置时读 `~/.config/funcgraph/config.ini`。预设按 `-p NAME`、`FG_PRESET`、INI 中 `[fgreport]` 段的 `preset` 值依次选择。包装器找到 INI 就把路径传给转换器，因此用户配置存在时，当前目录的 `funcgraph.ini` 不会自动生效。包装器找不到文件、也没有请求预设时，转换器才按自己的顺序查找。 |
+
+#### 在项目目录里固定配置
+
+在新的工作目录里，把仓库的 `samples/sample_io.txt` 复制为 `trace.txt`，并创建 `funcgraph.ini`：
 
 ```ini
 [default]
-fast = true
-filter = true
-enable-fold = true
-
-[preset pi4]
-vmlinux = /vol_1t/raspi/linux/vmlinux
-kernel-src = /vol_1t/raspi/linux
-source-browser = github
-source-browser-rev = v6.18
-cross-compile = aarch64-linux-gnu-
 timeline = true
 
-[preset vm72]
-vmlinux = /vol_1t/Qemu/trim_retval/x86_64/vmlinux
-kernel-src = /vol_1t/Qemu/trim_retval
-source-rev = HEAD
-source-browser = github
-source-browser-rev = v7.2
-timeline = true
+[preset send]
+graph = ^__x64_sys_sendto$
 ```
 
 ```bash
-python3 funcgraph.py --preset pi4 --output r.html ftrace.txt
+funcgraph --preset send --verbose --output direct.html trace.txt
+FG_CONFIG="$PWD/funcgraph.ini" fgreport -n -p send -o wrapped.html trace.txt -- --verbose
+FG_CONFIG="$PWD/funcgraph.ini" fgreport -p send -o wrapped.html trace.txt -- --verbose
 ```
 
-规则：
-- `[default]` 段总是生效，`--preset NAME` 再叠加 `[preset NAME]` 段，命令行参数优先级最高。
-- 键名就是长参数名去掉 `--`。开关类参数写 `true` 或 `false`；多值参数用空格分隔，例如 `module-dirs = a b`。
-- `cross-compile` 和 `llvm` 会设置对应的环境变量（环境里已经设置了的话不覆盖）。
-- 写错的键名会直接报错。`--no-config` 忽略所有配置文件。
+`--verbose` 会打印 `[INFO] config …: default, preset send`，用来核对文件和应用的段。第二条命令只预览，不写 `wrapped.html`；第三条才生成。两份报告都应保留 `__x64_sys_sendto` 调用树，不含 `__x64_sys_recvfrom`。行内的 `FG_CONFIG=…` 仅影响这次命令，不改用户配置。也可以用它为 `fgreport init` 和 `fgreport presets` 指定项目 INI。
+
+在所选文件内，`[preset NAME]` 覆盖 `[default]`，显式命令行参数再覆盖两者。键名是去掉 `--` 的长选项；布尔值用 `true` / `false`，多值用空格分隔，未知键会报错。`cross-compile` 和 `llvm` 只补设尚未定义的对应环境变量。查看[内核源码预设示例](examples.cn.md#复用内核预设)，或[在不应用配置的情况下生成对照报告](#用原记录生成对照报告)。
+
+#### 列出的预设却不能用
+
+先看报错里的 INI 路径。`fgreport presets` 只列出包装器读到的预设；另传 `--config` 时，转换器可能会读另一份文件。
+
+| 报错 | 怎么查 |
+| --- | --- |
+| `fgreport: no preset '…' in … (have: …)` | 包装器没找到所选预设。核对 `FG_CONFIG` 和预设名；没传 `-p` 时，再看 `FG_PRESET` 是否覆盖了 INI 的默认预设。可用 `-p NAME` 只为本次运行改选。 |
+| `Error: preset '…' not in … (available: …)` | 转换器打开了报错里的 INI，但其中没有所选预设。若使用 `fgreport`，检查 `--` 后是否传了 `--config`：它能更改转换器读的文件，但不影响包装器从哪里选预设。要让两者读同一份文件，只设置 `FG_CONFIG`，不要再传 `--config`。 |
+
+沿用上一节的项目 INI，可以在不生成报告的情况下核对预设列表和实际使用的文件：
+
+```bash
+FG_CONFIG="$PWD/funcgraph.ini" fgreport presets
+FG_CONFIG="$PWD/funcgraph.ini" fgreport -n -p send -o preset-check.html trace.txt -- --verbose
+```
+
+预设列表应有 `send`，预览应显示 `config …/funcgraph.ini: default, preset send`。这两条命令都不会修改 INI；核对后去掉 `-n` 即可生成报告。
+
+#### 换目录后找不到源码
+
+手写 INI 中的 `vmlinux`、`kernel-src`、`user-src` 等本地路径，如果不是绝对路径，就从**运行命令的目录**查找，而不是从 INI 所在目录查找。即使用绝对路径设置 `FG_CONFIG`，也只固定了配置文件的位置；INI 中的 `~` 和 `$HOME` 不会像在 shell 命令中那样展开。
+
+例如，项目目录有 `trace.jsonl` 和 `sources/`，项目 INI 的 `[preset user-code]` 中写了 `user-src = sources`。在项目目录运行正常，换到没有 `sources/` 的目录却报 `--user-src needs an existing source directory`。不用修改预设，可用绝对路径临时覆盖它：
+
+```bash
+PROJECT=/absolute/path/to/analysis-project
+FG_CONFIG="$PROJECT/funcgraph.ini" fgreport -p user-code -o report.html "$PROJECT/trace.jsonl" -- \
+    --user-src "$PROJECT/sources"
+```
+
+把 `PROJECT` 换成实际目录，有空格时给赋值加引号。`report.html` 写在执行命令的目录。长期使用可在 INI 中直接写绝对路径：`user-src = /实际路径/sources`，单个路径即使含空格也不要在 INI 值外加引号。`fgreport init` 会把 `--vmlinux` 和 `--kernel-src` 自动存为绝对路径；这不适用于手写的 INI。
 
 ## 5. 文本视图
 
@@ -586,6 +691,7 @@ ftrace 按时间输出所有 CPU 的事件。同时运行的任务越多、切�
 优先级是 `NOT` 高于 `AND`、`AND` 高于 `OR`；相邻条件之间省略运算符等同于 `AND`，
 可以与显式 `AND` / `&&` 混用，不会忽略后续条件。`!` / `||` 分别等同于 `NOT` / `OR`。
 例如 `cpu:="1" pid:="7" AND comm:="worker"` 必须同时满足三个条件。
+如果要同时保留函数和独立的调度事件，请[用 `OR` 组合两类记录](examples.cn.md#在同一个筛选中保留调用和事件)，不要要求同一行同时匹配两类条件。
 
 字段弹窗打开后，焦点进入首个复选框或输入框，可直接用 Space、Tab 和 Enter 操作。
 **Add / OK** 追加条件并应用；**Cancel / Escape** 放弃尚未应用的选择，回到原字段按钮，
@@ -621,8 +727,9 @@ uftrace 的混合/单地址空间报告中，`ret` 使用与 Timeline 一致的�
 | 字段 | 匹配 | 示例 |
 |---|---|---|
 | `cpu` | CPU 编号（正则） | `cpu:0`、`cpu:0\|1` |
-| `pid` | 进程 pid（正则） | `pid:1234` |
+| `pid` | 左侧记录的 PID（正则），不是事件正文里的目标 PID | `pid:1234` |
 | `comm` | 进程名（正则） | `comm:bash` |
+| `event:="…"` | 精确匹配记录中的事件全名（含子系统） | `event:="sched:sched_wakeup"`；[核对唤醒记录](examples.cn.md#按事件名查找唤醒记录) |
 | `func` | 本行的函数名（正则），只匹配这一行 | `func:mutex` |
 | `func:="…"` | 完整原始函数名的字面匹配，区分大小写；双引号内使用 JSON 字符串转义 | `func:="inode_has_perm.isra.0"` |
 | `graph` | 匹配函数的**整棵调用树**（类似 `set_graph_function`） | `graph:vfs_read` |
@@ -714,6 +821,7 @@ Text 的焦点与滚动分开处理：初始化、恢复选中或其他明确要
 跟踪真实工具和依赖库的编译与操作步骤见 [pigz + zlib 压缩实战](pigz.cn.md)。
 采到 `sched_process_exec` 或 `sched_process_exit` 时，**Exec / exit** 显示实测生命周期事件，
 可跳到 Text；**Markers** 切换轨道刻度。缺失事件不会由 `main` 或最后一帧推算。
+可[用离线样例核对线程、事件时间和 `main` 耗时](examples.cn.md#区分生命周期事件与函数耗时)。
 每页最多显示 100 条，翻页不跳回标题。到达首尾页时，键盘焦点移到仍可用的翻页按钮。
 共享过滤和 Overhead 不会改变实测事件或页码；CSV 仍导出全部事件。
 
@@ -757,11 +865,11 @@ Text 的焦点与滚动分开处理：初始化、恢复选中或其他明确要
 - 点击标题可以收起或展开这条轨道。收起后只剩一行很窄的条，显示最外层的调用。
 - 轨道内横轴是时间，纵轴是调用深度，最外层在最上面。**切片的宽度就是函数的实测耗时。**
 
-**CPU 轨道**（顶部的 `CPUs`）：每个 CPU 一行，显示这个 CPU 上依次运行了哪个任务。
+**CPU 轨道**（顶部的 `CPUs`）：每个 CPU 一行，显示调度记录或带 CPU 编号的观测。可用[两份样例对照这些条带的证据](examples.cn.md#核对-cpu-轨道的证据)。
 
 - 每段的颜色按任务名取色（同一任务颜色相同），宽度足够时标上 `任务名 pid`。
 - 段底部的细条表示中断占用：**橙色**是硬中断，**绿色**是软中断，**紫色**是 NMI。
-- 悬停区分有 `sched_switch` 支持的运行段与仅由 CPU 标记形成的观察跨度；后者不能证明持续运行，也不表示任务或 main 的生命周期边界。softirq、hardirq 和 NMI 按各自记录范围与该段求交后分别累计，嵌套时可能重叠，不能直接相加当作 CPU 利用率。点击跳到对应任务，并选中该时刻最内层的真实调用（支持从非零深度开始采集）。没有重叠调用时清除旧切片详情，打开单任务范围的 Tasks，保留当前时间视野。仅有调度记录的轨道按需显示头部，不伪造切片。
+- 悬停显示区间证据。只有 CPU 标记时，**observation span on CPU** 不能证明持续运行；即使提示 **recorded on CPU**，也要从对应的 `sched_switch` 核对某个边界是否真的记录到换入或换出。CPU 条带不是任务或 `main` 的生命周期。softirq、hardirq 和 NMI 按各自记录范围与该段求交后分别累计，嵌套时可能重叠，不能直接相加当作 CPU 利用率。点击跳到对应任务，并选中该时刻最内层的真实调用（支持从非零深度开始采集）。没有重叠调用时清除旧切片详情，打开单任务范围的 Tasks，保留当前时间视野。仅有调度记录的轨道按需显示头部，不伪造切片。
 
 在同一 CPU 时间段内移动鼠标会复用最近一次中断统计；首次悬停、更换时间段及 CPU 轨道重绘会按时间索引定位相关中断，避免在窄窗口中扫描整份历史。嵌套中断、原始叠放顺序和悬窗内容保持不变，全范围仍处理完整数据。见 [CPU 悬窗复用](performance-cpu-hover.md)与[中断区间索引说明](performance-cpu-intervals.md)。
 
@@ -786,7 +894,7 @@ LLVM 的 `.llvm.<十六进制摘要>`，以及已解码的已知 `[clone ...]` �
 | **Function** | 按函数名取色，同名函数颜色相同，用来找同一个函数在各处的调用 |
 | **Total time** | 总耗时，包含子调用及记录到的等待。对数刻度，**蓝色 → 红色**表示由短到长，用来找耗时较长的整段调用 |
 | **Self time** | 自身耗时（总耗时减去直接子调用耗时，最低为零）。与 Total time 相同的蓝到红色阶，用来区分父函数自身与子调用的耗时 |
-| **CPU** | 调用运行在哪个 CPU 上，每个 CPU 一种颜色。未知时为灰色。用来观察迁移 |
+| **CPU** | 对有入口记录的调用，按入口 CPU 着色；未知时为灰色。颜色不会随调用中的迁移而变化，不能据此认定整个调用都在该 CPU 上运行。见[跨 CPU 调用示例](examples.cn.md#核对跨-cpu-的调用) |
 | **Module** | 所属的内核模块，每个模块一种颜色；内核本体的函数是浅灰色。trace 里没有模块函数时不显示这个选项 |
 
 两种耗时模式的色阶位于 Tools 菜单内，范围从零到**整份报告中全部真实调用的最大值**，各自计算，使用 20 档 `log1p` 刻度。缩放、搜索、筛选不会重新缩放色阶，同一调用的颜色因此可比较。比如 A 总耗时 10 ms、直接子调用 B 耗时 9 ms，Total time 按 A 的 10 ms 取色，Self time 按剩余的 1 ms 取色。**两者都不是 CPU 执行时间**，Self time 仍可能包含未跟踪的工作和等待。
@@ -880,7 +988,7 @@ python3 funcgraph.py --timeline --tail-calls --fast --func-links \
 
 - **显示方式**：Markers 开启时，足够宽的切片用灰色小箭头替代未确定原因的紫色方块；调用栈保留原有对齐，不新增缩进或高饱和颜色。详情列出全部匹配的静态跳转点；已有 DWARF 解析结果时显示源码链接，否则明确显示 `Source unavailable`。
 - **证据边界**：只说明提供的二进制里存在直接跳转，不证明本次执行走过该指令，也不自动证明 trace 与二进制版本一致。函数可能还有普通调用路径。记录中的父子关系、层级、切片宽度、耗时、自身耗时、调用数和导航保持不变；不补造返回事件或栈帧。
-- **依赖与覆盖**：需要 pyelftools（`pip install 'funcgraph[fast]'` 或 `[all]`）及对应架构的 GNU/LLVM objdump，沿用 `CROSS_COMPILE` / `LLVM`。当前仅支持带符号表的 ELF64 小端 x86-64 / arm64 已链接二进制。模块、间接跳转、符号缺失/歧义、深度缺口、预算超限或工具不可用都保留为未确定，不能据此断言“没有尾调用”。`funcgraph-tail` 只是出口行函数名选项，与这项分析无关。
+- **依赖与覆盖**：需要 pyelftools（[安装本地 wheel](../README.cn.md#安装) 时在文件名后加 `[fast]` 或 `[all]`）及对应架构的 GNU/LLVM objdump，沿用 `CROSS_COMPILE` / `LLVM`。当前仅支持带符号表的 ELF64 小端 x86-64 / arm64 已链接二进制。模块、间接跳转、符号缺失/歧义、深度缺口、预算超限或工具不可用都保留为未确定，不能据此断言“没有尾调用”。`funcgraph-tail` 只是出口行函数名选项，与这项分析无关。
 - **raw 输入**：与文本共用同一分析流程，但必须有可解析的返回地址，形成 caller/parent 不匹配关系。没有这类数据时不会仅凭嵌套形状猜测尾调用；裸 `trace_pipe_raw` 仍不支持。
 - **开销与导出**：按不同的父/子函数与模块组合去重，只读取候选父函数代码，一批调用 objdump，不逐次调用反汇编。开启会增加生成阶段成本，浏览器不会运行反汇编。`--export result.json` 增加独立的 `tail_calls` 证据；命令行导出发生在 HTML 源码补充之前，因此不保证包含静态点的源码位置。上下文 CSV 追加 `relationship`、`relationship_basis`、`tail_jump_sites`、`trace_binary_version_verified`，其中静态证据的版本核验值为 `false`；普通函数统计 CSV 不变。`--no-text-view` 仍默认跳过源码解析，需 `--keep-source` 才保留这些位置。
 
@@ -895,7 +1003,7 @@ python3 funcgraph.py --timeline --tail-calls --fast --func-links \
 | 字段 | 含义 |
 |---|---|
 | 函数名 `[模块]` | 模块函数会附上模块名 |
-| 耗时、`self` | 实测耗时和自身耗时。标了 `(estimated)` 表示没有 duration 列，耗时是由时间戳推算的 |
+| 耗时、`self` | 总耗时和自身耗时。`(estimated)` 表示该调用没有实测耗时；显示值可能由时间戳推算，也可能是[缺少时间信息时的占位值](examples.cn.md#在比较-csv-之前核对耗时来源) |
 | start | 相对 trace 起点的时间，括号里是绝对时间戳 |
 | task | 任务和 CPU |
 | context | 上下文，后面附上 flags 的解读：irqs off、BH off、need-resched 类型、preempt N、migrate-off N。`(inferred)` 表示是推断的 |
@@ -921,7 +1029,7 @@ python3 funcgraph.py --timeline --tail-calls --fast --func-links \
 - 左栏：duration、self（及占总耗时的比例）、start、task、depth、flags、return、caller site、args、trace lines（入口和出口在 trace 中的行号，点击跳到文本视图）。
   - 详情字段直接对齐展示，不再有 **Trace metadata** 标题或折叠分组：依次为耗时/self/开始时间、task/CPU 与 flags/上下文告警、调用位置与参数/返回值、depth/原始入口地址/trace 行号。已记录的 **flags** 保留原始 preempt 计数和实际调度请求类型，纯内核报告也一样；`none` 表示这一行没有 IRQ/BH 禁止、调度请求或深度值，不代表所有执行上下文都允许睡眠，具体上下文见标题标签。未采集时不显示 flags 行，包括没有内核标志的用户态调用。原始返回位紧随 BTF 解码返回值，仍保留原始数据与解释。
   - **call site** 下面是调用所在的源码位置（`文件:行号`，点击打开在线源码）；调用点在内联代码里时附上 `in 内联函数 (inlined)`。
-  - **Call site source**：调用点的源码块，和文本视图展开一行时看到的完全相同（语法高亮、`>行号<` 标出调用所在行、内联链按 Source 按钮的 chain/flat 布局）。点标题可以收起，状态会被记住。Text 和 Timeline 共享去重源码池及“trace 行号 → source ID”索引，不要求对应 Text 行已存在于 DOM 中。没有 `--kernel-src` / `--source-rev` / `--source-url` 时只显示位置链接；普通 `--no-text-view` 不保留两者，加上 `--keep-source` 可在纯 Timeline 报告中保留已有的源码/位置/内联信息。
+  - **Call site source**：调用点的源码块，和文本视图展开一行时看到的完全相同（语法高亮、`>行号<` 标出调用所在行、内联链按 Source 按钮的 chain/flat 布局）。点标题可以收起，状态会被记住。Text 和 Timeline 共享去重源码池及“trace 行号 → source ID”索引，不要求对应 Text 行已存在于 DOM 中。报告可以有调用位置而没有源码正文；纯 Timeline 报告需要 `--keep-source` 才会正常解析和嵌入源码。见[源码排查](#核对源码和类型)。
 - 右栏：
   - **Where the time went**：一条堆叠条，分解记录中的区间。按真实父子关系处理深度缺口和超过 256 层的栈，不把合成的 inline/untraced 帧算成额外调用。长时间扫描会显示 **Calculating time breakdown…**，其余详情可以先用。切到其他视图会暂停，关闭详情或换选调用则丢弃未完成的计算。
 
@@ -972,7 +1080,9 @@ python3 funcgraph.py --timeline --tail-calls --fast --func-links \
 
 窗口宽度 ≤ 960 px 时，调用详情采用单栏。窗口宽度 ≤ 960 px、高度 ≤ 480 px，或详情分栏实际高度不足 140 CSS 像素时，选中新调用会显示 **Call stack** 按钮和已记录帧数，首次展开才渲染第一页。工具栏或提示栏占用较多空间时，实际分栏可能比保存的大小更短。鼠标和触屏都可通过 **Actions → Show call stack** 直达；折叠时也可用 **Export stack CSV** 导出完整调用栈。较大的窗口和分栏仍直接显示调用栈；调整大小不会收起已经展开的栈。
 
-**Export stack / error chain / inline chain / calls CSV** 导出选中列表的全部记录，包括尚未加载的行，不展开 DOM。字段保留行类型/顺序、真实及所属切片索引、深度/显示层级、trace/任务索引、返回值/调用点/参数/模块、内联文件行号、实际窗口外帧数、耗时/自身耗时及原始起止。错误路径还保留原始源头/顶端/声明帧数、errno、结果和 `path_status`。只有真实调用填写实测列；仅有源码的内联/调用点、未跟踪及窗口外上下文不填写伪造的耗时。`_units` 表示调用顺序单位，`_ns` 表示时间值；`time_mode`、`duration_basis`、`position_basis` 区分开销修正和压缩几何。CSV 复用 UTF-8、引号与电子表格公式防护。
+**Export stack / error chain / inline chain / calls CSV** 导出选中列表的全部记录，包括尚未加载的行，不展开 DOM。字段保留行类型/顺序、真实及所属切片索引、深度/显示层级、trace/任务索引、返回值/调用点/参数/模块、内联文件行号、实际窗口外帧数、耗时/自身耗时及原始起止。错误路径还保留原始源头/顶端/声明帧数、errno、结果和 `path_status`。只有真实调用填写耗时列；仅有源码的内联/调用点、未跟踪及窗口外上下文的耗时留空。`_units` 表示调用顺序单位，`_ns` 表示时间值；`time_mode`、`duration_basis`、`position_basis` 区分开销修正和压缩几何。`measured_duration` 表示未扣除跟踪开销，不保证逐次耗时都是原始记录中的实测值；见[相同 CSV、不同计时证据的对照示例](examples.cn.md#在比较-csv-之前核对耗时来源)。CSV 复用 UTF-8、引号与电子表格公式防护。
+
+可以[跟做调用栈导出示例，在 Text 里核对共享一份内联上下文的三条实测入口](examples.cn.md#导出带内联上下文的调用栈)。如果返回行号为空，或两列行号相同，[用原始行区分完整调用与缺失边界](examples.cn.md#返回行号为空或两个行号相同)。
 
 达到 4,096 行时，CSV 分批准备并显示进度，可继续翻页，也可点 **Cancel CSV** 取消，不会下载半成品。切到 Text 等其他视图会暂停，回到 Timeline 后继续；关闭详情或换选调用会取消。导出使用点击时的 **Overhead** 设置，中途切换不会混用实测和扣除开销后的耗时。
 
@@ -996,6 +1106,8 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 窗口极矮、工具栏与最小图表/详情高度无法同时容纳时，全屏 Timeline 区域允许整体竖向滚动，让详情及其展开、关闭入口仍可访问；不自动隐藏图表，也不把图表压缩到 160px 以下。普通窗口的分屏方式不变。滚动会清理旧悬窗和已移位的 Actions 菜单，Tools 会重新定位，不改变选择、时间范围、筛选或保存的分屏比例。参见[短窗口全屏说明与验证](fullscreen-short-viewports.md)。
 
 ### 6.6 搜索和过滤
+
+第一次使用时，可以跟着[搜索、筛选和裁剪对照](examples.cn.md#选择搜索筛选还是裁剪)，在同一份记录上核对三个入口如何改变结果。
 
 选中一个真实调用，打开详情的 **Actions → Focus this task / Focus this function**，
 可以直接生成筛选草稿，无需手写任务号或转义函数名。它将当前草稿（若有）加括号后与新条件用
@@ -1026,12 +1138,12 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 
 ### 6.7 实测耗时与扣除开销
 
-有跟踪开销估计值时（`fgcapture.sh --calibrate` 写入的文件头，或者 `--overhead` 参数），工具栏会出现 **Overhead** 按钮（快捷键 `O`）：
+有跟踪开销估计值时（`fgcapture.sh --calibrate` 写入的文件头，或者 `--overhead` 参数），**Timeline → Tools → Display** 会出现 **Overhead** 按钮（快捷键 `O`）：
 
 - **measured**：显示实测耗时。
 - **subtracted**：悬停提示、详情面板、各种汇总和分析面板里的耗时，都改成扣除开销后的值。计算方法：`实测 - 每个子调用的开销 × 被跟踪的子孙调用数 - 每次调用的开销`，最小为 0。
 
-**切片的位置和宽度始终按实测时间绘制**，只有显示的数字会变。这个修正值是估计：开销会随 CPU、频率和内核配置变化，在中断较多或缓存行为不同的路径上会有偏差。
+**切片的位置和宽度始终按实测时间绘制**，**Where the time went** 和 Text 原始行也不随切换变化。修正值是估计：开销会随 CPU、频率和内核配置变化，在中断较多或缓存行为不同的路径上会有偏差。见[在同一次调用上对照读数](examples.cn.md#对照实测耗时和修正估算)。
 
 实测自身耗时只计算一次，扣除开销后的自身耗时在首次启用时计算，之后反复切换会复用结果及配色尺度，不再每次重扫全部调用。当前详情、分析面板和画布仍会刷新；这并不意味着整个切换没有其他开销。详见[切换性能与数据一致性验证](performance-overhead-switch.md)。
 
@@ -1041,7 +1153,7 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 
 *Inline 视图：淡底色、小号 `inl` 标记与细虚线框区分内联帧（`__do_sys_sendto` 等）；悬停提示说明了它们的范围是怎么来的。未跟踪帧仍使用完整虚线框和 `untraced` 标签。*
 
-开启 `--vmlinux` 并有 `funcgraph-retaddr` 时，工具会知道每个调用点是否位于内联代码中。**Inline** 按钮（快捷键 `I`）在两种视图间切换，选择会被记住：
+匹配的调试信息能从记录的调用点解析出内联链时，可用 **Inline** 按钮（快捷键 `I`）在两种视图间切换，报告会记住该设置。可先[跟做共享返回地址的样例](examples.cn.md#读懂共享的内联上下文)。
 
 - **hidden**：只显示被 ftrace 跟踪到的帧。
 - **shown**：在父切片和子切片之间插入内联帧。同一个父切片下，连续几个调用如果位于同一段内联代码里，会合并成一个内联帧。
@@ -1065,7 +1177,7 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 | Inline chain at the call site | 完整的内联链，当前这一层加粗 |
 | Traced calls inside | 里面的全部真实调用，支持 100 行分页、键盘跳转和全量 CSV |
 
-两种视图下，调用栈都会列出内联帧。
+即使图上隐藏了内联切片，所选实测调用的 **Call stack** 和 **Export stack CSV** 仍保留内联上下文。
 
 直接点击内联切片，详情会打开 **Inline source context**，不用再选择里面的真实调用。它复用第一个被跟踪调用的内嵌源码链，默认展开当前选中的内联层级，多层内联中的中间层也可直接查看；**Source: chain/flat** 与 Text 保持同步。这是该次调用路径中的源码位置，不是内联函数入口或完整函数体。只有位置而没有源码片段时保留源码链接，并明确说明报告没有附带片段。仅 Timeline 的报告需要 `--keep-source` 才会保留这些信息；旧 HTML 需要重新生成。
 
@@ -1122,6 +1234,8 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 - **调用顺序模式**：使用 `u` / `unit` / `units`，默认单位为 `u`，支持精确的千分之一单位。
   这是绘图坐标，不是“第几个调用”的索引；不能输入时间单位。
 
+**已经有原始时间戳？** 先选 **Recorded timestamp** 再粘贴。可用[纯内核示例](examples.cn.md#按原始时间戳定位)对照两种填写方式。如果没有这个选项，先看对话框提示：压缩坐标不是实测经过时间。
+
 只接受十进制值，不接受十六进制、科学计数法、非整数纳秒、负偏移、越过报告末端或超出安全整数的相对坐标。
 结束坐标必须大于开始坐标。无效输入保留在原字段并就地说明原因，不移动视窗；切换坐标基准时会精确转换两个有效字段。
 `Enter` 提交，`Esc` / **Cancel** 关闭且不改变视窗；对话框内的按键不会触发底层 Timeline 快捷键，关闭后恢复可用控件的焦点。
@@ -1131,21 +1245,26 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 在 Timeline 中定位到值得保留的调用或区间后，打开 **Tools → Saved views…**，填写名称，
 按需展开 **Add a note (optional)** 添加备注，再点击 **Save current view**。
 点击列表里的名称即可恢复；不需要另开常驻侧栏，工具栏也不会增加一排按钮。
+需要让别人恢复到相同的调用和筛选条件？跟着[发送、导入和核对示例](examples.cn.md#交接分析现场)。
 
 ![保存分析现场](img/timeline_saved_views.png)
 
 - 保存当前视窗、选中调用或框选区间、已经应用的共享过滤条件、Find 输入、轨道折叠、
   纵向阅读位置，以及 Inline / Overhead 口径。未提交的过滤草稿不保存；过滤进行中请等待或取消。
-- 不保存源码展开状态、分析面板内部页码，也不覆盖主题、全屏、详情区高度、配色和叠加层等个人偏好。
+- 不保存源码展开状态、分析面板内部页码，也不覆盖显示 CPU、调用深度、主题、全屏、详情区高度、配色和叠加层。
+  如果已恢复调用详情却看不到切片，[核对接收方的显示设置](examples.cn.md#恢复视图后仍看不到切片)。
   恢复不会重建 Timeline 模型或改写原始记录；无时间戳的报告仍使用其原有坐标，不会变成实测时间。
 - 书签保存在当前浏览器中，重新打开报告后从该菜单显式恢复，不自动跳走。每份报告最多 50 个，
-  总大小不超过 1 MiB；超过限制会说明原因，不会静默删除旧书签。
+  总大小不超过 1 MiB；超过限制会说明原因，不会静默删除旧书签。用 `fgview` 重启后为空时，
+  [先核对端口和浏览器配置](viewer.cn.md#重启后找不到已保存的视图)。
+- 如果提示 **Saved views changed in another tab**，这次写入没有成功；[先记下未保存的现场，再刷新重试](viewer.cn.md#另一标签页改过-saved-views)。
 - 展开 **Import / export** 可导出 JSON，再在匹配报告中导入。文件仅包含位置、筛选条件和备注，
   不包含 trace、源码或截图；请另行提供报告。备注和筛选条件可能包含敏感信息，分享前自行检查。
+  导入只把视图加入列表；点名称才会恢复。如果提示 **The saved filter could not be applied**，见[导入成功但未恢复](examples.cn.md#导入成功但未恢复)。
 - 数据指纹绑定生成时的 Timeline 数据，忽略生成耗时，支持匹配的单 HTML / sidecar 报告。
   更换 trace、采集内容、解析结果或源码注解后，不保证指纹相同；不匹配时拒绝导入，绝不按名称或行号猜位置。
   导入合并而不覆盖现有书签，重复内容跳过；损坏、超限或不兼容的文件整体拒绝。
-- 浏览器禁用存储或配额不足时，仍可在当前标签页保存和导出，但关闭后可能丢失；对话框会明确提示。
+- 浏览器存储不可用或已满时，新改动只留在当前标签页；[刷新或关闭前先导出书签](viewer.cn.md#浏览器无法保存书签时)。
   损坏的既有存储不会被新内容覆盖。**Remove** 只删除书签，不删除调用或 trace 数据。
 
 对话框在第一次打开时才创建。保存、恢复和传输只在明确操作时运行，悬停、缩放和 Text / Timeline
@@ -1170,11 +1289,19 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 - 点击列标题排序，当前排序列有下划线。每页最多 100 个函数。可按 **Previous / Next** 翻页，也可在 **Page** 输入页码后按 Enter 或 **Go**。状态显示当前函数区间和总数。重开同一范围和 Text 往返保留页码；范围、轨道、匹配的调用、Overhead 或排序改变时返回首页。分页复用统计与排序缓存，不重新遍历调用。点击函数行会高亮同名调用，但不会选中某一次调用。
 - **Export CSV** 导出当前范围、轨道、过滤条件和排序下的**全部**函数，不限于当前页。大导出分批准备，期间可以翻页，也可以点 **Cancel CSV**，不会留下不完整的下载。切到 Text 会暂停，返回 Timeline 后继续；换选区、排序或过滤条件会取消当前导出。UTF-8 CSV 包含范围起止、轨道、off-CPU 总量、过滤表达式、`time_mode` 和 `duration_basis`。自身/总耗时列明确命名为 `self_estimate_ns` / `inclusive_estimate_ns`，`max_call_ns` 保留整次调用的耗时；扣除 Overhead 后的数值仍是估算。在调用顺序模式（`count`）下，列名改用 `_units`，不再冒充纳秒（一个单位对应一个调用顺序步长）；压缩模式（`compressed`）中的位置来自按耗时紧密排列，并非真实时间戳。函数名和其他字符串单元格均防止被电子表格解释为公式。
 
+**调用次数为 0，为什么仍有耗时？** 选区可能截取了更早开始的一次调用。[用纯内核样例复现](examples.cn.md#为什么调用次数为零仍有耗时)，并用 CSV 核对区间的实际边界。
+
+**只显示一个 CPU，为什么 CSV 还有其他调用？** CPU 和深度菜单只控制显示；要改变汇总纳入哪些调用，请用 **Tools → Filter calls**。[对照显示范围与实际导出](examples.cn.md#只显示一个-cpu-后为何仍导出其他调用)。
+
+**想回到导出时的选区？** [用 CSV 边界定位，或用 Saved views 精确恢复](examples.cn.md#回到导出的时间范围)。
+
 不超过 100 个函数时不展示分页条。分页条平时停靠在面板底部，极短面板中移到表格前并随内容滚动，无需滚过整页才能翻页。窄屏标题随内容纵向滚动，避免遮住表格；横向滚动宽表时，标题和分页控件仍留在视窗内。触控分页和导出控件至少 44px 高。布局、全量导出校验和性能数据见[范围分页记录](performance-range-summary.md)。
 
 即使框选前打开过其他分析面板，修改过滤条件或切换 Overhead 也会保持范围面板。没有匹配调用时会显示明确提示并禁用 CSV 导出；窄窗口中的标题栏自动换行，导出和关闭按钮仍可操作。
 
 ### 7.2 耗时分布（H）
+
+想先核对选中耗时档位后哪些数字会变？跟着[耗时分布与 CSV 导出的对照用例](examples.cn.md#分清耗时分布和导出范围)操作，不用重新采集。
 
 ![an_dist](img/an_dist.png)
 
@@ -1210,6 +1337,8 @@ Timeline 的 **Open in Text**、**Enter** 和真实 trace 行号链接统一聚�
 
 ### 7.3 临界区（Sections）
 
+先用[纯内核示例定位一段关抢占区间](examples.cn.md#区分临界区和调度请求窗口)，再通过 CSV 行号回到 Text 核对边界。
+
 ![an_sections](img/an_sections.png)
 
 *Sections 面板（tests/data/pi4_sched.txt）：irqs off / preempt off / BH off 三类区间，每行是一段区间，带开始、结束的位置和其中自身耗时最多的函数。*
@@ -1241,6 +1370,8 @@ CSV 的时间列在时间模式使用 `_ns`；count 模式使用 `_units`（调�
 临界区和调度延迟的大批量 CSV 导出会分批准备，显示进度。可以继续翻页，也可以点 **Cancel CSV**；切到 Text 会暂停，返回 Timeline 后继续。更改排序、类别、共享过滤器或 Overhead，或者离开该分析面板，会取消旧导出。只有全部行准备好后才开始下载。
 
 ### 7.4 错误汇总（Errors）
+
+第一次查看？跟着[混合样例核对一条错误链](examples.cn.md#沿错误链核对返回值)，区分内核传播到系统调用边界的错误与应用最终的处理结果。
 
 ![an_errors](img/an_errors.png)
 
@@ -1307,11 +1438,20 @@ CSV 的时间列在时间模式使用 `_ns`；count 模式使用 `_units`（调�
 
 ### 7.5 等待链（点击 off-CPU 段）
 
-可先跟做[混合样例](examples.cn.md#读懂一次-off-cpu-等待)。**Off-CPU** 是从换出到实际记录到恢复运行的整个区间，不等于阻塞时间。有匹配的 `sched_wakeup` 确认可运行边界时，等待条区分 **Switch-out → wakeup** 和 **Wakeup → resume**，点哪一段，标题就显示哪一段的时长。只有 `sched_waking` 时可能知道唤醒请求来自哪里，但不能拆分等待。只有 `sched_wakeup` 时，如果也记录到了恢复，就能算出唤醒延迟，但不能据此确定唤醒者。
+点击 **Replay wait** 回看当前这一次等待。可直接点选换出、唤醒请求、可运行、恢复，也可拖动滑块或用前后按钮逐步查看。**Play steps** 按固定节奏推进，不拉伸 trace 时间轴；**Zoom to phase** 放大当前等待阶段。停靠点有原始行时，点击 **Open line … in Text** 核对证据。缺失事件不会被补造，换出时已经可运行的任务不需要唤醒；只有后续活动能确认任务再次运行时，显示 **Seen running**，不把第一次观测当成准确的换入时间。
+
+可先跟做[混合样例](examples.cn.md#读懂一次-off-cpu-等待)，再[到 Text 核对调度事件](examples.cn.md#在-text-核对等待边界)。**Off-CPU** 表示任务不在 CPU 上的时间，不等于阻塞时间。要解释一条较长的等待，应结合首行的**换出状态**、**wake latency** 和 **run again on**：
+
+| 所选等待显示什么 | 可以判断什么 |
+|---|---|
+| 同时有 **Switch-out → wakeup** 和 **Wakeup → resume** | 匹配的 `sched_wakeup` 标记记录到的可运行边界。点击两段，可分别与整段等待对照。只有第二段是记录到的可运行后等待。 |
+| 换出状态是 `R` 或 `R+` | 任务离开 CPU 时已经可运行。应看换出到恢复的区间。此时 `wake latency` 显示 `not recorded`（CSV 留空），不代表漏记了唤醒。 |
+| 有唤醒请求，没有可运行边界 | `sched_waking` 可以提供请求来源，但不能拆分等待。反过来，有 `sched_wakeup` 和恢复事件就可以计算延迟，但不一定知道是谁唤醒的。 |
+| 时长前有 **≥** | 这段没有记录到恢复。显示的区间截至 trace 结束，不是一次完整等待，也不能用该终点计算唤醒延迟。将其作为实际等待的下界前，先核对是否有丢失记录。 |
 
 内核提供 `sched:sched_blocked_reason` 时，纯内核 `--sched` 和默认混合调度采集会同时记录它。悬浮提示和等待链将内核记录的阻塞位置及 `I/O wait` 标记，与调用栈推断出的等待函数分开显示。只给匹配目标 PID 的已观测等待段标注；无标记表示未知，不是 `no`。`I/O wait: yes` 也不表示整个 off-CPU 区间都是设备 I/O 时间。报告存在匹配记录时，等待链 CSV 增加 `blocked_function` 和 `io_wait`（`1`/`0`，未知留空）。
 
-窄幅详情默认显示 **任务、等待时长、等待函数、唤醒者**，不必横向滚动。点 **All columns** 可查看唤醒函数、唤醒延迟、恢复 CPU 和关联间隔；不会重置当前页，CSV 始终导出完整字段。
+窄幅详情默认显示 **任务、等待时长、等待函数、唤醒者**，不必横向滚动。点 **All columns** 可查看唤醒函数、唤醒延迟、恢复 CPU 和关联间隔；不会重置当前页，CSV 始终导出完整字段。宽表格在面板内横向滚动；长任务名或函数名不会挤出关闭和导出控件。
 
 时间轴缩得很小时，同一行、同一像素内开始的密集短等待会合并成一个斜纹标记。指针落在实际等待内时，优先选中那条；点击标记内的间隙时，打开该组第一条真实记录，提示和详情会说明这一选择。放大后可逐条查看；范围统计和 CSV 不受这些标记影响。
 
@@ -1337,11 +1477,17 @@ CSV 的时间列在时间模式使用 `_ns`；count 模式使用 `_units`（调�
 
 已解析的短链直接下载；未解析完的链和长链分批生成，未知总数时显示已处理行数。仍可翻页和定位，切到 Text 暂停、返回 Timeline 继续。点击 **Cancel CSV**、关闭面板或换一条链会取消未完成的文件。见[等待链导出实测](performance-wait-csv.md)。
 
-trace 结束时仍未闭合的等待，在时长前显示 **≥**，表示下界。此时恢复 CPU 和唤醒延迟未知，CSV 将结束时间/恢复 CPU/延迟字段留空，并标记 `end_status=trace_end_lower_bound`。即使没有调度事件，已有等待信息仍可查看，同时提示如何采集。长任务名/函数名不会把关闭、导出按钮挤出紧凑窗口；宽表格在面板内部横向滚动。
+阅读或汇总 CSV 时：
 
-CSV 中的 `ready_time_ns` 是记录到的可运行边界。唤醒延迟用 `wait_end_ns − ready_time_ns`，不能改用 `wake_time_ns`。`sched_wakeup` 有时在目标 CPU 的 IPI 里记录，不能把记录该事件的线程当成发出请求的线程。纯内核采集可加 `fgcapture --sched`，启用目标内核提供的调度事件，包括可用的 `sched_waking` 和 `sched_wakeup`。
+- **找出自己点选的等待。** `link_kind=selected` 是所选行；后续 `link_kind=temporal` 的行只是时间关联候选，不是已确认的原因。
+- **区分空白与 `0`。** 两个边界都有记录时，`wake_latency_ns` 等于 `wait_end_ns − ready_time_ns`。`0`（表格显示 `0 ns`）只说明两个记录时间戳相同，不代表实际延迟一定为零。空白表示无法确定延迟；计算平均值或百分位数时不把它填成零，并单独报告有延迟值的行数。也不要用 `wake_time_ns` 代替可运行边界。
+- **不要把未闭合的等待当成已完成。** `end_status=trace_end_lower_bound` 表示 `waited_ns` 只算到记录结束，结束时间、恢复 CPU 和唤醒延迟都留空。
+
+`sched_wakeup` 有时在目标 CPU 的 IPI 里记录，不能把记录该事件的线程当成发出请求的线程。调度证据不全时，已有等待信息仍可查看。纯内核采集可加 `fgcapture --sched`，启用目标内核提供的调度事件，包括可用的 `sched_waking` 和 `sched_wakeup`。
 
 ### 7.6 调度延迟（Sched latency）
+
+要区分关抢占区间、调度请求窗口与 off-CPU 等待，先看[同份记录中三个概念的区别](examples.cn.md#区分临界区和调度请求窗口)。如果应用函数筛选后窗口不见了，先[对照清除筛选前后的结果](examples.cn.md#核对筛选前后的窗口)。
 
 ![an_lat](img/an_lat.png)
 
@@ -1363,7 +1509,9 @@ CSV 中的 `ready_time_ns` 是记录到的可运行边界。唤醒延迟用 `wai
 
 ![an_tasks](img/an_tasks.png)
 
-*sample.html 中全部 7 个任务身份都可访问，包括 6 个没有跟踪调用的任务；时间范围覆盖最后一次调用之后的调度尾部。*
+*Tasks 也会列出只有调度记录、没有函数切片的任务。*
+
+想用现成报告试一遍，可[找到零调用任务，再核对它的切入事件](examples.cn.md#找到没有记录到函数调用的任务)。
 
 - **Find** 按当前/历史名称、PID 和 CPU 标签做不区分大小写的字面匹配，`[` 等字符不是正则。只改大小写或首尾空格会保留当前页。**Kind** 区分普通任务、idle、CPU 回退和全局回退身份。**Reset** 清除这些条件，以及 CPU 点击产生的单任务范围。
 - 列包括任务/PID、类型、观察到的 CPU、真实调用数、统一过滤器匹配数、**含 minor 链的错误源头数**、记录的运行区间条数与 trace span。点击可排序表头：名称升序，数值统计降序，同值保持原任务索引顺序。CPU 0 不会被漏掉；内联/未跟踪合成帧不增加调用和错误数。
@@ -1380,6 +1528,8 @@ CSV 中的 `ready_time_ns` 是记录到的可运行边界。唤醒延迟用 `wai
 ![an_children](img/an_children.png)
 
 *tests/data/pi4_sched.txt 中 `path_openat` 的全部 10 个直接记录子函数，不再只有预览中的 8 项。*
+
+想用纯内核示例核对分组、逐次调用和原始行？见[子调用导出示例](examples.cn.md#导出一次调用的直接子调用)。
 
 - 打开真实调用详情，选择 **Explore all children**。**Groups** 列出全部函数的次数、inclusive 合计、self 合计、均值与最大值；**Calls** 列出逐次子调用的耗时/自身耗时、原始起点、CPU 和调用点。原生可排序表头按名称/起点升序，其余数值降序，同值保持原切片索引顺序。
 - 大列表在分组、查询或排序期间显示 **Preparing child list…**，仍可编辑 **Find**、切换 Groups / Calls 和更改排序。结果就绪后才能翻页和导出，避免把旧结果误当作当前范围。切到其他视图会暂停并在返回后继续；关闭列表或回到调用详情会丢弃未完成的工作。
@@ -1409,7 +1559,30 @@ python3 funcgraph.py --compare before.txt --output cmp.html after.txt
 
 当前 trace（这里是 `after.txt`）和基准 trace（`before.txt`）会按相同的方式重建调用、按函数汇总。预过滤参数会同时作用于两份 trace。不需要 `--timeline` 也能生成对比视图，排序控件和浏览器 CSV 导出均可独立使用。
 
-**返回类型与模块**：提供 `--vmlinux`、`--btf` 和 `--module-dirs` 时，两侧分别按自身实际记录的模块选择返回类型，包括仅出现在基准中的模块；不会把当前 trace 的模块类型表直接套到基准上。同一次报告复用已解析的内核和模块 BTF，连续生成新报告则重新读取，不沿用前一次的内核类型。上述路径仍同时适用于两侧，请使用与采集匹配的二进制；这不提供两套不同内核构建的自动匹配。缺少类型的错误判断仍属未验证，不能据此确认某个负值必然是错误。
+Compare 的函数筛选只选择表格行，不改变每行纳入的调用。Timeline 的可见时间窗和 Timeline/Text 的共享筛选也不改变 Compare 统计。要只比较某个调用树或时段，请在生成时限定范围。见[同两份记录加或不加 `--graph` 的对照](examples.cn.md#只比较某个调用树)。
+
+Compare 按记录中的函数名汇总；任意一侧是 uftrace 输入时，还区分用户态和内核态。它不逐次配对，也不区分内核模块。[解释差值前，先核对两边的模块](examples.cn.md#核对同名符号是否来自同一模块)。它也不按父调用分组：同一函数即使整体耗时分布不变，[两条调用路径的变化也可能在汇总中互相抵消](examples.cn.md#按调用路径比较同一个函数)。
+
+**没有差值不等于耗时分布没变。** Compare 不比较分位数；要核对中位数或长尾，请[分别导出两侧的每函数统计](examples.cn.md#差值为零时仍可能有分布变化)。
+
+### 先确认两次采集是否可比
+
+1. **采集同样的操作。** 用同一台机器、相同的输入和工作量，只改变本次想验证的变量。保持函数和任务范围、深度、事件、缓冲区等采集选项一致。[分别检查两份记录](#核对采集证据)，确认目标区间内是否丢失记录或留下不完整的调用。先重复采集确认变化，再判断是否回归。
+2. **核对两边实际选中的范围。**
+   - **任务：** `--pid` 在两份记录中选的是同一个 PID 数字，不一定是同一个任务。[试试 PID 不同的例子](examples.cn.md#pid-不同时怎么对齐任务)。
+   - **输入格式：** 两份 uftrace 目录要[先导出基线，再对比](uftrace.cn.md#对比两份-uftrace-采集目录)；uftrace 输入不支持生成前筛选。对比 trace-cmd 的 `.dat` 文件时，如果显式指定 `--raw-instance NAME`，两份文件里都必须有这个名称。同名不代表采集内容可比。见[自动选择和显式选择的两种对比命令](raw-input.cn.md#对比两份-trace-cmd-记录)。
+   - **时间：** 相对 `--time-range` 从每份输入的首个时间戳起算，不是从操作开始起算。可[试着按操作对齐](examples.cn.md#对比同一操作阶段而不是相同偏移)，或单独采集该阶段。看到时间模式不一致的提示时先检查输入；没提示也不代表两份记录一定可比。
+3. **先看调用次数，再读耗时。** 先确认表头是 `Base → Current`（`Δ = Current − Base`）。如果两边文件名一样，可以[不改原文件名就区分两侧](examples.cn.md#区分两份同名记录)。把调用次数、**Inclusive**（所有调用的累计耗时）和 **Mean incl**（平均每次调用耗时）一起读。如果一侧次数为零，或标成 **new** / **gone**，先查采集与筛选范围，不要直接归因到代码。**Self time** 只扣除了已跟踪的直接子调用，不等于 CPU 时间。红色表示数值上涨，不代表回归已得到验证。[用离线样例练习两种读法](examples.cn.md#读-compare-的次数和耗时)。
+
+对照表格或 CSV 时，保持同一种实测或修正设置。可用时，**subtract tracing overhead** 只对表格和 CSV 减去估计的跟踪开销，不改变顶部摘要，也不能补偿两次采集方式不同。顶部的 **traced time** 是最外层调用的耗时之和，不是操作的实际经过时间。见[差值反转的样例](examples.cn.md#为什么扣除跟踪开销后差值会反转)。
+
+**时间模式描述整份记录，不证明单次调用的耗时来源。** Compare 报告中的 **Timeline** 和 **Text**（若启用）只显示当前记录。要核对基线，单独为它生成报告；两份都是 `.dat` 时可用[分别检查两份容器的流程](raw-input.cn.md#两边都必须是原始容器时)。在各自的 **Timeline** 定位关键调用，再用 **trace lines** 到 **Text** 核对原始行：
+
+- **仅有调用顺序（`count`）：** 只要有一侧是这种模式，Compare 就会显示 **Call-order data: compare calls, not durations**。看 **Calls**，不要把耗时或 CSV 的 `_ns` 差值当作真实时间。[试读两份没有时间信息的记录](examples.cn.md#没有时间信息时只比较调用次数)。
+- **压缩时间（`compressed`）：** 没有时间戳，但识别到了耗时列。列里有数值时，可以比较记录到的调用耗时，但不能还原调用间的时间间隙。耗时列全空也可能是 `compressed`，此时没有时间证据；即使两侧耗时相同、没有警告，也不能判断性能没变。[试读两份同模式、不同证据的记录](examples.cn.md#在比较-csv-之前核对耗时来源)。
+- **有时间戳也要核对调用边界：** Compare 可能把缺入口或缺返回的调用计入汇总。可用完整的入口和返回时间戳计算跨度，但不要用只有单侧边界的调用推断性能变化。[试读一侧缺少返回的记录](examples.cn.md#比较耗时前核对返回记录)。
+
+### 控件与导出
 
 - **顶部标签**：traced time（最外层调用的总时长）、calls、error chains 三项的变化，`+` 表示增加、`-` 表示减少。变化小于 5% 显示为灰色，增加为红色，减少为绿色。两份 trace 的时间模式不同时（例如一份有时间戳一份没有），会显示黄色警告。
 - **表格**：每个指标都有三列：基准值、当前值、差值 Δ。
@@ -1423,7 +1596,8 @@ python3 funcgraph.py --compare before.txt --output cmp.html after.txt
 | max | 最长的一次 |
 | errors | 错误源头次数 |
 
-- **Δ 列的颜色**：**红色**表示增加，**绿色**表示减少，**灰色**表示变化不到 5%。排序列旁边的横条长度表示变化幅度。函数名后的 **new** 表示只在当前 trace 里出现，**gone** 表示只在基准里出现。
+- **Δ 列的颜色**：**红色**表示增加，**绿色**表示减少，**灰色**表示变化不到 5%。排序列旁边的横条长度表示变化幅度。
+- **new / gone**：分别表示基准范围或当前范围内的调用次数为零。两者都不证明代码发生了变化。见[两个相似函数名的样例](examples.cn.md#核对-new-和-gone-的含义)。
 - **控件**：函数名正则过滤；**changed only** 只显示有变化的函数，调用次数、总耗时、自身耗时、最大耗时或错误数任一变化都会保留；排序方式：`|Δ|`（变化的绝对值）、`Δ`、`Δ%`、`current`、`base`。点击表头按钮或按 Enter / Space 切换排序指标；重复选择当前指标或排序方式不会跳回首页。两份 trace 都有开销估计值时，会出现 **subtract tracing overhead** 选项。过滤后无结果时会显示提示。
 - **筛选响应性**：复杂正则在可取消的后台 Worker 匹配，期间保留上一份完整表格。**Cancel** 或 Escape 恢复上次完成的表达式；编辑或切换视图会取消旧任务，输入法组字不会提前提交。语法错误与后台故障分别提示，均不清空表格；后台故障可按 Enter 重试。受限浏览器明确提示回退页面线程，复杂表达式仍可能阻塞。见[实测与限制](performance-compare-regex.md)。
 - **窄屏与滚动**：表格高度随窗口和上方控件自动调整；横向滚动时函数名固定在左侧，纵向滚动时表头固定。可用 Tab 聚焦表格区域后通过方向键滚动；完整函数名可悬停查看。
@@ -1432,9 +1606,17 @@ python3 funcgraph.py --compare before.txt --output cmp.html after.txt
 - **大表格**：每页最多 400 行。结果超过一页时，可以用 **Previous / Next** 逐页浏览，也可以在 **Page** 中输入页码，按 Enter 或 **Go** 直达。翻页栏显示总页数；窄屏的当前行范围显示在工具栏的计数行。翻页替换当前行，不累积 DOM，也不重新过滤或排序。新过滤、排序、changed-only 或开销选项从第一页开始；切换视图和调整窗口保留当前页。翻页回到表格顶部，保留横向滚动位置；变化横条始终使用全部匹配结果统一缩放。CSV 导出全部匹配项，不限当前页。
 - **小屏控件**：窄屏或触控布局将查询、**Sort order** 排序菜单、changed-only 和开销选项收进 **Filters**；按钮上的圆点提示有非默认设置或查询草稿，展开/收起不清空设置、不改变当前页。窄窗口及短横屏默认仅显示 **Self time** 的 Base / Current / Δ，可用指标菜单换列并排序；按函数名排序时仍显示 Self time。桌面宽窗口保留全部指标列，CSV 始终包含全部指标。短窗口把摘要移到表格后；窗口太矮时可滚动页面，表格不会缩到只剩表头，两层表头随表格滚动一起固定。触控筛选控件和翻页按钮至少 44 px 高。见[分页验证和测量边界](performance-compare-paging.md)。
 
-需要注意：两份 trace 的跟踪开销要相近（用相同的选项、在同一台机器上采集），差值才有意义。
+**返回类型与模块**：提供 `--vmlinux`、`--btf` 和 `--module-dirs` 时，两侧分别按自身实际记录的模块选择返回类型，包括仅出现在基准中的模块；不会把当前 trace 的模块类型表直接套到基准上。同一次报告复用已解析的内核和模块 BTF，连续生成新报告则重新读取，不沿用前一次的内核类型。上述路径仍同时适用于两侧，请使用与采集匹配的二进制；这不提供两套不同内核构建的自动匹配。缺少类型的错误判断仍属未验证，不能据此确认某个负值必然是错误。
 
 ## 9. 导出与自动化
+
+| 要拿到什么 | 从哪里导出 |
+| --- | --- |
+| 给表格软件或脚本使用的每函数汇总 | 生成报告时加 `--export FILE.csv`，只写 `functions` 表。 |
+| 用脚本读取错误链、调度、临界区等分析 | 生成报告时加 `--export FILE.json`；这是分析结果，不是可重新导入的 [uftrace JSONL](uftrace.cn.md#打开已有记录)。 |
+| 当前筛选下的错误明细，或特定调用的栈、某次等待的唤醒链 | 用浏览器里对应面板的 **Export … CSV**。检查面板筛选及 **Overhead** 状态；导出的范围不受当前页限制。 |
+
+命令行导出使用生成时保留的数据和未扣除跟踪开销的耗时，不随浏览器的筛选或开销校正开关而变化。缺少原始计时时，统计也可能包含模型估算值；用[两份 CSV 对照示例](examples.cn.md#在比较-csv-之前核对耗时来源)核对差别。
 
 `--export FILE.json` 或 `--export FILE.csv` 会在生成 HTML 的同时导出分析结果，不需要开 `--timeline`：
 
@@ -1442,222 +1624,300 @@ python3 funcgraph.py --compare before.txt --output cmp.html after.txt
 python3 funcgraph.py --export result.json --output report.html ftrace.txt
 ```
 
-JSON 中的耗时单位都是 ns，时间都相对第一个事件：
+时间模式下，耗时值用 ns 表示，但也可能包含估算；有绝对时间戳时，位置相对报告的时间原点。先检查 `meta.mode`：只有调用顺序的 `count` 模式不能用于耗时比较。其他模式也不保证每次调用都有明确记录的耗时，需[核对原始证据](examples.cn.md#在比较-csv-之前核对耗时来源)。
+
+函数统计的 `total` 可以超过墙钟跨度，`self` 也会包含 off-CPU 等待。见[离线对照示例](examples.cn.md#区分累计耗时墙钟跨度和-cpu-时间)。
 
 | 键 | 内容 |
 |---|---|
-| `meta` | trace 名、时间模式、能力（caps）、开销估计值、调用总数 |
-| `functions` | 每个函数的 `name, calls, total, self, max, p50, p90, p99, errors`，按 self 从大到小排序 |
+| `meta` | trace 名、时间模式、能力（caps）、开销估计值、调用总数、`lost_markers`（报告识别到的丢事件标记条数，不是丢失事件总数） |
+| `functions` | 每个函数的 `name, calls, total, self, max, p50, p90, p99, errors`，按 self 从大到小排序；`errors` 计该函数作为源头的非 minor 内核错误链。JSON 还提供 `estimated_calls`（时间轴标记为估算的耗时，包括根据时间戳推算和显示占位）和 `incomplete_calls`（缺入口或返回的调用）；两项可能重叠，不改变分位数的统计口径。uftrace 输入导出的 JSON 和 CSV 都用 `space` 区分同名的用户态和内核态函数，脚本应以 `(space, name)` 查找。见[同名函数的导出和对比示例](examples.cn.md#区分用户态和内核态同名函数)。 |
 | `errors` | 每条错误链：`origin, top, entry, errno, name, fate`（user 返回用户态 / handled 被处理 / escaped 传出采集范围）`, verified, frames, task, pid, start` |
+| `user_api_failures` | 有此类记录时才提供的用户 API 失败提示，与内核错误链分开 |
 | `sections` | 临界区：`kind`（irqs_off / preempt_off / bh_off）`, duration, task, pid, start, started_in, ended_in, max_depth` |
 | `sched_latency` | need-resched 窗口：`task, pid, start, duration, max_preempt, irqs_off` |
 | `atomic_sleep` | 原子上下文中调用的睡眠函数：`function, reasons, parent, task, pid, start` |
 | `off_cpu` | off-CPU 段：`task, pid, start, duration, waiting_in, state, preempted, woken_by` |
 
-CSV 只包含 `functions` 表。
+### 在 CI 中检查函数的 p99
 
-用在 CI 中的例子：
+安装支持上述证据字段的 `funcgraph` 后，在仓库根目录运行这个示例。JSON 和 HTML 都会保留，方便排查。如果转换失败，检查不会误用上一次留下的导出文件。
 
 ```bash
-python3 funcgraph.py --export r.json --no-text-view --timeline --output r.html ftrace.txt
-python3 - <<'EOF'
-import json, sys
-d = json.load(open('r.json'))
-f = {x['name']: x for x in d['functions']}
-if f.get('vfs_read', {}).get('p99', 0) > 50_000:            # p99 超过 50 us
-    sys.exit('vfs_read p99 regression')
-if any(s['kind'] == 'irqs_off' and s['duration'] > 200_000 for s in d['sections']):
-    sys.exit('irqs off for more than 200 us')
-if d['atomic_sleep']:
-    sys.exit('sleeping function called in atomic context')
+TRACE=${TRACE:-samples/sample_io.txt}
+FUNCTION=${FUNCTION:-__x64_sys_recvfrom}
+MIN_CALLS=${MIN_CALLS:-2}
+MAX_P99_NS=${MAX_P99_NS:-10000}
+funcgraph "$TRACE" --no-config --timeline --export ci-analysis.json --output ci-report.html &&
+python3 - "$FUNCTION" "$MIN_CALLS" "$MAX_P99_NS" <<'EOF'
+import json
+import sys
+
+function, minimum, limit = sys.argv[1:]
+minimum, limit = int(minimum), int(limit)
+with open('ci-analysis.json', encoding='utf-8') as stream:
+    analysis = json.load(stream)
+if analysis['meta']['mode'] not in {'abs', 'rel', 'compressed'}:
+    sys.exit('Cannot check p99: the recording has no usable timing')
+row = next((row for row in analysis['functions']
+            if row['name'] == function and row.get('space', 'kernel') == 'kernel'), None)
+if row is None:
+    sys.exit(f'Cannot check p99: kernel function {function} was not recorded')
+if row['calls'] < minimum:
+    sys.exit(f'Cannot check p99: {function} has {row["calls"]} calls; need {minimum}')
+estimated = row.get('estimated_calls')
+incomplete = row.get('incomplete_calls')
+lost = analysis['meta'].get('lost_markers')
+if any(value is None for value in (estimated, incomplete, lost)):
+    sys.exit('Cannot check p99: export lacks timing evidence; regenerate with a newer FuncGraph')
+if estimated or incomplete:
+    sys.exit(f'Cannot check p99: {function} has {estimated} estimated and {incomplete} incomplete calls')
+if lost:
+    sys.exit(f'Cannot check p99: the report contains {lost} lost-event markers')
+if row['p99'] > limit:
+    sys.exit(f'{function} p99 {row["p99"]} ns exceeds {limit} ns')
+print(f'{function}: p99 {row["p99"]} ns across {row["calls"]} calls (limit {limit} ns)')
 EOF
 ```
+
+样例有 2 次调用，p99 为 9129 ns，会通过检查。把 `MAX_P99_NS` 改为 `9000` 再运行，就能看到超限报错。两次调用只够演示检查流程，不能作为生产环境的可靠 p99。为实际工作负载选择有代表性且足量的调用，并用相同的采集选项制定阈值。对于混合报告，检查 `space` 可以防止把同名用户态函数计入内核检查。
+
+这是保守检查：目标函数有[估算耗时](examples.cn.md#在比较-csv-之前核对耗时来源)或不完整调用，或报告中任何 CPU 有丢事件标记，都不判定为阈值通过。即使检查通过，也不能证明采集完整或计时准确；仍要[核对采集范围、计时和目标调用](#核对采集证据)。同样，`sections` 或 `atomic_sleep` 为空，不代表对应检查通过：先确认采集了所需证据。
 
 ## 10. 常见问题
 
 | 遇到的问题 | 先查哪里 |
 | --- | --- |
 | 命令找不到、采集被拒绝、输入读不进来 | [安装、采集与输入](#安装采集与输入) |
-| 报告用错了预设、没有预期中的调用 | [用原记录生成一份对照报告](#用原记录生成对照报告) |
+| `fgreport` 将 `.dat` 转为 HTML 时失败 | [按错误排查 raw 转换](raw-input.cn.md#转换失败时) |
+| `Bundled KernelShark is unavailable` | [按安装方式选择桌面启动命令](../integrations/kernelshark/README.md#bundled-kernelshark-is-unavailable) |
+| 找不到标签页，或显示 `Text omitted` | [核对报告生成时包含哪些视图](#报告缺少标签页) |
+| 看不到预期的调用或事件行 | [判断数据在哪一步缺失](#判断数据在哪一步缺失) |
+| Saved views 导入成功，但时间轴没有跳转 | [区分加入列表、恢复现场和筛选失败](examples.cn.md#导入成功但未恢复) |
+| 转换时出现 `the pre-filter kept no trace lines` | [核对生成前筛选](#生成前筛选没有保留调用时) |
+| 转换时出现 `Timeline: 0 slices` | [确认报告是否只有调度事件，没有函数调用](#时间轴没有函数切片时怎么看) |
+| 合并分文件后调用次数变多 | [核对是否同时传入了全量文件和它的分文件](examples.cn.md#合并后调用次数变多)。 |
+| 报告用错了预设 | [用原记录生成一份对照报告](#用原记录生成对照报告) |
+| `no preset` 或 `preset … not in …` | [核对是哪条命令读了哪份 INI](#列出的预设却不能用) |
+| `fgreport` 因 `configparser` 报错退出 | [绕过有误的配置，直接生成报告](#配置文件无法解析时) |
+| 生成报告时 `--output` 路径被拒绝 | [选一个可写的目标，保留旧报告](viewer.cn.md#输出路径被拒绝时) |
 | 时间轴没有空隙、缺少唤醒或参数 | [核对采集证据](#核对采集证据) |
 | 源码缺失、行号对不上、返回值像误报 | [核对源码和类型](#核对源码和类型) |
 | 报告太慢，或拷贝后打不开 | [按查看方式选择大报告](#按查看方式选择大报告) |
+| 按文档排查后仍有问题 | [收集复现需要的信息](#反馈问题) |
 
 ### 安装、采集与输入
 
-- **`fgreport` / `fgcapture` 找不到：** 在安装 wheel 的同一环境运行 `python3 -m pip show funcgraph`；如果装在虚拟环境中，先激活它，或用虚拟环境中命令的完整路径。已经有单文件 HTML 时不必安装工具。
-- **`tracing is active` 或 `another fgcapture session owns tracefs`：** 采集器在保护正在使用的 tracefs。不要修改 `tracing_on` 或删除锁文件来绕过；确认会话归属，换空闲的测试环境，或[重放样例](examples.cn.md)。只有内核或混合采集需要 root；生成和查看报告不需要。
-- **手上的 `.dat` 或 `.data` 读不进来：** `.dat` 若是 trace-cmd 容器，生成 HTML 前先配置 [raw 解码器](raw-input.cn.md#可选依赖)，或用 [KernelShark](../README.cn.md#试用-kernelshark-桌面包) 直接打开。uftrace **目录**用 `fgreport --uftrace capture.data` 并[确认补丁版采集器可用](uftrace.cn.md#安装和选择采集程序)；已经导出的 FuncGraph JSONL 可直接当文件传入，不需 uftrace。每个 CPU 一份 ftrace 文本时，把所有文件传给同一条 `fgreport`，按时间戳合并。
+- **`fgreport` / `fgcapture` 找不到，或行为和刚安装的版本不符：** [核对实际运行的命令](#核对实际运行的命令)。已经有单文件 HTML 时不必安装工具。
+- **`tracefs not found`、`tracing is active` 或 `another fgcapture session owns tracefs`：** [先执行只读采集检查](capture.cn.md#tracefs-拒绝采集时怎么查)。不要通过清空 tracefs 设置或删除锁文件来绕过检查。若只想练习生成报告，可以[离线复现样例](examples.cn.md#离线复现)，不需要 root。
+- **混合采集提示事件仍开启、过滤器非空或缺少 `mono`：** [按错误检查 tracefs 控制文件](capture.cn.md#混合采集关闭跟踪后仍被拒绝)，不用写入设置。
+- **记录文件或目录读不进来：** `.dat` 若是 trace-cmd 容器，按[转换错误](raw-input.cn.md#转换失败时)区分工具链、运行库和所选缓冲区的问题。不需要 HTML 时可用 [KernelShark](../README.cn.md#试用-kernelshark-桌面包)直接打开。uftrace **目录**和导出的 **JSONL 文件**用[各自的导入命令](uftrace.cn.md#打开已有记录)，报错时按[提示排查](uftrace.cn.md#导入失败时)。同次采集若每个 CPU 各有一份 ftrace 文本，可[合成一份时间轴](examples.cn.md#合并同次采集的分文件)。
+
+#### 核对实际运行的命令
+
+下面以 README 中的虚拟环境为例；如果装在别处，把 `venv` 换成实际路径。在出现问题的 **Bash** 终端运行，无需 `sudo`：
+
+```bash
+venv="$HOME/.venvs/funcgraph"
+"$venv/bin/python" -m pip show funcgraph
+command -v fgreport fgcapture
+type -a fgreport fgcapture
+"$venv/bin/fgreport" --help
+```
+
+- 如果找不到 `bin/python`，先核对环境路径；如果 `pip show` 提示 `Package(s) not found`，说明 **这个环境** 没有装 FuncGraph。用[安装命令](../README.cn.md#安装)把 wheel 装到选定的环境，不要用另一个环境的 `pip` 补装。
+- 如果完整路径能打印帮助，但 `command -v` 找不到命令或指到了别处，先运行 `source "$venv/bin/activate"` 再检查。`type -a` 可列出同名别名、函数和脚本；如果仍有同名命令优先，直接用 `"$venv/bin/fgreport"` 或清理对应的 shell 设置。不用为此重新安装。
+- 如果 `fgreport` 提示 `bad interpreter`，而报错中的解释器路径在空格处被截断，试用 `"$venv/bin/python" "$venv/bin/fgreport" --help`。如果能打印帮助，可以继续显式用该 Python 启动，或在无空格路径新建环境并安装 wheel，以便直接运行 `fgreport`。不要搬动原虚拟环境。
+- 如果正确的 `fgreport` 能打印帮助，但 `fgreport kernelshark` 提示 `Bundled KernelShark is unavailable`，这不是找不到 `fgreport`；[按桌面报错核对包和启动方式](../integrations/kernelshark/preview-guide.md#按已安装的-fgreport-报错排查)。
+
+### 报告缺少标签页
+
+| 看到的现象 | 下一步 |
+| --- | --- |
+| 打开后直接看到逐行 trace，没有 **Timeline** 标签 | 用 `funcgraph` 生成时加 `--timeline`，`fgreport` 默认会请求时间轴。若转换仍提示 `timeline tab omitted`，检查生成时是否还保留了调用或带时间戳的调度、进程生命周期事件；[只裁剪调用中段](examples.cn.md#从选区生成小报告)就可能丢掉整次调用。 |
+| 显示 `Text omitted`，点 **Text** 也看不到逐行记录 | 生成时省略了逐行记录，**Text** 按钮仍可能存在。检查 `--no-text-view` 和预设；显式单文件模式下，`fgreport` 也可能为大文本输入自动省略原始行。重新生成时使用 `--text-view`，并去掉命令行上的 `--no-text-view`。 |
+| **Text** 加载时没有行，或提示 `Unable to open text` | [按 Text 状态区分加载中和读取失败](viewer.cn.md#text-打开很慢时)，先确认原因，不必急着重新生成。 |
+| 没有 **Compare** | 生成时还需要一份基线记录。用 `fgreport -c BASE` 或 `funcgraph --compare BASE`，其中 `BASE` 是改动前的原始记录，不是 HTML。见[对比示例](examples.cn.md#读-compare-的次数和耗时)。 |
+| 标签在，但没有预期的调用或事件 | 这不是缺少标签页。[先检查筛选，再核对生成和采集](#判断数据在哪一步缺失)。如果是 sidecar 加载报错，先[检查配套资源](viewer.cn.md#常见问题)。 |
+
+如果手上还有原始记录，[另存一份保留 **Text** 并请求 **Timeline** 的对照报告](#用原记录生成对照报告)，不用重录。只有 HTML 时，浏览器或 `fgview` 无法补出未生成的视图或原始行；请发送方用原始记录重生成。
+
+### 时间轴没有函数切片时怎么看
+
+`Timeline: 0 slices` 统计的是函数调用，不是调度事件。如果转换成功且报告里有 **Timeline**，仍然可以检查已录到的调度证据：
+
+1. 在 **Timeline** 选 **Fit trace**（不是 **Fit calls**）。如果 **Tools → Off-CPU** 没有开启，先打开它。点击任务轨道上的灰色等待条，打开 **Wait chain**。
+2. 检查任务切出和恢复运行的时间。若任务曾阻塞，且记录了唤醒，还可以区分阻塞时间与已可运行、但仍在等 CPU 的时间。缺少唤醒或恢复事件时，不要推断缺失的边界。见[等待分析示例](examples.cn.md#读懂一次-off-cpu-等待)。
+3. 如果没有等待条，到 **Text → Event type**（窄屏上在 **More** 里）找 `sched_switch`。勾选后点 **Apply** 核对原始行；如果事件原本被隐藏，这一步也会开启显示。有切换事件并不代表目标任务的等待两端都已录到。
+
+如果日志还提示 `timeline tab omitted`，说明没有生成 Timeline，不能靠切换显示选项恢复。预期应有函数调用时，[用同一份记录生成未裁剪的对照报告](#用原记录生成对照报告)。如果是 trace-cmd 文件，重录前再[核对选中的缓冲区](raw-input.cn.md#选择记录缓冲区)。
+
+### 判断数据在哪一步缺失
+
+1. **先查界面。** 按你要找的证据排查：
+
+   | 看到的现象 | 怎么核对 |
+   | --- | --- |
+   | **Find function** 显示 `0 calls` | 先在 **Timeline → Tools → Filter calls → Clear** 清除共享筛选，再用名字中有辨识度的一段搜索，不加 `^` 或 `$`。显示的标签可能省略 `.isra.0` 等后缀；找到调用后，可在详情里点 **Actions → Show recorded symbol**（若此项可用）。见[搜索和筛选示例](examples.cn.md#选择搜索筛选还是裁剪)。 |
+   | **Call stack** 里有这个名字，Find 却搜不到 | Find 只查实测调用的名称，不查内联帧或调用点上下文。[选中对应的实测调用](examples.cn.md#读懂共享的内联上下文)查看这些信息。 |
+   | 时间轴缩放后看不到数据 | 清空 **Find function**。在 **Tools → Navigate** 用 **Fit calls** 回到调用范围，或用 **Fit trace** 查看整段记录。 |
+   | 从 Timeline 跳转后，**Text** 提示 `hidden by the current filter` | 行可能仍在报告中。用 **Return to Timeline** 返回，清除或修改共享筛选，再点同一行。见[错误返回匹配、入口行被隐藏的示例](examples.cn.md#找回被筛选隐藏的入口行)。 |
+   | **Text** 里找不到事件行 | 把 **Events: hidden** 切到 **Events: shown**。如果有 **Event type** 菜单，它统计整份报告的事件行，不受筛选和折叠影响。列出的类型已在报告里；未列出的类型仍可能在原始记录中。 |
+
+2. **再查报告生成或导出。** 界面里仍找不到时，[用原始记录生成对照报告](#用原记录生成对照报告)，不要把 HTML 或分析 JSON/CSV 当作输入。trace-cmd 文件可[为选中的缓冲区生成诊断报告](raw-input.cn.md#核对选中的缓冲区解出了什么)；uftrace JSONL 来自旧版导出器或不完整时，[打开原采集目录或重新导出](uftrace.cn.md#打开已有记录)。这一步只能找回仍在原始记录里的数据。
+3. **最后查采集。** 原始记录确实没有数据，或相关区间有丢失记录提示时，再[核对采集证据](#核对采集证据)，并[安排一次短录](capture.cn.md#先决定要采集什么)。如果只有报告，先找发送方要原始记录，不必马上重录。若只缺源码片段，则先[核对调试文件和源码是否匹配](#核对源码和类型)。
 
 ### 用原记录生成对照报告
 
-先看报告是否开了共享筛选；在 Timeline 的 **Tools → Filter calls** 中清除筛选，再用 **Fit calls** 回到已记录调用的范围。若生成时传了 `--pid`、`--graph` 等预过滤，界面不能恢复被排除的记录。保留原报告，另生成一份不使用预设和配置默认值的对照报告：
+若生成时用了 `--pid`、`--graph` 等预过滤，界面不能恢复被排除的记录。保留原报告，选一个未使用的输出文件名。直接运行转换器，不经过 `fgreport`，即使包装器的配置损坏也能排查：
 
 ```bash
-fgreport -P -n -o diagnostic.html trace.txt -- --no-config
-fgreport -P -o diagnostic.html trace.txt -- --no-config
+funcgraph --no-config --timeline --enable-fold --filter --text-view --output diagnostic.html trace.txt
 ```
 
-把 `trace.txt` 换成实际的 ftrace 文本；其他格式见[按输入选命令](../README.cn.md#已有记录直接生成报告)。第一条打印实际调用但不写文件，第二条才生成报告。`-P` 只阻止包装器选预设，`-- --no-config` 才让转换器忽略配置默认值。仍缺少的记录请回查采集范围或丢失记录提示，报告不能补回未录到的数据。
+- **ftrace 文本或 FuncGraph 导出的 JSONL：** 把 `trace.txt` 换成实际文件路径。
+- **uftrace 采集目录：** 把 `trace.txt` 换成 `--uftrace capture.data`，仍需要[补丁版 uftrace 导出器](uftrace.cn.md#安装和选择采集程序)。
+- **trace-cmd `.dat`：** 用实际文件路径；要核对命名实例，请[为该缓冲区单独生成报告](raw-input.cn.md#核对选中的缓冲区解出了什么)。
+
+打开 `diagnostic.html`，先在 **Text** 查找原始行，再看 **Timeline**。命令保留 Text、请求 Timeline，但记录没有可用于时间轴的调用或事件时仍可能省略该标签。对照报告不加载预设里的镜像和源码；需要定位源码时，再为正式报告加回匹配的选项。若依然缺数据，请核对采集范围和丢记录提示。
+
+#### 生成前筛选没有保留调用时
+
+命令成功退出、写出了 HTML，也可能没有保留函数调用。`Pre-filter … kept N of M lines` 统计的是**行**，包括保留的文件头等，并不是调用数。`the pre-filter kept no trace lines` 提示筛选后没有剩下非注释记录；没有这个警告也不代表有调用，继续看 `Timeline:` 的切片数。只录调度的记录则要核对事件或等待区间，不能用函数调用数判断采集成败。
+
+若未裁剪的对照报告中有目标调用，先从 **Text** 核对它的 PID、记录名和入口时间，再逐个加回裁剪条件。注意 `--time-range` 用调用树根的**入口时间**，不是调用与时间窗是否重叠；端点没有 `+` 就是记录里的绝对时间，不是视图左边缘的偏移。
+
+安装命令行工具后，在仓库根目录或源码包解压目录运行以下例子，不需要重新采集。样例的首个时间戳是 `218.282165` 秒，`__x64_sys_sendto` 在 `218.282983` 秒进入，相差 `818 µs`：
+
+```bash
+funcgraph --no-config --timeline --time-range 800us:900us --output trim-absolute.html samples/sample_io.txt
+funcgraph --no-config --timeline --time-range +800us:+900us --output trim-relative.html samples/sample_io.txt
+```
+
+第一条把区间解释为绝对时间，仍显示保留了一些行，但 `Timeline: 0 slices`，报告没有 Timeline 标签页。第二条从首条时间戳算起；在 `trim-relative.html` 的 **Timeline → Find function** 搜索 `^__x64_sys_sendto$`，应找到一次调用。若只是想让报告打开后停在问题时段，[设置初始视野](examples.cn.md#让报告打开时停在指定区间)，不要裁掉其他数据。
+
+#### 配置文件无法解析时
+
+如果 `fgreport` 报 `configparser.MissingSectionHeaderError` 或 `configparser.DuplicateOptionError`，它在**读取记录之前**就退出了。即使加了 `-P`，包装器仍会读取 `FG_CONFIG`（未设置时为 `~/.config/funcgraph/config.ini`）；`--` 后的 `--no-config` 还没传给转换器。用[同一份记录生成对照报告](#用原记录生成对照报告)，不用改动配置。确认报告能打开后，按报错给出的文件路径和行号修复 INI，再用 `fgreport`。
 
 ### 核对采集证据
 
 | 现象 | 如何验证与处理 |
 | --- | --- |
-| Timeline 显示 `compressed time` | 没有可用的事件时间戳，横轴只是同任务内按耗时排列。不能从中推断真实空隙或跨任务先后；需要这些信息时，用支持 `funcgraph-abstime` 的采集重新录制。 |
-| 缺少 off-CPU 段、唤醒者或唤醒延迟 | 查 `sched_switch` 有没有换出和恢复，`sched_waking` 有没有请求来源，有没有匹配的 `sched_wakeup` 标记可运行边界。中断或 `<idle>` 不代表业务线程；`not recorded` 不等于零。重新采集纯内核记录时加 `--sched`，启用可用调度事件。 |
+| `fgcapture` 提示 `events were lost`，但 Notes 没有丢失告警 | [对照采集日志和原始文本](capture.cn.md#日志提示丢事件但报告没有标记)。日志中的缓冲区溢出总数不一定有对应的丢失标记行。 |
+| Timeline 显示 `compressed time`，或按时间裁剪没生效 | 横轴只是同任务内按耗时排列，不能推断真实空隙或跨任务先后；没有入口时间戳的根调用也不会被时间裁剪排除。见[无时间戳示例](examples.cn.md#没有时间戳时为什么裁不动)。 |
+| 切片右边是点线，或详情显示 `no exit` | 没有录到返回。比较耗时之前，先核对 **trace lines** 和 **Notes**。[用两份离线报告对照](examples.cn.md#核对没有返回记录的调用)，看看为什么缺返回不等于丢事件。 |
+| 缺少 off-CPU 段、唤醒者或唤醒延迟 | 查 `sched_switch` 有没有换出和恢复，`sched_waking` 有没有请求来源，有没有匹配的 `sched_wakeup` 标记可运行边界。中断或 `<idle>` 不代表业务线程；`not recorded` 不等于零，见[缺少对应恢复事件的等待样例](examples.cn.md#没有记录到等待结束时)。重新采集纯内核记录时加 `--sched`，启用可用调度事件。 |
 | 中断或临界区只显示 `(inferred)`，或缺少关中断、调度延迟 | 检查原始文本的 flags 列（`latency-format`）。从函数名推断的上下文不等同于实测 flags；需要完整分析时请按[采集选项](#33-每个选项影响报告的哪部分)重新录制。 |
 | 参数或返回值没显示 | 内核记录先查原始文本中的参数和 `ret=`；有些内核同时开启 `funcgraph-args` 和 `funcgraph-retaddr` 时不输出参数，`--args` 不会改变这个组合。用户态的 `fgcapture` 默认请求自动采集参数和返回值；如未使用 `--no-args` 仍缺失，查[采集要求与手动规格](capture.cn.md)。报告不能补齐从未记录的值。 |
 
 ### 核对源码和类型
 
-- **源码缺失：** 检查记录是否含调用点或调试位置，再按[报告参数](#42-参数分组说明)提供与采集匹配的资料。内核用 `--vmlinux`、`--kernel-src`；仅有网页源码时，可配 `--source-url` 和固定的 `--source-rev`，生成时需联网，单文件报告仍可离线打开。用户态用 `--user-src` 指向记录对应的目录，不要套用内核源码路径。没有调用点证据时，函数入口不是调用点。
-- **文件对了、行号却错：** 看报告 ⓘ 面板中的 **Source** 信息，确认内核镜像和源码版本与**采集时**相同。`--source-rev` 决定嵌入内容；只改网页链接的 revision 不会修正嵌入源码。
-- **出现像 `do_raw_spin_unlock = -1` 的可疑错误：** 可能是 `void` 函数的残留寄存器值，不要据此确认故障。用匹配的 `.BTF` 内核镜像，或通过 `--btf` 提供从目标机复制的 `/sys/kernel/btf/vmlinux`，再检查[错误汇总](#74-错误汇总errors)。
+先在 Timeline 选中具体调用，看 **Call stack** 中是否有 `文件:行号`，再看详情里是否有源码块。文件位置、报告内源码和网页链接是三回事。
+
+| 看到的现象 | 下一步 |
+| --- | --- |
+| 换目录运行后报源码目录或 `vmlinux` 不存在 | [核对预设中的相对路径](#换目录后找不到源码)。选中了同一个 INI，不代表它仍指向同一份源码。 |
+| `Source unavailable`，或只有函数入口、没有调用点 | 内核调用先[在 Text 核对是否记录了调用者偏移](examples.cn.md#有调用点偏移却没有源码位置)，再[核对镜像与行号表](#核对内核镜像与行号表)。已导出的用户态 JSONL 要检查是否包含调用者位置。只有符号名时，提供源码树也不能找回调用行；入口不是调用点。 |
+| 内核内置函数有源码，模块帧却没有 | [核对选中的 `.ko` 及其行号信息](#排查模块源码缺失)。 |
+| Timeline 没有 **Inline** 按钮 | 报告没有可显示的内联切片。对内核调用，先查 `funcgraph-retaddr` 是否提供了调用点，匹配的调试镜像能否解析该处的内联链。只有函数定义或源码正文还不够，切片还需要内联上下文里有实测调用。无需开启 `--tail-calls`。 |
+| 用户态有 `文件:行号`，但没有正文 | [按记录中的相对或绝对路径选择 `--user-src`](uftrace.cn.md#选择用户态源码根目录)。路径在栈里可见但不可点击，不代表解析失败：用户源码不会套用内核网页链接。 |
+| 用户态行号正确，正文却与采集不符 | `--user-src` 不校验源码版本。[核对构建时的源码快照](uftrace.cn.md#核对用户态源码版本)，不要用后来同一路径的代码解释旧调用。 |
+| 显示 **Source not loaded:** 或 **Source excerpt not included in this report** | 先[区分资源加载失败和正文未嵌入](viewer.cn.md#有行号却看不到源码)，不用急着换镜像或重新解析地址。 |
+| 内核有 `文件:行号`，但没有正文，或嵌入的代码行对不上 | 检查报告 ⓘ 面板的 **Source**，核对镜像与源码是否匹配采集版本。用 `--kernel-src` 提供本地树；如果路径仍指向编译机，[映射旧源码前缀](#内核源码已迁移到分析机)。需要固定文件版本时，可用 `--source-rev` 从本地 Git 读取，或搭配 `--source-url` 在生成时下载。 |
+| 报告里的代码正确，点开的网页却对不上 | [核对或去掉外链，保留内嵌正文](examples.cn.md#只修正内核源码外链不改内嵌正文)。`--source-browser-rev` 不改变报告内正文；`--source-rev` 也不会自动改网页链接。 |
+| 省略 Text 后没有源码块或内联来源 | 用 `--timeline --no-text-view --keep-source` 重新生成，并提供原本就需要的调试资料和源码。普通 `--no-text-view` 跳过正常的源码解析和嵌入，但仍可能显示 trace 已记录的用户态位置。见[两份 Timeline 报告对照](viewer.cn.md#只保留-timeline-和源码)。 |
+
+**离线对照：** 在仓库根目录运行以下两条命令，不用重新采集，也不需要内核镜像。
+
+```bash
+fgreport -P -o positions-only.html samples/sample_mixed.jsonl -- --no-config
+fgreport -P -o with-source.html samples/sample_mixed.jsonl -- --no-config --user-src samples
+```
+
+打开两个报告的 Timeline，在 **Find function** 输入 `^receive_frame$`，按两次 Enter 依次查看匹配。两份报告的 **Call stack** 都会显示调用者 `exchange_loopback` 的位置 `demo_mixed.c:47`、`:49`；`receive_frame` 旁的 `:36` 是函数入口。只有 `with-source.html` 会在详情的 **User call site source** 中显示实际代码，必要时向下滚动查看。如果源码根存在、下面却没有对应文件，位置仍在，但不会嵌入正文。
+
+**参数和返回值另外查。** `do_raw_spin_unlock = -1` 之类的可疑结果可能只是 `void` 函数的残留寄存器值，不代表确认了故障。用匹配的 `.BTF` 内核镜像，或通过 `--btf` 提供从目标机复制的 `/sys/kernel/btf/vmlinux`，再检查[错误汇总](#74-错误汇总errors)。BTF 用于解释内核参数和返回值，不提供源码行号；其他选项见[报告参数](#42-参数分组说明)。
+
+#### 核对内核镜像与行号表
+
+在分析机上，用 GNU binutils 的 `readelf` 分开核对两件事：候选镜像是否来自采集时的构建，以及候选文件自身是否包含 DWARF 行号表。将 `RECORDED_IMAGE` 设为采集构建中留存的原始 ELF 镜像，`VMLINUX` 设为打算传给 `--vmlinux` 的文件。若只保存了可信的构建记录，可直接用其中的 Build ID 对照，跳过第一条命令。
+
+```bash
+LC_ALL=C readelf --notes -- "$RECORDED_IMAGE"
+LC_ALL=C readelf --notes -- "$VMLINUX"
+readelf --debug-dump=decodedline --debug-dump=no-follow-links -- "$VMLINUX"
+```
+
+- **Build ID 不同：** 不要用这个镜像解析采集地址。即使 `uname -r` 一样，也要找回采集时对应的构建产物。
+- **Build ID 一样，但未列出文件名和行号：** 可能拿到了剥离调试信息的副本。找匹配的完整调试镜像，再用同一命令核对。这里禁止跟随调试链接，避免把另一个文件的行号表误认为在候选镜像里。
+- **没有可比的 Build ID：** 把匹配状态视为未知，回到采集时保存的构建产物或清单。文件名相同、能读到符号或有行号表，都不能证明它来自同一次构建。
+
+有匹配的调试镜像和行号表，也不等于特定调用点一定能解析。若仍只有入口位置，回到 **Text** 核对这次调用是否记录了调用者和偏移；若已有正确行号却只缺源码正文，先查源码路径，不用重录。
+
+#### 内核源码已迁移到分析机
+
+先确认镜像和源码来自采集时的构建。假设调用点显示 `/build/linux/fs/read_write.c:123`，同一文件现在在 `/work/kernel-source/fs/read_write.c`：`--path-prefix` 应去掉旧树根 `/build/linux`，保留 `fs/read_write.c`；`--kernel-src` 则指向新树根 `/work/kernel-source`，不要填到 `fs` 这一层。报告已显示仓库相对路径时，先查新树根下是否存在对应文件，通常不用再加前缀。
+
+将 `TRACE`、`VMLINUX`、`KERNEL_SRC` 和 `OLD_SRC` 分别设为实际的记录、匹配的镜像、新源码根和旧源码前缀。使用已安装的 `funcgraph`；`--fast` 需要 `pyelftools` 和适用于记录架构的 `addr2line`：
+
+```bash
+funcgraph "$TRACE" --no-config --fast --timeline --func-links --highlight-code \
+  --vmlinux "$VMLINUX" --kernel-src "$KERNEL_SRC" --path-prefix "$OLD_SRC" \
+  --output relocated-kernel-source.html
+```
+
+选中同一次调用，展开 **Call site source**，把高亮行与匹配源码树里的对应行核对；只看到 **Call stack** 的位置还不算成功。路径映射不改行号、不校验源码版本，也不能补回未记录的调用点。若工作树不是采集版本，可[从匹配的 Git 提交读取正文](examples.cn.md#不切换分支读取采集版本的内核源码)。用户态路径不使用 `--path-prefix`，见[选择 `--user-src`](uftrace.cn.md#选择用户态源码根目录)。
+
+#### 排查模块源码缺失
+
+如果 Text 里有 `/* <-demo_caller+0x1/0x20 [demo_mod] */` 这样的注释，先查**调用者注释里的模块**。即使被调用的函数属于另一个模块，调用点仍属于调用者。没有这个注释时，可以尝试解析函数入口，但不能找回这一次的调用点。
+
+把 `TRACE` 设为记录文件，`VMLINUX` 设为采集内核同一次构建的调试镜像，`MODULES` 设为保存对应未压缩 `.ko` 或 `.ko.debug` 的目录，`MODULE_SRC` 设为匹配的模块源码根目录。下面的命令用已安装的 `funcgraph`，需要 `pyelftools` 和支持记录目标架构的 `addr2line`。在分析机执行即可，不加载内核模块，也不需要 root。
+
+```bash
+funcgraph "$TRACE" --no-config --verbose --fast --timeline --func-links \
+  --vmlinux "$VMLINUX" --module-dirs "$MODULES" --module-srcs "$MODULE_SRC" \
+  --output module-source.html
+```
+
+1. 在终端查找 `Module 'demo_mod': ...`（模块名换成记录里的实际名字）。显示路径只表示该文件**被选中**，不表示它与记录匹配。如果指向已剥离调试信息的副本，把 `--module-dirs` 缩小到采集时对应的调试产物目录。第一个目录有匹配文件时，把调试目录放在后面不会补救。也尽量不要在同一个搜索根里放同名的已剥离 `.ko` 和调试副本。
+2. 选对调试文件后，打开新报告，在 **Timeline** 选中这个调用。**Call stack** 有 `文件:行号` 就说明位置已解析。有位置但没有正文时，按这个路径核对 `--module-srcs`。如果编译时的绝对路径前缀不同，用 [`--path-prefix`](cli.cn.md#funcgraph) 指定旧前缀，并在本地源码根目录下保留相同的相对路径结构。
+3. 如果仍没有位置，确认选中的构建产物带行号信息，例如运行 `readelf --debug-dump=decodedline /path/to/module.ko.debug` 查看行号表。应与原始构建核对，不能仅凭模块名换一个文件。BTF 可以解释类型，但不提供源码行号。
 
 ### 按查看方式选择大报告
 
-| 需求或症状 | 建议 |
+- **打开、滚动、切换视图或应用过滤时卡：** 先[按症状排查](viewer.cn.md#排查大报告卡顿)，再决定是换格式还是缩小报告范围。Timeline 一直停在准备状态时，可按 **Back to Text** 或 `Escape` 取消。若旧 HTML 显示异常，可先用当前工具从原 trace 重新生成。
+- **拷贝后打不开，或提示 `Sidecar data needs HTTP`：** 先确认[现有报告的打开方式](viewer.cn.md#使用)。Sidecar 要保留完整目录，并把目录交给 `fgview`，不要传 `index.html`。仍提示资源缺失或校验失败时，见[查看器故障排查](viewer.cn.md#常见问题)。
+
+### 反馈问题
+
+如果按文档排查后仍有问题，可按下面的清单提交 [GitHub issue](https://github.com/pengdonglin137/FuncGraph/issues)。如果用[公开样例](examples.cn.md#选择一个起点)也能复现，写明样例名称和最短操作步骤即可，不必附上私有记录。
+
+| 在哪一步出问题 | 建议提供什么 |
 | --- | --- |
-| 要离线分享一个文件并保留 Text | 先用默认单文件；新生成的大报告通常已自动采用窗口化 Text。要明确指定，用 `fgreport --report-mode single-windowed trace.txt`。需要浏览器全文查找或打印时再切到 **Full Text**，它会挂载更多内容。 |
-| 希望按需从磁盘读取 Text，或目录报告显示 `Sidecar data needs HTTP` | 用[目录模式](viewer.cn.md)生成报告，通过 `fgview trace.report --open` 打开，不要双击 `index.html`；移动或分享时带上整个目录。 |
-| 只看一段时间、某个 PID 或调用树 | 保留原 trace，用 `--pid`、`--comm`、`--graph` 或 `--time-range` 生成范围更窄的报告。只需要 Timeline 时用 `--no-text-view`；还要源码时加 `--keep-source` 并提供匹配的调试资料。 |
-| Timeline 长时间显示准备状态 | 可按 **Back to Text** 或 `Escape` 取消后再试；旧 HTML 的显示问题优先用当前工具从原 trace 重新生成。若生成报错或读取目录失败，见[查看器故障排查](viewer.cn.md#常见问题)。 |
+| 采集或生成报告 | 输入类型（ftrace 文本、trace-cmd `.dat`、uftrace 目录或 JSONL）、执行命令，以及去掉隐私值后的报错原文。用 `fgreport` 生成报告时，加 `-n` 可打印实际的转换命令，不生成报告；发送前检查参数和路径。用 wheel 安装时，在对应 Python 环境运行 `python3 -m pip show funcgraph` 查看包版本；用仓库源码时提供 commit。 |
+| 浏览器报告 | 报告标题旁的版本、浏览器和操作系统、报告格式，以及出现问题的标签页或面板。用 sidecar 时，说明是否通过 `fgview` 打开整个目录，并另外提供 `fgview --version`。升级工具不会改变已生成的 HTML 中嵌入的版本。 |
+| KernelShark 桌面 | 桌面包的发布标签或仓库 commit、Linux 发行版和架构，以及启动方式（`./start`、`./fgreport` 或全局 `fgreport`）。Events 有问题时，附上时间模式（`Visible time`、`Timeline range` 等）、当前筛选，以及是在缩放、平移、悬停还是选中事件时出现。 |
+
+```text
+版本与运行环境：
+输入或样例及大致规模（字节数、调用数或事件数）：
+复现步骤（包括筛选条件或时间范围）：
+预期结果：
+实际结果（报错原文，或大约卡住多久）：
+```
+
+发布前检查截图、日志和附件是否包含敏感信息。浏览器筛选不会删除隐藏的数据，Saved views JSON 也可能包含私有备注或搜索词。要附报告时，先过一遍[分享前检查清单](viewer.cn.md#只发送想分享的数据)。可以先提供现象描述或公开样例，不必为了填清单而上传私有 trace。
 
 ## 11. 报告行为与实现参考
 
-以下说明用于排查旧报告的显示差异，或了解大报告的行为与性能边界。
+打开或分享报告时，先看[查看器指南](viewer.cn.md)。实现附录解释性能边界，以及为什么旧的 HTML 报告可能与当前版本表现不同。
 
 ### 大型报告的准备与交付
 
-若要没有 Text 行但仍保留源码分析，使用 `--timeline --no-text-view --keep-source --vmlinux vmlinux --kernel-src /path/to/linux`。默认轻量 `--no-text-view` 行为不变；新选项保留完整解析后的源码池、内联链和原始 trace 行号，不生成逐行 Text DOM，点击 Text 跳转仍会说明视图已省略。源码面板自带 **Source: chain/flat** 按钮，点击、Enter、Space 均可切换且不会误收起面板，并与 Text 工具栏保持同步。源码解析会增加生成耗时和报告大小。这仍是内嵌数据、可离线打开的报告，不是异步源码分块、Text 虚拟化或自动 sidecar。
-
-保留文本时，停留在 **Timeline** 或 **Compare** 后重新打开报告，页面会提前读取已保存的标签页，在解析逐行文本之前抑制 Text 渲染；主题也在这时恢复，初始化不会抢焦点到隐藏的文本行。不会删除文本或源码，切回 Text 后仍可过滤、折叠和跳转。带 `#L行号` 的链接优先打开 Text；`--no-text-view` 报告仍默认打开 Timeline。
-
-内嵌 **Timeline JSON 达到 1 MiB** 时，首次打开时间轴还会**分阶段准备**，显示读取数据、准备列、构建内联/未跟踪帧、索引任务轨道、绘制等状态。阈值按 JSON 字符数判断，不是 HTML 文件体积或 trace 行数；小报告、已经初始化完成的时间轴仍走同步路径。
-
-![可取消的 Timeline 准备阶段](img/tl_loading.png)
-
-截图暂停了真实 sample 的第一个准备阶段，不表示时间轴已经可用。点击 **Back to Text** 或按 **Escape**，回到之前的 Text 滚动位置并聚焦 Text 标签；切到 Text/Compare 也会取消。取消不保留半成品，再打开重新准备；完整模型才会缓存。Alt+点击文本行会等准备完成后再选中目标，取消后的请求不会稍后抢回视图。失败时显示安全转义的错误信息和返回按钮。原生按钮支持 Enter/Space，时间轴快捷键尚未注册时也可操作。
-
-准备仍在**主线程**执行。新报告将内联/未跟踪帧的扫描、深层展开、列复制和填充，以及任务轨道的分组、排序拆成协作式批次；已按时间/原始索引排序的行不再重排，无序长行使用分块排序及归并。分批不会省略调用、改变合成帧或将尚未完成的画布显示出来；取消后仍从完整的原始数据重建。8 ms 是协作式工作预算而非硬上限：JSON 解析、分配、单个原生操作、样式/布局和 GC 仍可能阻塞。状态已显示、能取消，**不等于画布已经就绪**；更细的批次也可能增加总准备时间。这个机制不决定 Text 是否窗口化，也不限制内存。旧报告需重新生成才能使用，复现与对照见 [Timeline 准备实测](performance-timeline-preparation.md)。
-
-默认单文件逐段写出 UTF-8，成功后原子发布，失败保留旧文件。其目标必须为普通文件（非 `/dev/null`、FIFO 或目录），上级目录必须可写；保留已有权限和输出符号链接，旧 `generate_html()` 字符串 API 不变。显式 `--report-mode sidecar` 发布独立目录，按需传输 Text。可选 `--timeline --report-mode auto --sidecar-threshold BYTES --output DIRECTORY` 仅在完整 HTML 未压缩 UTF-8 字节数严格超过显式阈值时切换，否则在该目录保留离线 `index.html`。该格式选择阈值没有默认值，与 Text renderer 的选择无关。CLI 会输出判断结果，两种结果均可用 `fgview DIRECTORY` 打开，目录模式的 `fgreport --open` 前台服务至 Ctrl+C。配置、安全更新及临时磁盘要求见[查看器指南](viewer.cn.md)。生成阶段仍解析完整 trace，见[生成实测](design.md#83-分段写出的生成阶段内存2026-11-10)，带内核符号流水线的峰值 RSS 几乎不变。
-
-CPU 轨道的运行区间收集、稳定排序、边界裁剪、列填充及中断根扫描也已分批。相同起点的原始顺序、嵌套中断和完整 CPU 数据保持不变，可在这些阶段取消后重新打开。它主要改善连续阻塞与取消响应；乱序长历史的总准备时间可能增加，不保证报告更快打开。见 [CPU 准备实测与取舍](performance-cpu-preparation.md)。
-
-任务轨道分组直接遍历调用 ID 区间，不再为普通/内联视图复制整段 ID 数组；合成帧筛选也按批次执行。完整切片、轨道成员和原有排序均保留，不增加按钮或改变展示。受控大数据测试中的总准备时间下降，但部分阶段仍可能因分配、原生操作和 GC 出现较长阻塞，也不是内存上限或所有报告都会加速；详见 [轨道分组实测](performance-timeline-preparation.md#track-identity-ranges-november-18-follow-up)。旧报告需要重新生成。
+[阅读准备与交付的实现说明](report-internals.cn.md#大型报告的准备与交付)。
 
 ### 渲染器与交互细节
 
-Text / Timeline（以及启用时的 Compare）标签栏在正文滚动时固定在页面顶部，
-Text 工具栏位于其下方，无需回到页首即可切换视图。往返保留 Text 的纵向/横向阅读位置，
-以及 Timeline 的选择、时间范围和筛选；跳行仍会定位到目标记录。旧 HTML 需重新生成。
-切换与悬浮提示的实现、验证和性能边界见[视图往返说明](performance-view-roundtrip.md)。
-
-Timeline 的 Tools 与紧凑布局 Notes 在短窗口中会自动限高或向上展开，内容在面板内
-滚动，不必滚动整页来寻找底部按钮。面板保持在粘性标签栏之上，配色及操作入口不变；
-可见窗口变化时重新定位。重新打开 Tools 保留内部阅读位置，焦点落在当前可见的可用控件；
-只有说明文字时聚焦面板，不跳回屏幕外的筛选框。菜单内的方向键、Home / End 和翻页键
-不会移动下方时间轴，输入框和下拉框仍保留原生键盘操作。旧 HTML 需重新生成。
-见[菜单定位与验证边界](toolbar-overlays.md)。
-
-Timeline 的 Help 在普通和全屏模式下都按可视窗口定位。短屏滚动后仍可打开，
-内容在面板内滚动，关闭时保留时间范围、选择和原阅读位置。旧报告需重新生成，
-详见[短窗口全屏说明与验证](fullscreen-short-viewports.md)。
-
-紧凑 Timeline 的查找区按输入、跳转按钮和完整计数的宽度换行，避免短横屏窗口中
-“下一个”被全屏按钮覆盖。原有按钮、查询语义和触屏目标尺寸不变；旧报告需重新
-生成。实现和验证范围见[查找工具栏说明](search-toolbar.md)。
-
-在 Text 展开源码后切回 Timeline，会保留源码面板和阅读位置，不卸载正文。
-鼠标拖选的文字会在 Text 隐藏期间暂存，返回时恢复；空光标选区不保留，避免浏览器
-反复扫描隐藏正文，导致 Timeline 的 slice 高亮和悬浮提示迟滞。输入框的编辑选区不受影响。
-
-包含 trace event 时，Text 工具栏上的 **Events: shown / hidden**（手机端在 **More** 中）可隐藏事件及任务切换
-提示行，函数调用、丢失警告和原始数据不变。设置会记住；明确跳转到隐藏事件时自动
-恢复显示。完整 Text 只更新事件行，不重新处理无关的已展开源码；单文件报告首次
-切换也不会为此构建完整的分析/折叠模型。按钮获得焦点后可用
-Enter / 空格激活；链接、表单控件及可编辑内容保留自身的键盘操作，不再误触发 Text
-行导航快捷键。旧报告需要重新生成才能获得这些修复。
-窗口化筛选准备期间切换 Events 会保留待应用条件，复用已算好的完整命中集合；取消、
-排序变更或 Full Text 交接后不会被旧显隐重试覆盖。见[筛选交互说明](windowed-filter-transactions.md#event-visibility-while-filtering)。
-验证方式及性能边界见[事件显隐优化说明](performance-text-events.md)。
-大单文件会复用浏览器精确测得的事件显示/隐藏宽度，避免每次切换都重测全部块；
-筛选、折叠或布局改变后仍按需重测，不截断长内容。见[宽度复用实测与边界](performance-text-event-widths.md)。
-
-报告启用筛选且包含可识别的事件名时，点击 Text 工具栏的 **Event type**（手机端在 **More** 中），
-即可按记录数浏览事件类型，勾选一个或多个类型后点击 **Apply**。类型之间是 OR，可以和 CPU、PID
-等条件组合；再次打开可修改选择，取消全部勾选再应用则移除类型筛选。若事件之前被隐藏，选中类型会恢复事件显示。
-计数基于当前报告的全部具名事件行，不随显示筛选、折叠或滚动变化，也不把任务切换提示行算成额外的事件。
-这是 Text 与 Timeline 的共享行筛选，不是单纯隐藏事件；要恢复完整调用视图，可清除筛选。
-
-至少 4,096 行的单文件报告在首次打开 Text 时显示短暂的 **Preparing trace text…**，
-避免浏览器在解析期间反复绘制增长中的正文；完成后仍保留全部原始行，不自动切换
-窗口化显示。完整初始化与内存仍有开销，见[大单文件启动说明](performance-text-startup.md)。
-
-Text 跳行统一处理键盘、`#L<n>` 和 Timeline → Text 的定位请求。连续操作只采用最新
-目标，离开 Text 或按 Escape 会取消待完成定位，旧加载或延迟滚动不会把焦点拉回。
-完整 renderer 中已挂载的行仍同步响应。新生成的分块 sidecar 达到 65,536 条记录
-或 64 MiB Text 正文时默认使用 **Windowed Text**；未达到阈值也可点击同名按钮
-或加 `?text=windowed` 启用。窗口最多挂载 160 条 trace 行，筛选、折叠和重排依然
-使用完整记录；整篇浏览器操作使用 **Full Text** 或 `?text=full`。同一个 Text 工具栏按钮
-会在 **Full Text** / **Windowed Text** 之间切换，原位保留筛选、排序和阅读位置。
-任务分组时，工具栏下方固定当前视口对应的任务提示，跨窗口淘汰和横向滚动不丢失
-上下文；标题行数仍是完整任务组的数量，不是筛选命中数。时间/耗时排序不显示该提示。
-用法与限制见[窗口化说明](performance-text-window.md)，旧报告需重新生成。
-窗口化筛选在排序、远端块加载及校验完成前保留上一份完整结果和等待状态；取消会
-停止后续重建，迟到响应不会覆盖原窗口。失败可重新 Apply，不把取消当成无匹配。
-匹配和行准备进度显示在 Text 现有提示区；取消会清除旧提示，不增加工具栏控件。
-见[筛选准备与取消](windowed-filter-transactions.md)。
-内部按行取块能力与验证边界见[按行读取与定位](performance-text-rows.md)。旧报告需重新生成。
-
-窗口模式会复用未改变的完整耗时排列与导航索引，减少折叠/筛选后重建的重复工作；
-滚动反馈不再打断进行中的重建。全量模型计算和分散 HTML 解析仍可能卡顿，见
-[两种真实 trace 的三轮交互对照](performance-text-rebuild.md)。
-
-重建还复用任务/耗时排列中的原始记录 ordinal，在构造可见序列时同时计算高度；
-无筛选时，折叠状态复用完整范围索引，只在范围内修正 entry 可见性，随后按原始
-ordinal 读取临时掩码；有筛选时保留逐匹配记录的祖先判断。嵌套折叠、原始行号和
-源码配对不变。ordinal 数组最多另增每行 8 字节；范围掩码按次增加每行 1 字节，
-无匹配折叠范围时不分配。完整模型处理仍可能阻塞，见[折叠范围实测](performance-text-fold-visibility.md)
-及[前一阶段的热点对照](performance-text-geometry.md)。
-
-窗口重建一次提交完整二进制导航掩码，全部验证后才发布状态；未改变的项不再逐行
-查 Set/Map。已挂载行的本地投影和完整重排校验保留。私有导航缓存与每次临时输入
-各增加每行 1 字节，和折叠掩码、ordinal 数组另计。见[导航实测与限制](performance-text-navigation-visibility.md)，
-冷读取和同步全量处理仍可能阻塞。
-
-窗口耗时排列缓存未命中且完整记录超过 16,384 条时，分批稳定排序数字位置，批间
-让出主线程；准备时保留旧窗口并显示进度，完成后才提交完整排列。新重建、离开
-Text、改变宽度或 Full Text 会取消过期排序；回到同宽 Text 也会恢复请求的排列。
-失败可 Retry，Full Text 失败仍可重试排序或完整加载。小输入和非有限耗时仍用
-原生排序。额外临时 typed buffers 共 `16 × N` 字节（输出另计），并非总内存上限；
-完整模型和分散 DOM 解析仍可能阻塞。见[协作式排序及测量](performance-text-cooperative-ranking.md)。
-
-若耗时排序已完成、仅等待行块，切换 Events 或重试加载会复用完整排列，不必再次
-全量排序；仅保留一份待提交排列，方向或完整顺序 plan 改变仍需重算。不会复用
-被中断的排序或省略记录，但会额外保留全量数组。见[完整待提交排序复用](performance-text-prepared-ranking.md)。
-
-窗口重建还会避免逐行临时键值对和冗余任务边界索引；完整行号、排列及源码校验
-保留，隐藏任务和 gap 的显示语义不变。无需新增参数，也不保证总内存上限；
-见[重建分配实测与限制](performance-text-rebuild-allocation.md)。
-
-窗口排序后需要的多行若属于同一个 HTML 网络资源，会合并读取，避免小缓存反复淘汰
-同一资源而重复下载、校验和解码；显示顺序不变，所需绘制块仍逐行完整校验。
-无需新增参数；用法、实测和仍有的解析开销见[分散窗口读取](performance-text-block-locality.md)。
-
-以下离屏布局和完整分块交付描述的是**默认完整 renderer**；前述显式窗口模式使用
-另一条挂载路径，两者的首次加载范围和 DOM 规模不能混为一谈。
-
-新分块 sidecar Text 在浏览器支持 `content-visibility`、内在块尺寸和 `:has()` 时跳过离屏布局。完整行与分析模型仍保留；选中/聚焦块及已展开源码正常布局，过滤、折叠和重排会更新离屏占位估算。已访问块在内容变化或窄/宽屏切换时清除旧尺寸，避免留下空白尾部。该模式下远距离跳行立即到达，避免布局变化导致平滑滚动目标漂移；近距离导航仍平滑。不支持的浏览器和打印使用完整布局，遇到更长行时横向范围可能增长。这减少不必要的离屏渲染，不减少 DOM/模型记录，也不保证内存上限；旧报告需重新生成。
-
-内嵌完整 Text 达到 **4,096 行**（含头部/注释）时，也会自动使用上述浏览器离屏渲染机制，减少 Timeline → Text 反复切换的重绘；纯 Text 报告同样适用，无需新增参数。内嵌模式额外批量测量各块的真实 trace 行宽，保留尚未滚到的长行所需的横向范围，而不是只按当前可见块定宽。过滤、折叠、重排及窄/宽屏字体变化会刷新缓存，普通视图往返不重新测量；展开源码仍正常参与布局。首次初始化/尺寸刷新仍可能昂贵，完整 DOM、参数、源码、选区、查找和打印均保留；这不是按需下载或窗口化，也不改变 single/sidecar 的输出选择阈值。实测与复现命令见[视图往返说明](performance-view-roundtrip.md)。
-
-新生成的大型 sidecar Text（超过 4,096 条原始记录，包括表头）采用每块最多 4,096 条的网络资源，不再先下载一个完整 `text.html` 再开始准备。每块保留完整行/源码占位及原始顺序，逐块校验、显示加载进度并支持取消/重试；HTML 资源缓存独立限制为最多 4 块、合计 16 MiB 已校验 UTF-8 字节，超大单块可加载但不缓存。取消会丢弃未挂载节点，重入可复用仍在缓存的块，被淘汰的块需要重读。**当前仍准备全部记录后完整挂载，不是视口窗口化，完整 DOM/模型内存没有上限。** 小型/旧 sidecar 保留完整 `text.html` 路径；single 和 auto 未超字节阈值时不使用这些外部块。旧报告需重新生成。
-
-sidecar 中至少 1 MiB 的资源由最多两个按需启动、可复用的 Worker 执行 SHA-256 校验，原始字节通过转移交还主线程后才解码。浏览器不支持时仍进行完整的主线程校验；Worker 运行失败会拒绝池内活动校验任务，不缓存未校验数据，重试改用主线程。池大小不代表待处理资源或总内存上限。Text 最多预取下一块，让下载/校验与当前块解析重叠，不提前加载整个报告。默认单文件、auto 阈值和完整分析范围不变；实测见[并行校验](performance-checksum-workers.md)及先前的 [Text 交付优化](performance-text-delivery.md)。旧报告需重新生成。
-
-**raw 采集文件**：自动识别 trace-cmd 二进制容器：`funcgraph trace.dat --timeline --output trace.html`。原生依赖、固定子模块、buffer 选择及边界见 [raw 输入文档](raw-input.cn.md)；不支持独立 trace_pipe_raw 裸页。
-
-报告加载：普通报告仍为离线单文件。大报告可运行 `funcgraph TRACE --timeline --report-mode sidecar --output REPORT_DIRECTORY`，再用 `fgview REPORT_DIRECTORY` 打开。默认 Timeline 不挂载 Text 行；Compare 和完整 Text 过滤索引按需读取。首次进入 Text 时，窗口模式读取完整索引，只加载当前窗口所需的行；完整模式则在文档外分批准备全部行，最终布局仍可能阻塞。保存的 Text 偏好和行号锚点优先于初始 Timeline。sidecar 源码正文按最多 64 条记录分块读取，支持校验、进度、重试和取消；源码缓存最多 8 块、合计 16 MiB 已校验 UTF-8 JSON，不是整个报告的内存上限。已解析悬停位置不请求源码正文，单文件源码仍内嵌。可选 `--report-mode auto --sidecar-threshold BYTES` 仅在完整 HTML 严格超过显式字节阈值时选择 sidecar。共享、更新和错误恢复见[查看器指南](viewer.cn.md)。
+[阅读渲染器与交互细节](report-internals.cn.md#渲染器与交互细节)。

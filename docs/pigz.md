@@ -1,5 +1,7 @@
 # Case study: trace a gzip export with pigz and zlib
 
+[简体中文](pigz.cn.md) · [Capture modes](capture.md#choose-a-package-and-capture-mode)
+
 Compress a small CSV of synthetic orders with pigz v2.8 and its instrumented
 zlib v1.3.2 dependency. The first run needs no root, `vmlinux` or tracefs.
 Use x86-64 or ARM64 Linux with Git, GCC, Make, binutils, Python and the

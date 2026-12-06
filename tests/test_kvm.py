@@ -1,13 +1,18 @@
 """KVM event evidence uses the normal Timeline without inventing function calls."""
 import csv
 import io
+import json
 from pathlib import Path
+import shlex
+import subprocess
+import sys
 import threading
 import unittest
 
 import helpers
 from fglib import export, timeline
 from fglib.viewer import create_server
+from test_capture_examples import shell_blocks
 from test_event_only import eligible
 from test_timeline import invariant_errors
 from test_uftrace_import import ORIGIN, HEADER, build, call, stream
@@ -273,6 +278,59 @@ class KvmBrowserTest(unittest.TestCase):
         point = self.window_point()
         self.page.mouse.click(point['x'], point['y'])
         self.page.locator('.tl-kvm-table').wait_for()
+
+    def test_documented_offline_walkthrough_checks_boundaries_and_export_scope(self):
+        root = Path(helpers.ROOT)
+        recipe, = [block for block in shell_blocks(root / 'docs/kvm.md') if 'kvm-demo.html' in block]
+        launcher, *arguments = shlex.split(recipe.replace('\\\n', ''))
+        self.assertEqual(launcher, 'funcgraph')
+        sample = 'samples/sample_kvm_host.txt'
+        arguments[arguments.index(sample)] = str(root / sample)
+        output = Path(self.kernel.dir)
+        result = subprocess.run([sys.executable, str(root / 'funcgraph.py'), *arguments], cwd=output,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        analysis = json.loads((output / 'kvm-demo.json').read_text(encoding='utf-8'))
+        self.assertEqual(analysis['meta']['calls'], 0)
+        evidence = analysis['kvm']
+        self.assertEqual(len(evidence['events']), 6)
+        self.assertEqual([(window['kind'], window['end_ns'] - window['start_ns'], window['open_end'])
+                          for window in evidence['intervals']],
+                         [('guest_window', 400000, False), ('host_window', 600000, False),
+                          ('guest_window', 300000, False), ('host_window', 200000, True)])
+        self.assertIsNone(evidence['intervals'][-1]['end_event'])
+
+        self.page.goto((output / 'kvm-demo.html').as_uri())
+        timeline_button = self.page.get_by_role('button', name='Timeline', exact=True)
+        timeline_button.click()
+        self.page.locator('.tl-canvas').wait_for()
+        point = self.window_point(80000)
+        self.page.mouse.click(point['x'], point['y'])
+        title = self.page.locator('.tl-detail-title')
+        facts = self.page.locator('.tl-kvm-facts')
+        self.assertEqual(title.inner_text(), 'Guest window · CPUID')
+        self.assertIn('qemu · TID 42', facts.inner_text())
+        self.assertRegex(facts.inner_text(), r'400(?:\.0+)? (?:µs|us)')
+        self.assertIn('kvm_entry → kvm_exit', facts.inner_text())
+        with self.page.expect_download() as download:
+            self.page.get_by_role('button', name='Export events CSV', exact=True).click()
+        with Path(download.value.path()).open(encoding='utf-8-sig', newline='') as exported:
+            self.assertEqual([row['timestamp_ns'] for row in csv.DictReader(exported)],
+                             ['1000000000', '1000150000', '1000400000'])
+
+        self.page.get_by_role('button', name='line 4', exact=True).click()
+        self.assertIn('kvm_cpuid: function 0, rax 0x1234', self.page.locator('#L4').inner_text())
+        timeline_button.click()
+        next_window = self.page.get_by_role('button', name='Next window', exact=True)
+        next_window.click()
+        self.assertEqual(title.inner_text(), 'Host window · CPUID')
+        self.assertRegex(facts.inner_text(), r'600(?:\.0+)? (?:µs|us)')
+        self.assertIn('kvm_exit → kvm_entry', facts.inner_text())
+        next_window.click()
+        next_window.click()
+        self.assertIn('end not recorded', facts.inner_text())
+        self.assertIn('kvm_pio', self.page.locator('.tl-kvm-table').inner_text())
+        self.assertTrue(next_window.is_disabled())
 
     def test_double_click_zooms_the_same_kvm_interval(self):
         self.open_report()

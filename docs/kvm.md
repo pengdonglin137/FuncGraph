@@ -6,6 +6,19 @@ FuncGraph displays Host KVM tracepoints in its normal **Timeline**, without a
 separate viewer or mandatory `function_graph` records. Events are not counted as
 function calls: an event-only report correctly has **0 calls**.
 
+## Read a window without running a VM
+
+From the checkout or source archive root, use the [installed CLI](../README.md#install) to replay the [synthetic recording](../samples/sample_kvm_host.txt). Text input needs no root, QEMU, raw decoder or kernel image:
+
+```bash
+funcgraph --no-config samples/sample_kvm_host.txt --timeline --enable-fold --filter \
+  --export kvm-demo.json --output kvm-demo.html
+```
+
+1. Open `kvm-demo.html` in a browser and switch to **Timeline**. Find the KVM track for `qemu-42` (Host TID `42`, vCPU `4`). **0 calls** is expected: the sample contains events, not function calls.
+2. Click inside the leftmost **Guest window · CPUID**, away from the boundary ticks. The pane shows **400 µs** of wall time from `kvm_entry` to `kvm_exit`. In the evidence table, use **line 4** on the `kvm_cpuid` row to check its original payload in **Text**. **Export events CSV** exports the three events in that window; the command's `kvm-demo.json` includes KVM events and windows for the entire recording.
+3. Back in **Timeline**, click **Next window** to check the **600 µs** `kvm_exit → kvm_entry` span in **Host window · CPUID**. That does not prove QEMU ran in userspace for 600 µs. Click **Next window** twice more to find a dotted extent marked **end not recorded**: `kvm_pio` was recorded later, but there is no next `kvm_entry` to measure completion.
+
 ## Open a recording
 
 Install the optional [raw dependencies](raw-input.md), then run:
@@ -58,15 +71,18 @@ Use `fgcapture` to record functions and events together. Omitting `-g / -n` avoi
 function-name filtering:
 
 ```bash
-sudo fgcapture --kernel --sched -p "$VCPU_TIDS" -e kvm -d 0.3 -o host-functions.txt
+sudo fgcapture --kernel --sched -p "${VCPU_TIDS:?Set VCPU_TIDS to the host vCPU TIDs}" \
+    -e kvm -d 0.3 -o host-functions.txt &&
 funcgraph --no-config host-functions.txt --timeline --enable-fold --filter --output host-functions.html
 ```
 
 Use a dedicated idle Host; do not override an existing-session refusal.
-`VCPU_TIDS` lists target Host vCPU threads, not an event PID filter. Start short and
-check losses. This adds actual Host kernel rows and CALL STACK, not QEMU user or
-Guest internal calls. Depth, arguments and return addresses depend on the running
-kernel. See [extra events and Text visibility](capture.md#record-functions-and-extra-events-together).
+Use the [thread list](capture.md#trace-threads-in-a-running-process) to identify the
+Host vCPU workers and set `VCPU_TIDS` to their comma-separated TIDs. `-p` does not
+filter events; start short and check losses. This adds actual Host kernel rows
+and CALL STACK, not QEMU user or Guest internal calls. Depth, arguments and
+return addresses depend on the running kernel. See
+[extra events and Text visibility](capture.md#record-functions-and-extra-events-together).
 
 ## Read the report
 
@@ -106,7 +122,8 @@ with a shared clock their observed extent stops at the last trace timestamp, not
 at an invented completion. Without that clock they remain open boundary points.
 
 Record with a shared Host clock such as `mono`. A local / unknown clock, including
-text without clock metadata, does not prove cross-CPU alignment. Timestamp origins
+text without clock metadata, does not prove cross-CPU alignment. For a `.dat`,
+[check the saved clock before interpreting migration gaps](raw-input.md#check-the-clock-before-combining-recordings). Timestamp origins
 are decimal strings to prevent JavaScript rounding large absolute times.
 
 This does **not** record Guest internal calls, synchronize Host/Guest clocks or

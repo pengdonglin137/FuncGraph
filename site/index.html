@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FuncGraph: interactive reports for Linux function_graph traces</title>
-<meta name="description" content="FuncGraph visualizes Linux ftrace and uftrace captures in self-contained HTML reports, including a Timeline with user-to-kernel boundaries and a Text view with source.">
+<meta name="description" content="FuncGraph visualizes Linux ftrace and uftrace captures in interactive HTML reports, including a Timeline with user-to-kernel boundaries and a Text view with source.">
 <style>
   :root { --fg: #1f2933; --muted: #5f6b7a; --line: #e3e7ed; --accent: #3b6fd8; --bg: #f6f8fb; }
   * { box-sizing: border-box; }
@@ -20,14 +20,18 @@
          color: var(--fg); text-decoration: none; font-weight: 600; font-size: 15px; }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn:hover { filter: brightness(.96); }
+  .utility { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 12px 0 0; font-size: 15px; }
   .shot { display: block; width: 100%; height: auto; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 8px;
           box-shadow: 0 6px 24px rgba(20, 30, 50, .08); }
   .cap { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
   h2 { font-size: 22px; margin: 38px 0 10px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px 28px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 14px 28px; }
+  .input-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
   .grid div { border-top: 2px solid var(--line); padding-top: 8px; }
   .grid b { display: block; }
+  .grid h3 { margin: 0 0 4px; font-size: 17px; }
   .grid p { margin: 2px 0 0; color: var(--muted); font-size: 15px; }
+  .grid p + p { margin-top: 8px; }
   pre { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 12px 14px; overflow-x: auto;
         font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
@@ -45,33 +49,223 @@
   <div class="lang"><a href="#" onclick="setLang(document.body.classList.contains('zh') ? 'en' : 'zh'); return false;">
     <span lang="en">中文</span><span lang="zh">English</span></a></div>
   <h1><span>FuncGraph</span></h1>
-  <p class="lead" lang="en">Turns Linux ftrace <code>function_graph</code> output into one self-contained HTML report:
-    a text view with resolved source, and a timeline that shows where the time went, error paths,
-    critical sections and scheduling delays. Import uftrace to follow calls from user space into the kernel.</p>
-  <p class="lead" lang="zh">把 Linux ftrace 的 <code>function_graph</code> 输出转换成一个自包含的 HTML 报告：
-    带源码的文本视图，以及能看出时间花在哪里、错误从哪里来、关中断/关抢占区间和调度延迟的时间轴。导入 uftrace 后还能从用户态一路追到内核。</p>
+  <p class="lead" lang="en">Turn Linux ftrace and uftrace recordings into interactive HTML reports. Follow calls from user space into the kernel, inspect source alongside trace lines, and see where time went on the timeline. Open a self-contained HTML file offline, or use a sidecar directory for large reports.</p>
+  <p class="lead" lang="zh">把 Linux ftrace 和 uftrace 记录转换成交互式 HTML 报告。从用户态跟到内核，沿原始记录核对源码，在时间轴上看时间花在哪里。可以离线打开自包含 HTML；大型报告也可以生成 sidecar 目录。</p>
   <div class="btns">
-    <a class="btn primary" href="sample_mixed.html"><span lang="en">Open the mixed sample</span><span lang="zh">打开用户态 + 内核态示例</span></a>
+    <a class="btn primary" href="#mixed-sample"><span lang="en">Try the UDP walkthrough</span><span lang="zh">跟着示例追踪 UDP 发送</span></a>
+    <a class="btn" href="sample_mixed.html"><span lang="en">Open the mixed sample</span><span lang="zh">打开用户态 + 内核态示例</span></a>
     <a class="btn" href="sample.html"><span lang="en">Open the kernel sample</span><span lang="zh">打开纯内核态示例</span></a>
+    <a class="btn" href="#walkthroughs"><span lang="en">Follow a worked example</span><span lang="zh">跟着示例做分析</span></a>
+    <a class="btn" href="#existing-file"><span lang="en">Open an existing file</span><span lang="zh">打开已有文件</span></a>
     <a class="btn" href="#quick-start"><span lang="en">Record a trace</span><span lang="zh">录制自己的 trace</span></a>
-    <a class="btn" href="https://github.com/pengdonglin137/FuncGraph">GitHub</a>
-    <a class="btn" href="https://github.com/pengdonglin137/FuncGraph/releases/latest"><span lang="en">Download</span><span lang="zh">下载</span></a>
-    <a class="btn" href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md" lang="en">User guide</a>
-    <a class="btn" href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.cn.md" lang="zh">使用指南</a>
   </div>
-  <p class="cap" lang="en">Prefer a desktop viewer? <a href="https://github.com/pengdonglin137/FuncGraph#try-the-kernelshark-desktop-preview">Try the KernelShark preview</a> for Ubuntu 24.04 x86_64 with an included demo or your own <code>trace.dat</code>.</p>
-  <p class="cap" lang="zh">想用桌面界面？在 Ubuntu 24.04 x86_64 上<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#试用-kernelshark-桌面包">试用 KernelShark 桌面包</a>，打开内置示例或自己的 <code>trace.dat</code>。</p>
+  <nav class="utility">
+    <a href="#downloads"><span lang="en">Choose a download</span><span lang="zh">按用途选下载包</span></a>
+    <a href="#desktop"><span lang="en">KernelShark desktop</span><span lang="zh">KernelShark 桌面版</span></a>
+    <a href="#troubleshooting"><span lang="en">Troubleshoot</span><span lang="zh">按症状排查</span></a>
+    <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md" lang="en">User guide</a>
+    <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.cn.md" lang="zh">使用指南</a>
+    <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#choose-a-starting-point" lang="en">Examples by task</a>
+    <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#选择一个起点" lang="zh">按任务选用例</a>
+    <a href="https://github.com/pengdonglin137/FuncGraph">GitHub</a>
+  </nav>
 </div></header>
 
 <main class="wrap">
-  <section id="mixed-sample">
-    <h2 lang="en">User → kernel: follow a UDP send</h2>
-    <h2 lang="zh">从用户态到内核态：追踪一次 UDP 发送</h2>
+  <section id="existing-file" tabindex="-1" aria-labelledby="existing-file-title">
+    <h2 id="existing-file-title"><span lang="en">What do you already have?</span><span lang="zh">你手头是哪种文件？</span></h2>
+    <div class="grid input-grid" lang="en">
+      <div>
+        <h3>A report: HTML, directory, or archive</h3>
+        <p><strong>Self-contained HTML:</strong> Open it in your browser. No installation or upload needed.</p>
+        <p><strong>Sidecar directory:</strong> Keep all companion files. Run <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.md#usage"><code>fgview capture.report --open</code></a> on the directory that directly contains <code>index.html</code>, not on the HTML file.</p>
+        <p><strong>Sidecar archive (such as <code>capture.report.tar.gz</code>):</strong> <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#share-and-reopen-a-sidecar">Verify and extract the trusted archive</a>, then open the report directory as above. Don't pass the archive or its outer extraction directory to <code>fgview</code>.</p>
+        <p>Not sure which kind of HTML you received? <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.md#identify-the-format-without-the-generation-log">Check the HTML entry point</a>. If it's sidecar and you only received <code>index.html</code>, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.md#recover-missing-or-damaged-sidecar-resources">ask for the complete report</a>; starting a server won't restore missing files.</p>
+      </div>
+      <div>
+        <h3>ftrace <code>function_graph</code> text</h3>
+        <p>After <a href="#downloads">installing FuncGraph</a>, replace <code>trace.txt</code> with your recording and choose a new output name if needed. Run as a regular user; open the report in a browser only after the command succeeds.</p>
+        <pre><code>funcgraph --no-config --timeline --filter --output trace.html "trace.txt"</code></pre>
+        <p>No kernel image is needed to see the calls. <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.md#already-have-a-trace-generate-a-report-directly">See input requirements</a>.</p>
+      </div>
+      <div>
+        <h3>A binary trace-cmd <code>.dat</code></h3>
+        <p>For a trace-cmd <code>.dat</code>, <a href="#desktop">open it in KernelShark</a>, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.en.md#generate-html-without-starting-the-desktop">convert it to HTML without opening a window</a> using the desktop archive, or <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.md#quick-start">convert it with your installed wheel and decoder</a>.</p>
+        <p>If <code>.dat.gz</code> fails to convert, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.md#distinguish-file-damage-from-capture-loss">check the compressed file and the recording separately</a>.</p>
+      </div>
+      <div>
+        <h3>uftrace: a directory or FuncGraph JSONL</h3>
+        <p><strong>A recording directory:</strong> <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/uftrace.md#open-a-recording-you-already-have">Import the entire directory</a> with the compatible uftrace exporter, not an individual task's <code>.dat</code>.</p>
+        <p><strong>A FuncGraph JSONL export:</strong> Replace <code>capture.jsonl</code> with your file. No uftrace is needed on the analysis machine. Open the new HTML only if the command succeeds; choose a different output name if needed.</p>
+        <pre><code>funcgraph --no-config --timeline --filter --input-format uftrace --output capture.html "capture.jsonl"</code></pre>
+        <p>Not every <code>.jsonl</code> is a FuncGraph export. If the command rejects the header or footer, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/uftrace.md#if-import-fails">check the format or get a complete copy</a>.</p>
+      </div>
+    </div>
+    <div class="grid input-grid" lang="zh">
+      <div>
+        <h3>已生成的报告：HTML、目录或压缩包</h3>
+        <p><strong>自包含 HTML：</strong>直接用浏览器打开，不用安装，也不用上传。</p>
+        <p><strong>Sidecar 目录：</strong>保留全部配套文件，对直接包含 <code>index.html</code> 的目录运行 <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.cn.md#使用"><code>fgview capture.report --open</code></a>，不要传 HTML 文件。</p>
+        <p><strong>Sidecar 压缩包（如 <code>capture.report.tar.gz</code>）：</strong>先<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#分享并重新打开-sidecar">校验并解压可信压缩包</a>，再按上一步打开报告目录。不要把压缩包或解压后的外层目录传给 <code>fgview</code>。</p>
+        <p>不确定收到的 HTML 属于哪种格式？<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.cn.md#没有生成日志怎么判断报告格式">检查 HTML 入口</a>。如果是 sidecar，但只收到了 <code>index.html</code>，请<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.cn.md#恢复缺失或损坏的-sidecar-资源">索取完整报告</a>；只启动服务器不能补齐文件。</p>
+      </div>
+      <div>
+        <h3>ftrace <code>function_graph</code> 文本</h3>
+        <p><a href="#downloads">安装 FuncGraph</a>后，将 <code>trace.txt</code> 换成实际记录，必要时更换输出名。以普通用户运行，成功后再用浏览器打开新报告。</p>
+        <pre><code>funcgraph --no-config --timeline --filter --output trace.html "trace.txt"</code></pre>
+        <p>只看调用不需要内核镜像。<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#已有记录直接生成报告">查看输入要求</a>。</p>
+      </div>
+      <div>
+        <h3>trace-cmd 二进制 <code>.dat</code></h3>
+        <p>trace-cmd 的 <code>.dat</code> 可以<a href="#desktop">用 KernelShark 打开</a>、<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.md#不用启动桌面也能生成-html">用桌面包转换，不开窗口</a>，或<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.cn.md#使用方法">用已安装的 wheel 和解码器转成 HTML</a>。</p>
+        <p><code>.dat.gz</code> 转换失败时，<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.cn.md#区分文件损坏和采集丢事件">分别检查外层压缩和内层记录</a>。</p>
+      </div>
+      <div>
+        <h3>uftrace：记录目录或 FuncGraph JSONL</h3>
+        <p><strong>记录目录：</strong>用兼容的 uftrace 导出器<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/uftrace.cn.md#打开已有记录">导入整个目录</a>，不要单独打开某个任务的 <code>.dat</code>。</p>
+        <p><strong>FuncGraph JSONL 导出：</strong>把 <code>capture.jsonl</code> 换成实际文件。分析机不用装 uftrace。命令成功后再打开新 HTML；输出文件已存在时另选文件名。</p>
+        <pre><code>funcgraph --no-config --timeline --filter --input-format uftrace --output capture.html "capture.jsonl"</code></pre>
+        <p>不是所有 <code>.jsonl</code> 都是 FuncGraph 导出。若命令提示文件头或结束标记有误，请<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/uftrace.cn.md#导入失败时">核对格式或索取完整副本</a>。</p>
+      </div>
+    </div>
+    <p lang="en">Not sure what produced your file? <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.md#identify-an-unfamiliar-recording">Check the recording header</a> instead of guessing from the extension.</p>
+    <p lang="zh">不知道文件是用什么录的？<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#识别来源不明的记录">检查记录的文件头</a>，不要只看后缀。</p>
+  </section>
+
+  <section id="downloads" tabindex="-1" aria-labelledby="downloads-title">
+    <h2 id="downloads-title"><span lang="en">Which file should I download?</span><span lang="zh">该下载哪个文件？</span></h2>
+    <p lang="en">Look under <a href="https://github.com/pengdonglin137/FuncGraph/releases/latest">Assets on GitHub Releases</a>. Pick one package for the job below. A self-contained HTML report you already have needs only a browser.</p>
+    <p lang="zh">在 <a href="https://github.com/pengdonglin137/FuncGraph/releases/latest">GitHub 发布页的 Assets</a> 里按用途选一个包。已经有单文件 HTML 报告的话，只用浏览器打开，不用下载工具。</p>
+    <div class="grid" lang="en">
+      <div>
+        <h3>Generate HTML or record kernel calls</h3>
+        <p>Choose <code>py3-none-any.whl</code> for ftrace text, exported FuncGraph JSONL, or kernel-only capture. For trace-cmd <code>.dat</code> → HTML, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.md#quick-start">choose between the desktop archive's headless converter and the wheel with decoder dependencies</a>.</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.md#install">Install the wheel in a virtual environment</a>.</p>
+      </div>
+      <div>
+        <h3>Record or import with uftrace</h3>
+        <p>Choose <code>linux_x86_64.whl</code> or <code>linux_aarch64.whl</code> for user or mixed capture, or to import an uftrace directory. Run <code>uname -m</code> where you will run uftrace: on the capture machine for recording, or on the analysis machine for import.</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/capture.md#choose-a-package-and-capture-mode">Check platform wheel requirements</a>.</p>
+      </div>
+      <div>
+        <h3>Open a .dat in KernelShark</h3>
+        <p>On Linux x86_64, use the <a href="#desktop">standalone desktop archive</a>. Extract it and run <code>./start</code>; no wheel or registration is needed.</p>
+      </div>
+    </div>
+    <div class="grid" lang="zh">
+      <div>
+        <h3>生成 HTML 或只录内核</h3>
+        <p>读取 ftrace 文本、已导出的 FuncGraph JSONL，或只录内核时，选 <code>py3-none-any.whl</code>。将 trace-cmd 的 <code>.dat</code> 转成 HTML，可<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.cn.md#使用方法">选用桌面包里的无界面转换工具，或使用 wheel 加解码依赖</a>。</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#安装">在虚拟环境中安装 wheel</a>。</p>
+      </div>
+      <div>
+        <h3>用 uftrace 采集或导入</h3>
+        <p>录用户态、录混合模式或导入 uftrace 目录，选 <code>linux_x86_64.whl</code> 或 <code>linux_aarch64.whl</code>。在实际运行 uftrace 的机器上执行 <code>uname -m</code>：录制时看采集机，导入时看分析机。</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/capture.cn.md#选择安装包与采集模式">核对平台 wheel 的运行要求</a>。</p>
+      </div>
+      <div>
+        <h3>在 KernelShark 中打开 .dat</h3>
+        <p>在 Linux x86_64 上使用<a href="#desktop">独立桌面包</a>。解压后运行 <code>./start</code>，不用安装 wheel 或注册启动器。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="desktop" tabindex="-1" aria-labelledby="desktop-title">
+    <h2 id="desktop-title"><span lang="en">Open a trace-cmd recording in KernelShark</span><span lang="zh">在 KernelShark 中打开 trace-cmd 记录</span></h2>
+    <p lang="en">If <code>uname -sm</code> says <code>Linux x86_64</code> on the machine that will open the trace, <a href="https://github.com/pengdonglin137/FuncGraph/releases/latest/download/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz">download the standalone desktop archive</a>. Find its checksum and earlier versions on <a href="https://github.com/pengdonglin137/FuncGraph/releases">GitHub Releases</a>, then <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.en.md#verify-the-desktop-download">verify and extract the download</a>.</p>
+    <p lang="zh">在打开记录的机器上运行 <code>uname -sm</code>。若输出 <code>Linux x86_64</code>，<a href="https://github.com/pengdonglin137/FuncGraph/releases/latest/download/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz">下载独立桌面包</a>。可在 <a href="https://github.com/pengdonglin137/FuncGraph/releases">GitHub Releases</a> 找到校验和及历史版本，再<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.md#校验桌面包下载">校验并解压</a>。</p>
+    <p lang="en">The <strong>v0.9.14 archive targets Ubuntu 24.04 x86_64 with system Qt</strong>; it won't launch on Ubuntu 22.04. For other downloads, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.en.md#check-whether-your-archive-bundles-qt">check whether Qt is bundled</a> before installing libraries.</p>
+    <p lang="zh"><strong>v0.9.14 桌面包面向 Ubuntu 24.04 x86_64，需要系统 Qt</strong>，不能在 Ubuntu 22.04 上启动。其他版本可先<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.md#检查手头的包是否自带-qt">检查是否自带 Qt</a>，再决定要不要装库。</p>
+    <p lang="en">From the newly extracted <code>FuncGraph-Desktop-Preview</code> directory, run the command below in a graphical session, without <code>sudo</code>. Replace the example path with your recording's path, or run <code>./start</code> on its own for the demo.</p>
+    <p lang="zh">在图形会话里进入新解压出的 <code>FuncGraph-Desktop-Preview</code> 目录，不加 <code>sudo</code>。把示例路径换成实际记录路径；只想看内置示例就单独运行 <code>./start</code>。</p>
+    <pre>./start --no-preset -- "/path/to/trace.dat"</pre>
+    <p lang="en"><strong>Already installed a wheel?</strong> <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容">Check whether it includes the desktop runtime</a> before using <code>fgreport kernelshark trace.dat</code>. The <code>linux_x86_64.whl</code> suffix alone does not tell you.</p>
+    <p lang="zh"><strong>已经安装 wheel？</strong> 想用 <code>fgreport kernelshark trace.dat</code> 启动 wheel 自带的桌面，先<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容">核对包内有没有桌面运行时</a>；仅凭 <code>linux_x86_64.whl</code> 后缀不能判断。</p>
+    <p lang="en"><strong>Seeing <code>Bundled KernelShark is unavailable</code> from <code>fgreport</code>?</strong> The launcher stopped before reading your recording. Run <code>./start</code> in the extracted archive, or <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.en.md#read-the-installed-fgreport-error">match the rest of the error to the fix</a>.</p>
+    <p lang="zh"><strong><code>fgreport</code> 报 <code>Bundled KernelShark is unavailable</code>？</strong> 这时还没读取记录。先从解压目录运行 <code>./start</code>，或<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.md#按已安装的-fgreport-报错排查">按报错后面的原因选择处理办法</a>。</p>
+    <p lang="en"><strong>No graphical session?</strong> <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.en.md#generate-html-without-starting-the-desktop">Use the bundled converter to produce one HTML file</a> and open it on a machine with a browser.</p>
+    <p lang="zh"><strong>没有图形会话？</strong> <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.md#不用启动桌面也能生成-html">用包内转换器生成一个 HTML 文件</a>，再到有浏览器的机器打开。</p>
+    <p lang="en"><strong>Already built KernelShark from source?</strong> From the FuncGraph checkout root, use <code>./fgreport kernelshark /path/to/trace.dat</code>. Keep the <code>./</code>. An installed <code>fgreport</code> does not look in the current checkout.</p>
+    <p lang="zh"><strong>已经从源码构建？</strong> 在 FuncGraph 仓库根目录运行 <code>./fgreport kernelshark /path/to/trace.dat</code>。不要省略 <code>./</code>：已安装的 <code>fgreport</code> 不会自动查找当前仓库。</p>
+  </section>
+
+  <section id="walkthroughs" tabindex="-1" aria-labelledby="walkthroughs-title">
+    <h2 id="walkthroughs-title"><span lang="en">Try a real analysis task</span><span lang="zh">挑一个问题，动手分析</span></h2>
+    <p lang="en">Pick one question and open its sample in the browser. No installation or recording required. Switch from <strong>Text</strong> to the tab named in the exercise.</p>
+    <p lang="zh">挑一个问题，在浏览器打开对应样例。不用安装工具或重新采集。如果报告停在 <strong>Text</strong>，切到练习指定的页签。</p>
+    <div class="grid input-grid" lang="en">
+      <div>
+        <h3>Where did one call spend its time?</h3>
+        <p><a href="sample.html">Open the kernel report for timings</a>. In <strong>Timeline → Find function</strong>, enter <code>^__x64_sys_sendto$</code> and press Enter.</p>
+        <p>Look for <strong>1 / 1 calls</strong>. In <strong>Where the time went</strong>, compare the <strong>73.43 µs</strong> measured total with just <strong>877 ns</strong> in the function's own code.</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#go-from-elapsed-time-to-evidence">Read the timing breakdown</a> or <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#compare-measured-and-corrected-durations">compare measured and corrected durations</a>.</p>
+      </div>
+      <div>
+        <h3>Was a task blocked or waiting for a CPU?</h3>
+        <p><a href="sample_mixed.html">Open the mixed report for waits</a>. In <strong>Timeline</strong>, choose <strong>Fit trace</strong>, then use <strong>Tools → Tasks</strong> to find <code>kworker/7:0</code> (PID 9405) and click <strong>Show</strong>.</p>
+        <p>Click the long wait bar under that task. <strong>Wait chain</strong> shows <strong>239.9 ms</strong> in total, but only <strong>14.69 µs</strong> from becoming runnable to running again. If the bar is hidden, turn on <strong>Off-CPU</strong> in <strong>Tools</strong>.</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#read-an-off-cpu-wait">Follow the wait chain</a> to separate time blocked from time runnable, then <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#verify-the-wait-in-text">check the raw events in Text</a>.</p>
+      </div>
+      <div>
+        <h3>Did an error return make the operation fail?</h3>
+        <p><a href="sample_mixed.html">Open the mixed report for errors</a>. In <strong>Timeline → Tools</strong>, choose <strong>Errors</strong> under <strong>Analyze</strong>, not under <strong>Overlay</strong>.</p>
+        <p>Look for <code>recvfrom → udp_recvmsg → -11 EAGAIN</code>. This shows a return reached the syscall boundary, not that the caller failed.</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#trace-a-return-to-its-caller">Trace the error to its caller</a> and see how the application handled it.</p>
+      </div>
+      <div>
+        <h3>Did each call take longer, or were there more calls?</h3>
+        <p><a href="sample_compare.html">Open the sample comparison</a>. In <strong>Compare</strong>, filter on <code>^__mark_inode_dirty$</code> and keep <strong>subtract tracing overhead</strong> off.</p>
+        <p><strong>Calls</strong> goes from 1 to 2. <strong>Inclusive</strong> increases, but <strong>Mean incl</strong> drops. These are historical examples for reading the table, not a controlled benchmark.</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#read-calls-and-durations-in-compare">Read calls and durations in Compare</a>.</p>
+      </div>
+    </div>
+    <div class="grid input-grid" lang="zh">
+      <div>
+        <h3>一次调用的时间花在哪里？</h3>
+        <p><a href="sample.html">打开纯内核报告看耗时</a>。在 <strong>Timeline → Find function</strong> 输入 <code>^__x64_sys_sendto$</code>，按 Enter。</p>
+        <p>确认显示 <strong>1 / 1 calls</strong>。在 <strong>Where the time went</strong> 对照：实测总耗时 <strong>73.43 µs</strong>，函数自身代码只占 <strong>877 ns</strong>。</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#从总耗时找到证据">读懂耗时拆分</a>，或<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#对照实测耗时和修正估算">对照实测耗时与扣开销后的估算</a>。</p>
+      </div>
+      <div>
+        <h3>任务在阻塞，还是在等 CPU？</h3>
+        <p><a href="sample_mixed.html">打开混合报告看等待</a>。在 <strong>Timeline</strong> 先点 <strong>Fit trace</strong>，再到 <strong>Tools → Tasks</strong> 找到 <code>kworker/7:0</code>（PID 9405），点 <strong>Show</strong>。</p>
+        <p>点该任务轨道下方的长等待条。<strong>Wait chain</strong> 显示整段约 <strong>239.9 ms</strong>，但从可运行到重新上 CPU 只等了 <strong>14.69 µs</strong>。看不到等待条时，到 <strong>Tools</strong> 开启 <strong>Off-CPU</strong>。</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#读懂一次-off-cpu-等待">沿等待链核对</a>，区分阻塞时间与可运行但还没上 CPU 的时间，再<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#在-text-核对等待边界">到 Text 核对原始事件</a>。</p>
+      </div>
+      <div>
+        <h3>有错误返回，整个操作就失败了吗？</h3>
+        <p><a href="sample_mixed.html">打开混合报告看错误</a>。在 <strong>Timeline → Tools</strong> 点 <strong>Analyze</strong> 下的 <strong>Errors</strong>，不是 <strong>Overlay</strong> 里的同名开关。</p>
+        <p>找到 <code>recvfrom → udp_recvmsg → -11 EAGAIN</code>。这表明错误返回到了系统调用边界，不代表调用者也失败了。</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#沿错误链核对返回值">沿调用链核对错误返回</a>，看应用是怎么处理的。</p>
+      </div>
+      <div>
+        <h3>是调用更慢了，还是次数更多了？</h3>
+        <p><a href="sample_compare.html">打开对比样例</a>。切到 <strong>Compare</strong>，用 <code>^__mark_inode_dirty$</code> 筛选函数，保持 <strong>subtract tracing overhead</strong> 未勾选。</p>
+        <p><strong>Calls</strong> 从 1 增到 2，<strong>Inclusive</strong> 上升，但 <strong>Mean incl</strong> 下降。这两份历史记录用来练习读表，不是控制变量的基准测试。</p>
+        <p><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#读-compare-的次数和耗时">读 Compare 的次数和耗时</a>。</p>
+      </div>
+    </div>
+    <p lang="en">Working with your own reports? <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#compare-and-export">Compare runs or export results</a>, or <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#share-and-recover">share a report and recover the same view</a>.</p>
+    <p lang="zh">已经有自己的报告？可以<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#对比与导出">对比两次运行或导出结果</a>，也可以<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#分享与恢复">分享报告，让同事回到同一个视图</a>。</p>
+  </section>
+
+  <section id="mixed-sample" tabindex="-1" aria-labelledby="mixed-sample-title">
+    <h2 id="mixed-sample-title"><span lang="en">User → kernel: follow a UDP send</span><span lang="zh">从用户态到内核态：追踪一次 UDP 发送</span></h2>
+    <p lang="en">Use one recorded call to see how arguments, the call stack, and the original trace fit together. No installation or recording required.</p>
+    <p lang="zh">用一次已记录的调用，把参数、调用栈和原始记录对起来。不用安装或重新采集。</p>
+    <ol lang="en">
+      <li><a href="sample_mixed.html">Open the mixed report for this walkthrough</a>. Switch to <strong>Timeline</strong> and enter <code>^dispatch_datagram$</code> in <strong>Find function</strong>. Press Enter to see <code>length=512</code> in the recorded user arguments.</li>
+      <li>Search for <code>^__x64_sys_sendto$</code> and press Enter. In <strong>Call stack</strong>, check that the user-space <code>sendto</code> comes before the kernel frames. Expand the stack if it is collapsed.</li>
+      <li>Click <strong>trace lines → line 991</strong>. The highlighted <strong>Text</strong> row is the matched kernel entry, with an underlined <code>K</code>.</li>
+    </ol>
+    <ol lang="zh">
+      <li><a href="sample_mixed.html">打开本练习的混合报告</a>。切到 <strong>Timeline</strong>，在 <strong>Find function</strong> 输入 <code>^dispatch_datagram$</code> 并按 Enter。记录的用户态参数里有 <code>length=512</code>。</li>
+      <li>改搜 <code>^__x64_sys_sendto$</code> 并按 Enter。在 <strong>Call stack</strong> 核对：用户态 <code>sendto</code> 在内核帧之前。若调用栈已收起，先展开。</li>
+      <li>点 <strong>trace lines → line 991</strong>。<strong>Text</strong> 高亮的是已匹配的内核入口，<code>K</code> 带下划线。</li>
+    </ol>
     <a href="sample_mixed.html"><img class="shot" src="sample_mixed.png" width="1600" height="900" alt="FuncGraph Timeline with a user-to-kernel divider in the sendto call stack"></a>
-    <p class="cap" lang="en">Follow <code>main → run_round → exchange_loopback → send_frame → dispatch_datagram → sendto → __x64_sys_sendto</code> in a real QEMU capture.
-      Select <code>dispatch_datagram</code> for its recorded address, arguments and return value. The thin line marks the linked kernel call; Text underlines its <code>K</code> tag.</p>
-    <p class="cap" lang="zh">在真实的 QEMU 记录中，沿 <code>main → run_round → exchange_loopback → send_frame → dispatch_datagram → sendto → __x64_sys_sendto</code> 下探。
-      选中 <code>dispatch_datagram</code> 可看记录的地址、参数和返回值。细线标在内核调用顶边，Text 中对应入口的 <code>K</code> 带下划线。</p>
+    <p class="cap" lang="en"><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#follow-a-udp-send-from-user-to-kernel">Check the return and what the boundary proves</a>, then <a href="#walkthroughs">choose another analysis task</a>.</p>
+    <p class="cap" lang="zh"><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#沿一次-udp-发送从用户态追到内核">核对返回值和边界能说明什么</a>，或<a href="#walkthroughs">再选一个分析问题</a>。</p>
   </section>
 
   <section id="kernel-sample">
@@ -82,6 +276,8 @@
     Selected: <code>process_backlog</code>, 24.21 us in the loopback softirq receive path; source links are pinned to the matching upstream tag.</p>
   <p class="cap" lang="zh">示例：一个进程读写 4 KB 文件，再通过 loopback 给自己发一个 UDP 包（QEMU x86_64，Linux 7.4-rc2；485 次记录调用）。
     选中的是 loopback 软中断接收路径中的 <code>process_backlog</code>，耗时 24.21 us；源码链接固定到匹配的上游标签。</p>
+  <p class="cap" lang="en">Not sure which function to inspect? <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.md#find-a-slow-call-in-a-time-range">Find a slow call in this sample</a> by selecting a time range.</p>
+  <p class="cap" lang="zh">不知道先看哪个函数？用这个示例练习<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/examples.cn.md#在一段时间内找慢调用">从一段时间里找出慢调用</a>。</p>
   </section>
 
   <h2 lang="en">What it shows</h2>
@@ -108,19 +304,44 @@
   <section id="quick-start">
   <h2 lang="en">Record a trace and open your report</h2>
   <h2 lang="zh">录制 trace 并打开报告</h2>
-  <p lang="en"><a href="https://github.com/pengdonglin137/FuncGraph#install">Install the command-line tools</a> first.
-    Already have a <code>function_graph</code> text file? Skip capture and use its path in the second command.
-    No root access? <a href="sample_mixed.html">Open a ready-made report</a> instead.</p>
-  <p lang="zh">先<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#安装">安装命令行工具</a>。
-    已有 <code>function_graph</code> 文本？跳过采集，把文件路径传给第二条命令。
-    没有 root 权限也可以<a href="sample_mixed.html">直接打开现成报告</a>。</p>
-<pre><span lang="en"># On the Linux target, with root access and idle tracefs</span><span lang="zh"># 在 Linux 目标机上采集：需要 root 权限，且 tracefs 空闲</span>
-sudo "$(command -v fgcapture)" -o trace.txt -- cat /etc/hostname
+  <p lang="en">For this kernel-only example, <a href="#downloads">install the universal wheel</a> and activate its virtual environment. Only the capture step needs root. If you already have a recording, <a href="#existing-file">skip capture and pick the right input workflow</a>. No recording yet? <a href="sample_mixed.html">Open a ready-made report</a>.</p>
+  <p lang="zh">这个例子只录内核。先<a href="#downloads">安装通用 wheel</a>并激活虚拟环境。只有采集需要 root。已有记录时，<a href="#existing-file">跳过采集，按文件类型选择入口</a>。手头没有记录？可以<a href="sample_mixed.html">直接打开现成报告</a>。</p>
+  <p lang="en">Run in Bash on a Linux target with idle tracefs. Each run keeps the trace, capture log and report in a new directory.</p>
+  <p lang="zh">在 tracefs 空闲的 Linux 目标机上用 Bash 执行。每次将记录、采集日志和报告保存在新目录。</p>
+<pre>(
+  set -eo pipefail
+  if ! recorder=$(command -v fgcapture) || ! command -v funcgraph &gt;/dev/null; then
+    printf '%s\n' 'fgcapture or funcgraph not found. Install FuncGraph and activate its virtual environment.' &gt;&amp;2
+    exit 127
+  fi
+  work=$(mktemp -d "$PWD/funcgraph-capture.XXXXXX")
+  printf 'Capture directory: %s\n' "$work"
+  sudo "$recorder" -o "$work/kernel.txt" -- cat /etc/hostname 2&gt;&amp;1 | tee "$work/capture.log"
+  funcgraph --no-config --timeline --enable-fold --filter --output "$work/kernel.html" "$work/kernel.txt"
+  printf 'Report: %s\n' "$work/kernel.html"
+)</pre>
+  <p lang="en">Open the file named on the final <code>Report:</code> line. On a headless target, copy it to a computer with a browser. If a command is missing, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md#check-which-command-is-running">check the install and command path</a>. If the run printed a capture directory but no report, keep <code>capture.log</code> if present and <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/capture.md#check-what-was-saved-after-a-capture-error">check what was saved before recording again</a>.</p>
+  <p lang="zh">打开最终 <code>Report:</code> 行指定的文件。目标机没有浏览器时，把它拷到能打开浏览器的机器。如果提示找不到命令，<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.cn.md#核对实际运行的命令">核对安装环境和命令路径</a>。如果打印了采集目录却没有报告，保留已有的 <code>capture.log</code>，先<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/capture.cn.md#采集报错后核对保存了什么">检查本次保存了什么</a>，再决定是否重录。</p>
+  </section>
 
-<span lang="en"># As a regular user: generate and open trace.html</span><span lang="zh"># 用普通用户生成并打开 trace.html</span>
-fgreport -P --open trace.txt -- --no-config</pre>
-  <p lang="en">This produces an offline HTML report without a kernel image or source tree. On a headless target, omit <code>--open</code> and copy <code>trace.html</code> to a computer with a browser.</p>
-  <p lang="zh">这会生成离线 HTML，不需要内核镜像或源码树。目标机没有浏览器时，去掉 <code>--open</code>，再把 <code>trace.html</code> 拷到能打开浏览器的机器。</p>
+  <section id="troubleshooting" tabindex="-1" aria-labelledby="troubleshooting-title">
+    <h2 id="troubleshooting-title"><span lang="en">Start with the symptom</span><span lang="zh">看到什么，先查什么</span></h2>
+    <ul lang="en">
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md#check-which-command-is-running">Command not found, an older version runs, or <code>bad interpreter</code></a>: Check the installed environment and the command your shell resolves.</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.en.md#read-the-installed-fgreport-error"><code>Bundled KernelShark is unavailable</code></a>: Check the package and launcher first, not the trace.</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/capture.md#check-what-was-saved-after-a-capture-error">No report after capture</a>: Keep any recording and log, and check what was saved before recording again.</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md#a-report-tab-is-missing">No Timeline, Text, or Compare</a>: Check which views were generated. If a view is present but shows a <code>404</code> or checksum error, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.md#recover-missing-or-damaged-sidecar-resources">check the companion files</a> instead.</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.md#when-the-browser-cannot-store-saved-views">Browser storage is unavailable or full</a>: Export Saved views before refreshing. If views are missing after restarting <code>fgview</code>, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.md#recover-saved-views-after-restarting-the-viewer">check the previous address and browser profile</a>.</li>
+    </ul>
+    <ul lang="zh">
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.cn.md#核对实际运行的命令">找不到命令、启动了旧版或提示 <code>bad interpreter</code></a>：核对安装环境，以及终端实际调用的是哪个命令。</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/integrations/kernelshark/preview-guide.md#按已安装的-fgreport-报错排查"><code>Bundled KernelShark is unavailable</code></a>：先核对安装包和启动方式，不是先查记录。</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/capture.cn.md#采集报错后核对保存了什么">采集后没有生成报告</a>：保留已有的记录和日志，先检查本次保存了什么，再决定是否重录。</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.cn.md#报告缺少标签页">没有 Timeline、Text 或 Compare</a>：核对生成了哪些视图。如果视图在，但报 <code>404</code> 或校验失败，改为<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.cn.md#恢复缺失或损坏的-sidecar-资源">检查配套文件</a>。</li>
+      <li><a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.cn.md#浏览器无法保存书签时">浏览器存储不可用或已满</a>：刷新前先导出书签。如果是重启 <code>fgview</code> 后找不到书签，<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/viewer.cn.md#重启后找不到已保存的视图">核对上次的访问地址和浏览器配置</a>。</li>
+    </ul>
+    <p lang="en">Something else? See the <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md#10-faq">full troubleshooting index</a>.</p>
+    <p lang="zh">没有找到对应症状？看<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.cn.md#10-常见问题">完整排错索引</a>。</p>
   </section>
 
   <footer>FuncGraph · <a href="https://github.com/pengdonglin137/FuncGraph">github.com/pengdonglin137/FuncGraph</a></footer>

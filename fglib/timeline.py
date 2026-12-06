@@ -199,9 +199,10 @@ class TimelineBuilder:
         self.cpu_current = {}     # cpu -> task key (from switch markers)
         self.cpu_last_ts = {}
         self.cpu_irq_depth = {}   # cpu -> nesting count of ==========> markers
-        self.pending_switch = {}  # cpu -> (prev_key, next_key)
-        self.pending_state = {}   # prev_pid -> (state, timestamp, cpu, next_pid, blocked reason)
+        self.pending_switch = {}
+        self.pending_state = {}   # prev_pid -> (state, timestamp, cpu, next_pid, blocked reason, line)
         self.offcpu = []          # [task, start, end, depth, reason_idx, state_idx, cpu_out, cpu_in, preempted, waker_idx]
+        self.off_evidence = {}
         self.resched = []         # [task, start, end, max_preempt, irqoff, closed_by]
         self.irqoff = []          # [task, start, end]
         self.sections = []        # [task, kind, start, end, start_slice, end_slice, max_depth, start_line, end_line]
@@ -462,7 +463,13 @@ class TimelineBuilder:
                     self._blocked_reason(reason, ts, cpu, pid)
                     continue
             task = self._task(pid, comm, cpu)
-            self._resolve_switch_in(task, cpu, ts, lineno)
+            switch = self.pending_switch.get(cpu)
+            switch_line = None
+            if ts is not None and switch is not None:
+                self.pending_switch.pop(cpu)
+                if switch[:2] == (task.key, ts):
+                    switch_line = switch[2]
+            self._resolve_switch_in(task, cpu, ts, lineno, switch_line=switch_line)
             prev_ts = task.last_ts
             if ts is not None:
                 self._track_run(task, cpu, ts)
@@ -703,7 +710,7 @@ class TimelineBuilder:
         m = RE_SCHED_SWITCH.search(stripped)
         if m:
             self.caps['sched_events'] = True
-            self.pending_state[int(m.group(2))] = (m.group(3), ts, cpu, int(m.group(5)), None)
+            self.pending_state[int(m.group(2))] = (m.group(3), ts, cpu, int(m.group(5)), None, lineno)
             return
         if 'sched_blocked_reason:' in stripped:
             reason = RE_BLOCKED_REASON.fullmatch(stripped)
@@ -725,6 +732,7 @@ class TimelineBuilder:
                 linked = waiting and record[9] < 0 and not target.off_ready
                 if linked:
                     record[9] = task.tid
+                    self.off_evidence[id(record)][1] = lineno
                     if record is self.focused_wait:
                         self.focused_request_line = lineno
                 ctx = lctx if lctx is not None else (task.stack[-1].ctx if task.stack else CTX_TASK)
@@ -734,6 +742,7 @@ class TimelineBuilder:
                 linked = kind == 'wakeup' and waiting and not target.off_ready
                 if linked:
                     target.off_ready = True
+                    self.off_evidence[id(record)][2] = lineno
                     if record is self.focused_wait:
                         self.focused_ready_line = lineno
                 self.ready_events.append([ts, target.tid, record if linked else None])
@@ -751,9 +760,9 @@ class TimelineBuilder:
             if not record[8] and timestamp >= record[1] and len(record) == 10:
                 self._annotate_blocked_wait(record, evidence)
         elif pid == context_pid and cpu is not None and pid in self.pending_state:
-            state, switch_ts, switch_cpu, next_pid, prior = self.pending_state[pid]
+            state, switch_ts, switch_cpu, next_pid, prior, line = self.pending_state[pid]
             if prior is None and switch_cpu == cpu and switch_ts is not None and switch_ts <= timestamp and not state.startswith('R'):
-                self.pending_state[pid] = (state, switch_ts, switch_cpu, next_pid, evidence)
+                self.pending_state[pid] = (state, switch_ts, switch_cpu, next_pid, evidence, line)
 
     def _annotate_blocked_wait(self, record, evidence):
         caller, io_wait = evidence
@@ -797,6 +806,8 @@ class TimelineBuilder:
             if pending and pending[2:4] == (cpu, next_pid) and pending[4] is not None:
                 self._annotate_blocked_wait(rec, pending[4])
             self.offcpu.append(rec)
+            out_line = pending[5] if pending and pending[1:4] == (t_out, cpu, next_pid) else 0
+            self.off_evidence[id(rec)] = [out_line, 0, 0, 0]
             prev.off_open = rec
             prev.off_ready = False
             if focus:
@@ -811,15 +822,19 @@ class TimelineBuilder:
             self.irqoff.append([prev.tid, prev.irqoff_open, t_out])
             prev.irqoff_open = None
         if cpu is not None:
-            self.pending_switch[cpu] = nxt.key
+            if pending and pending[2:4] == (cpu, next_pid) and pending[1] is not None:
+                self.pending_switch[cpu] = (nxt.key, pending[1], pending[5])
+            else:
+                self.pending_switch.pop(cpu, None)
 
-    def _resolve_switch_in(self, task, cpu, ts, lineno=None):
+    def _resolve_switch_in(self, task, cpu, ts, lineno=None, switch_line=None):
         if task.off_open is not None and ts is not None:
             rec = task.off_open
             if rec is self.focused_wait:
                 self.focused_wait_closed = lineno == self.wait_focus[2]
             rec[2] = ts
             rec[7] = cpu
+            self.off_evidence[id(rec)][3] = switch_line or -(lineno or 0)
             task.off_open = None
             task.off_ready = False
             task.new_run = True
@@ -1203,6 +1218,8 @@ class TimelineBuilder:
                 if r[1] is not None:
                     off_index[id(r)] = k
                     k += 1
+        wait_evidence = [[off_index[key], *lines] for key, lines in self.off_evidence.items()
+                         if key in off_index and any(lines)]
         data = {
             'v': 1,
             'mode': self.mode,
@@ -1237,6 +1254,8 @@ class TimelineBuilder:
             'stats': {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.stats.items()},
             'overhead': {'child': ovh[0], 'self': ovh[1], 'source': self.overhead_source} if ovh else None,
         }
+        if wait_evidence:
+            data['wait_evidence'] = wait_evidence
         if self.focused_wait_closed:
             wake_line, phase = self.wait_focus[3:]
             if phase == 'runnable':

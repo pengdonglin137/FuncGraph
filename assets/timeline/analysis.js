@@ -1701,6 +1701,164 @@ function revealWaitRow(record, wake = null) {
     if (top < elScroll.scrollTop || top + ROW > elScroll.scrollTop + H)
         elScroll.scrollTop = Math.max(0, top - H / 3);
 }
+let waitReplay = null;
+function waitReplaySteps(off) {
+    const index = OFF_IDX.get(off), wake = WAKE_OF_OFF.get(index);
+    const [outLine, requestLine, readyLine, inLine] = WAIT_EVIDENCE.get(index) || [];
+    const open = OPEN_OFF.has(off), preempted = !!off[8], ready = READY_OF_OFF.get(off);
+    const request = wake?.[2] === off[0] && wake[1] >= off[1] && wake[1] <= (ready ?? off[2]) ? wake[1] : null;
+    const cpu = cpuIndex => cpuIndex >= 0 ? ' on CPU ' + cpuIndex : '';
+    return [
+        {time: off[1], line: outLine, label: outLine ? 'Switched out' : 'Off-CPU begins', phase: 'out',
+            note: (outLine ? 'Recorded switch-out' : 'Start of the observed off-CPU interval') + cpu(off[6]) +
+                (preempted ? ' · already runnable' : '')},
+        {time: request, line: requestLine, label: 'Wake request', phase: 'wake',
+            note: request == null ? '' : 'Request from ' + trackLabel(TRACKS[wake[0]]) + ' · ' + CTX_NAMES[wake[3]] +
+                ' · not the runnable boundary'},
+        {time: ready, line: readyLine, label: 'Runnable', phase: 'ready', note: 'Recorded wakeup · waiting for CPU time'},
+        {time: open ? null : off[2], line: Math.abs(inLine || 0), label: inLine > 0 ? 'Resumed' : 'Seen running', phase: 'run',
+            note: (inLine > 0 ? 'Recorded switch-in' : 'First observed running again · exact switch-in not established') + cpu(off[7])}
+    ].map(step => ({...step, missing: step.time == null ? (preempted && (step.phase === 'wake' || step.phase === 'ready') ?
+        'Not needed' : 'Not recorded') : ''}));
+}
+function waitReplayFacts(off, steps) {
+    const ready = steps[2].time, open = OPEN_OFF.has(off);
+    const before = off[8] ? 'Already runnable at switch-out' : ready == null ? 'Before runnable: unknown' :
+        'Before runnable: ' + fmtDur(ready - off[1]);
+    const runnable = off[8] ? off[1] : ready;
+    return [before, runnable == null ? 'Runnable wait: unknown' : 'Runnable wait: ' + formatWaitDuration(runnable, off[2], open)];
+}
+function waitReplayHtml(off) {
+    if (!TIMED) return '';
+    const steps = waitReplaySteps(off);
+    let previous = off[1];
+    const buttons = steps.map((step, index) => {
+        const detail = step.missing || (index === 0 ? 'Wait start' : '+' + fmtDur(step.time - previous));
+        if (!step.missing) previous = step.time;
+        return '<button type="button" class="tl-btn" data-act="replay-step" data-step="' + index + '" data-phase="' + step.phase + '"' +
+            (step.missing ? ' disabled' : '') + '><span>' + esc(step.label) + '</span><small>' + esc(detail) + '</small></button>';
+    }).join('');
+    return '<section class="an-wait-replay" aria-label="Wait replay">' +
+        '<button class="tl-btn an-replay-open" type="button" data-act="replay-open" aria-expanded="false" aria-controls="tlWaitReplay">' +
+        '▶ Replay wait</button><div id="tlWaitReplay" hidden>' +
+        '<div class="an-replay-facts">' + waitReplayFacts(off, steps).map(fact => '<span>' + esc(fact) + '</span>').join('') + '</div>' +
+        '<div class="an-replay-steps" role="group" aria-label="Wait events; times are relative to the preceding recorded step">' + buttons + '</div>' +
+        '<div class="an-replay-status" role="status" aria-atomic="true"></div><div class="an-replay-controls" role="group" aria-label="Wait playback">' +
+        '<button type="button" class="tl-btn" data-act="replay-prev" aria-label="Previous recorded step">←</button>' +
+        '<button type="button" class="tl-btn" data-act="replay-play">Play steps</button>' +
+        '<button type="button" class="tl-btn" data-act="replay-next" aria-label="Next recorded step">→</button>' +
+        '<input type="range" min="0" step="1" class="an-replay-seek" aria-label="Seek between recorded wait events">' +
+        '<button type="button" class="tl-btn" data-act="replay-zoom">Zoom to phase</button>' +
+        '<button type="button" class="tl-btn" data-act="replay-text" hidden></button>' +
+        '<span class="an-replay-clock">+ time since previous recorded step · playback skips pauses</span></div></div></section>';
+}
+function pauseWaitReplay() {
+    if (!waitReplay?.timer) return;
+    clearTimeout(waitReplay.timer);
+    waitReplay.timer = 0;
+    elDetail.querySelector('[data-act=replay-play]').textContent = 'Play steps';
+}
+function adjacentWaitStep(direction) {
+    const {steps, position} = waitReplay;
+    for (let index = position + direction; index >= 0 && index < steps.length; index += direction) {
+        if (steps[index].time != null) return index;
+    }
+    return -1;
+}
+function waitReplayPhase() {
+    const {off, steps, position} = waitReplay, ready = steps[2].time;
+    if (off[8] || ready == null) return [off[1], off[2]];
+    return position >= 2 ? [ready, off[2]] : [off[1], ready];
+}
+function setWaitStep(position) {
+    const {off, steps, recorded} = waitReplay, step = steps[position];
+    if (!step || step.time == null) return;
+    waitReplay.position = position;
+    const replay = elDetail.querySelector('#tlWaitReplay');
+    const current = replay.querySelector('[data-step="' + position + '"]');
+    replay.querySelector('[aria-current=step]')?.removeAttribute('aria-current');
+    current.setAttribute('aria-current', 'step');
+    const button = direction => replay.querySelector('[data-act=replay-' + direction + ']');
+    for (const [direction, name] of [[-1, 'prev'], [1, 'next']]) {
+        const control = button(name);
+        control.disabled = adjacentWaitStep(direction) < 0;
+        if (control.disabled && document.activeElement === control) current.focus({preventScroll: true});
+    }
+    button('play').disabled = recorded.length < 2;
+    const seek = replay.querySelector('.an-replay-seek');
+    seek.max = recorded.length - 1;
+    seek.value = recorded.indexOf(position);
+    seek.disabled = button('play').disabled;
+    seek.setAttribute('aria-valuetext', step.label + ' · ' + current.lastElementChild.textContent);
+    const text = button('text');
+    text.hidden = !step.line || !!D.no_text;
+    text.textContent = text.hidden ? '' : 'Open line ' + step.line + ' in Text';
+    const stamp = fmtAbs(step.time);
+    replay.querySelector('.an-replay-status').textContent = step.note +
+        (stamp ? ' · ' + stamp + ' s' : '') + (step.line && D.no_text ? ' · line ' + step.line + ' (Text omitted)' : '');
+    if (ov.off && displayWait(off) && (step.time < view.s || step.time >= view.e)) {
+        const span = view.e - view.s;
+        if (panTo(step.time - span / 2, span)) { draw(); return; }
+    }
+    drawCursor();
+}
+function queueWaitReplay() {
+    const replay = waitReplay;
+    replay.timer = setTimeout(() => {
+        if (waitReplay !== replay) return;
+        if (document.hidden || window.fgCurrentView() !== 'timeline') { pauseWaitReplay(); return; }
+        const next = adjacentWaitStep(1);
+        if (next >= 0) setWaitStep(next);
+        if (adjacentWaitStep(1) < 0) pauseWaitReplay();
+        else queueWaitReplay();
+    }, 1100);
+}
+function handleWaitReplay(action) {
+    const name = action.dataset.act;
+    if (name === 'replay-open') {
+        const replay = elDetail.querySelector('#tlWaitReplay');
+        replay.hidden = !!waitReplay;
+        action.setAttribute('aria-expanded', String(!replay.hidden));
+        action.textContent = replay.hidden ? '▶ Replay wait' : 'Hide replay';
+        if (replay.hidden) { pauseWaitReplay(); waitReplay = null; drawTracks(); return; }
+        const off = AN.off;
+        const steps = waitReplaySteps(off);
+        const recorded = steps.flatMap((step, index) => step.missing ? [] : [index]);
+        waitReplay = {off, steps, recorded, position: 0, timer: 0};
+        if (ov.off && displayWait(off)) {
+            revealWaitRow(off);
+            zoomTo(off[1], off[2], -1);
+        }
+        setWaitStep(0);
+        if (!ov.off || !displayWait(off)) toast('Show Off-CPU and choose All CPUs to see the playhead.');
+        if (replay.getBoundingClientRect().bottom > elDetail.getBoundingClientRect().bottom) revealDetailTable(action.parentElement);
+        return;
+    }
+    if (!waitReplay) return;
+    if (name === 'replay-play') {
+        if (waitReplay.timer) { pauseWaitReplay(); return; }
+        if (adjacentWaitStep(1) < 0) setWaitStep(0);
+        if (adjacentWaitStep(1) >= 0) {
+            action.textContent = 'Pause';
+            queueWaitReplay();
+        }
+        return;
+    }
+    pauseWaitReplay();
+    if (name === 'replay-text') gotoText(waitReplay.steps[waitReplay.position].line, action);
+    else if (name === 'replay-zoom') {
+        if (!ov.off || !displayWait(waitReplay.off)) { toast('Show Off-CPU and choose All CPUs to see the playhead.'); return; }
+        revealWaitRow(waitReplay.off);
+        zoomTo(...waitReplayPhase(), -1);
+    }
+    else setWaitStep(name === 'replay-step' ? +action.dataset.step : adjacentWaitStep(name === 'replay-next' ? 1 : -1));
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) pauseWaitReplay(); });
+elDetail.addEventListener('input', event => {
+    if (!waitReplay || !event.target.matches('.an-replay-seek')) return;
+    pauseWaitReplay();
+    setWaitStep(waitReplay.recorded[event.target.valueAsNumber]);
+});
 function showWaitChain(off, denseOff = 0, phase = null) {
     const sameWait = waitCache?.off === off;
     if (sameWait && AN.kind === 'wait' && AN.denseOff === denseOff && AN.waitPhase === phase && elDetail.classList.contains('show')) return;
@@ -1725,7 +1883,7 @@ function showWaitChain(off, denseOff = 0, phase = null) {
         '<span class="an-wait-actions"><button class="tl-btn" type="button" data-act="wait-csv">Export chain CSV</button>' +
         '<button class="tl-close" title="Close (Esc)">×</button></span>' +
         '<span class="an-wait-csv-status" role="status" hidden></span></div>';
-    html += '<div class="an-hint an-wait-hint">' +
+    html += waitReplayHtml(off) + '<div class="an-hint an-wait-hint">' +
         (denseOff ? '<div class="an-wait-dense">' + denseOffMessage(denseOff) + '</div>' : '') +
         (!D.caps.sched_events ? '<div>Capture sched_switch and sched_waking (fgcapture.sh --sched) to record wakeups.</div>' : '') +
         '<details><summary>' + (TIMED ? 'Further rows: temporal candidates, not proven dependencies · ≤ 50 ms · all tasks' :
@@ -1780,6 +1938,7 @@ function changeWaitPage(direction) {
 }
 function resetWaitWork() {
     cancelWaitCsv();
+    if (waitReplay) { pauseWaitReplay(); waitReplay = null; drawTracks(); }
     if (waitCache) waitCache.lookup = null;
 }
 function cancelWaitCsv(refresh = false) {
@@ -1841,6 +2000,10 @@ function exportWaitCsv(button) {
 elDetail.addEventListener('click', ev => {
     const action = ev.target.closest('[data-act]');
     if (action && AN.kind === 'wait') {
+        if (action.dataset.act.startsWith('replay-')) {
+            handleWaitReplay(action);
+            ev.stopImmediatePropagation(); return;
+        }
         if (action.dataset.act === 'wait-prev' || action.dataset.act === 'wait-next') {
             changeWaitPage(action.dataset.act === 'wait-next' ? 1 : -1);
             ev.stopImmediatePropagation(); return;
@@ -1861,6 +2024,7 @@ elDetail.addEventListener('click', ev => {
     if (!ov.off) { toast('Turn on Off-CPU in Timeline tools to show this wait.'); return; }
     if (!displayWait(record)) { toast('Choose All CPUs in Timeline tools to show this wait.'); return; }
     const wake = WAKE_OF_OFF.get(index);
+    if (waitReplay) handleWaitReplay(elDetail.querySelector('[data-act=replay-open]'));
     setLocatedWait(record, row.querySelector('button'));
     revealWaitRow(record, wake);
     zoomTo(wake ? Math.min(wake[1], record[1]) : record[1], record[2], -1);

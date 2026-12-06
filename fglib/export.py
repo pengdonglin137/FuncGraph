@@ -1,8 +1,8 @@
 """--export: analysis results as JSON (everything) or CSV (per-function statistics) for scripts/CI.
 
 JSON layout (durations in ns, times relative to the first event):
-    meta        trace, mode, caps, overhead
-    functions   [{name, calls, total, self, max, p50, p90, p99, errors}]  (self/total: measured)
+    meta        trace, mode, caps, overhead, lost_markers
+    functions   [{name, calls, total, self, max, p50, p90, p99, errors, estimated_calls, incomplete_calls}]
     errors      [{origin, top, entry, errno, name, fate, verified, frames, task, pid, start}]
     user_api_failures optional symbol-matched user API hints, separate from kernel chains
     sections    [{kind, duration, task, pid, start, started_in, ended_in, max_depth}]
@@ -14,6 +14,7 @@ import csv
 import json
 
 from .compare import function_key, function_stats
+from .timeline import F_ESTIMATED, F_ORPHAN, F_TRUNCATED
 
 FATES = ['handled', 'user', 'escaped']
 SECTION_KINDS = ['irqs_off', 'preempt_off', 'bh_off']
@@ -37,13 +38,20 @@ def build(d, errno_map=None, trace_name=''):
     task = lambda t: (T[t]['comm'], T[t]['pid'])          # noqa: E731
     by_space = 'uftrace' in d
     by_name = {}
-    for i in range(n):
-        by_name.setdefault(function_key(d, i, by_space), []).append(c['dur'][i])
+    estimated, incomplete = {}, {}
+    for index, (duration, flags) in enumerate(zip(c['dur'], c['flags'])):
+        key = function_key(d, index, by_space)
+        by_name.setdefault(key, []).append(duration)
+        if flags & F_ESTIMATED:
+            estimated[key] = estimated.get(key, 0) + 1
+        if flags & (F_TRUNCATED | F_ORPHAN):
+            incomplete[key] = incomplete.get(key, 0) + 1
     functions = []
     for key, st in function_stats(d, by_space=by_space).items():
         durations = sorted(by_name[key])
         row = {'name': key[1] if by_space else key, 'calls': st[0], 'total': st[1], 'self': st[2], 'max': st[3],
-               'p50': _q(durations, .5), 'p90': _q(durations, .9), 'p99': _q(durations, .99), 'errors': st[4]}
+               'p50': _q(durations, .5), 'p90': _q(durations, .9), 'p99': _q(durations, .99), 'errors': st[4],
+               'estimated_calls': estimated.get(key, 0), 'incomplete_calls': incomplete.get(key, 0)}
         if by_space:
             row['space'] = key[0]
         functions.append(row)
@@ -92,7 +100,7 @@ def build(d, errno_map=None, trace_name=''):
                     'preempted': bool(r[8]), 'woken_by': ('%s %d' % task(r[9])) if r[9] >= 0 else None})
     result = {
         'meta': {'trace': trace_name, 'mode': d['mode'], 'caps': {k: v for k, v in d['caps'].items() if v},
-                 'overhead': d.get('overhead'), 'calls': n},
+                 'overhead': d.get('overhead'), 'calls': n, 'lost_markers': len(d.get('lost', ()))},
         'functions': functions, 'errors': errors, 'sections': sections, 'sched_latency': lat,
         'atomic_sleep': atomic, 'off_cpu': off,
     }
@@ -143,7 +151,7 @@ def write(path, d, errno_map=None, trace_name=''):
         if 'uftrace' in d:
             cols.insert(1, 'space')
         with open(path, 'w', newline='') as f:
-            w = csv.DictWriter(f, fieldnames=cols)
+            w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore')
             w.writeheader()
             w.writerows(data['functions'])
     else:

@@ -10,6 +10,7 @@
 
 /** KernelShark Version number. */
 #cmakedefine KS_VERSION_STRING "@KS_VERSION_STRING@"
+#cmakedefine01 FG_KERNELSHARK_STATIC_TRACE
 
 /** KernelShark Application name. */
 #cmakedefine KS_APP_NAME "@KS_APP_NAME@"

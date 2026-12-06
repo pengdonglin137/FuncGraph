@@ -1,6 +1,7 @@
 """Shared helpers for the FuncGraph self-tests (standard library only)."""
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -117,6 +118,33 @@ class FakeKernel:
 def json_script(html_text, elem_id):
     m = re.search(r'<script type="application/json" id="%s">(.*?)</script>' % re.escape(elem_id), html_text, re.S)
     return json.loads(m.group(1)) if m else None
+
+
+BASH_BLOCK = r'^```bash\n(.*?)^```'
+
+
+def shell_blocks(path):
+    return re.findall(BASH_BLOCK, path.read_text(encoding='utf-8'), re.M | re.S)
+
+
+def quick_start_blocks(filename, heading, *, level=2):
+    content = (Path(ROOT) / 'docs' / filename).read_text(encoding='utf-8')
+    tokens = re.finditer(r'^```(?P<language>[^\n`]*)\n(?P<code>.*?)^```[ \t]*$'
+                         r'|^(?P<heading>#{1,6}) (?P<title>[^\n]+)$', content, re.M | re.S)
+    found = False
+    blocks = []
+    for token in tokens:
+        marks = token['heading']
+        if marks is not None:
+            if found and len(marks) <= level:
+                break
+            if len(marks) == level and token['title'] == heading:
+                found = True
+        elif found and token['language'] == 'bash':
+            blocks.append(token['code'])
+    if not found:
+        raise ValueError(f'No heading {heading!r} in {filename}')
+    return blocks
 
 
 def have(cmd):

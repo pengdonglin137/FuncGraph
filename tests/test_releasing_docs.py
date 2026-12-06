@@ -72,18 +72,17 @@ class ReleaseDocumentationTest(unittest.TestCase):
             remote = root / 'deployed site'
             subprocess.run(['bash', 'site/build.sh', str(remote)], cwd=ROOT, check=True, capture_output=True)
             originals = {path.name: path.read_bytes() for path in remote.iterdir()}
-            listed = re.search(r'^for page_file in (.*); do$', block, re.M).group(1)
-            self.assertEqual(set(shlex.split(listed)), set(originals))
             server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=str(remote)))
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
-                for scenario in ('match', 'changed', 'missing', 'wrong-commit'):
+                for scenario in ('match', 'stale-homepage', 'changed', 'missing', 'wrong-commit'):
                     with self.subTest(scenario=scenario):
                         for name, content in originals.items():
                             (remote / name).write_bytes(content)
-                        if scenario == 'changed':
-                            (remote / 'sample_mixed.html').write_bytes(originals['sample_mixed.html'] + b'\n')
+                        if scenario in ('stale-homepage', 'changed'):
+                            name = 'index.html' if scenario == 'stale-homepage' else 'sample_mixed.html'
+                            (remote / name).write_bytes(originals[name] + b'\n')
                         elif scenario == 'missing':
                             (remote / 'sample_text.png').unlink()
                         destination = root / (scenario + ' with spaces')
@@ -96,7 +95,8 @@ class ReleaseDocumentationTest(unittest.TestCase):
                         if scenario == 'match':
                             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                             self.assertEqual({path.name for path in (destination / 'online').iterdir()}, set(originals))
-                            self.assertEqual(len(result.stdout.splitlines()), len(originals))
+                            hashes = re.findall(r'^[0-9a-f]{64}  (.+)$', result.stdout, re.M)
+                            self.assertCountEqual(hashes, originals.keys())
                         else:
                             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             finally:

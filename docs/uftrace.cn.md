@@ -1,5 +1,168 @@
 # uftrace 用户态 / 内核态跟踪
 
+English：[uftrace.md](uftrace.md)。
+
+## 打开已有记录
+
+两种方式都不需要 root。查看已录下的调用和耗时不需要原始程序或配套的 `vmlinux`。还没有记录？先看[采集指南](capture.cn.md#最短流程)。
+
+**手里是采集目录（`capture.data`）。** 请保留整个目录，不要只复制 `task.txt` 或某个任务的 `.dat` 文件。在分析机上装好 [FuncGraph 补丁版 uftrace 导出器](#安装和选择采集程序)，再运行：
+
+```bash
+funcgraph --no-config --timeline --filter --output capture.html --uftrace "capture.data"
+```
+
+**手里是 FuncGraph 导出的 JSONL（`capture.jsonl`）。** 将文件直接传入，不加 `--uftrace`，分析机也不需要安装 uftrace。可以把 `capture.jsonl` 换成[仓库自带的导出样例](../samples/sample_mixed.jsonl)路径先试一下：
+
+```bash
+funcgraph --no-config --timeline --filter --input-format uftrace --output capture.html "capture.jsonl"
+```
+
+如果已有 `capture.html`，先选一个新的输出名。命令成功后，打开新报告，进入 **Timeline** 并点击一个调用，可查看耗时及实际录下的参数、返回值。只录了用户态时，不会有内核调用树。两条命令都不读取本地配置。确认能打开后，再按需[添加源码](#生成报告)。
+
+### 导入失败时
+
+如果采集中断，或只找到 `<输出目录>.fgcapture/`，先[确认原始记录目录是否保存下来](capture.cn.md#uftrace-采集中断后怎么找回记录)。
+
+- **`uftrace is unavailable`：** 安装与分析机架构匹配的 wheel，或在导入目录的命令中加 `--uftrace-bin /path/to/uftrace`，指定已经构建好的导出器。通用 wheel 不内置导出器。
+- **目录导出失败，或 uftrace 不识别 `--fgraph`：** 检查传入的是完整目录，并确认使用了 FuncGraph 补丁版。普通上游 uftrace 的 dump 不是 FuncGraph JSONL。如果分析机不能运行导出器，改用[导出并传输 JSONL](#把记录交给没有-uftrace-的分析机)的方式。
+- **`expected a funcgraph.uftrace.v1 stream header` 或 `missing complete uftrace export footer`：** `.jsonl` 后缀不代表格式兼容。格式不对时改用 FuncGraph 导出器；文件不完整时，从原目录重新导出或重新传输完整文件。
+
+## 把记录交给没有 uftrace 的分析机
+
+**1. 在装有 FuncGraph 补丁版 uftrace 的机器上导出。** 在 `capture.data` 的上一级目录运行以下命令。如果输出文件名已被占用，请在两步中统一把 `capture.jsonl` 换成新名字：
+
+```bash
+fguftrace dump --fgraph --srcline -d capture.data > capture.jsonl.part &&
+    mv -- capture.jsonl.part capture.jsonl &&
+    sha256sum -- capture.jsonl > capture.jsonl.sha256
+```
+
+命令成功后再传输文件，不要复制 `.part` 文件。保留原始 `capture.data`，方便重新导出。
+
+**2. 在分析机上校验并导入。** 把 `capture.jsonl` **和** `capture.jsonl.sha256` 一起复制到新目录，保留文件名。安装 FuncGraph 的通用 wheel 即可，不需要 uftrace。进入该目录用 Bash 运行：
+
+```bash
+(
+  set -o pipefail
+  if ! sha256sum -- capture.jsonl | cmp -s -- - capture.jsonl.sha256; then
+    printf '%s\n' 'Checksum does not match capture.jsonl' >&2
+    exit 1
+  fi
+  printf '%s\n' 'capture.jsonl: OK'
+  fgreport -P -o capture.html capture.jsonl -- --no-config --input-format uftrace
+)
+```
+
+- **校验失败：** 先核对是否保留了原文件名，再从同一次成功导出重新复制两个文件。不要在分析机上重算校验和来绕过错误。
+- **校验通过，但导入报 `missing complete uftrace export footer`：** 复制件与原文件一致，但 JSONL 不完整。从 `capture.data` 重新导出，再传输新的一对文件。
+- **导入成功：** 打开新生成的 `capture.html`，在 **Timeline** 核对一个预期的任务和调用。校验通过不代表录到了所需事件。
+
+JSONL 可能包含录下的参数、返回值、地址和路径。发给其他人之前先检查文件内容。它可以保留文件名和行号，但不包含源码文件。需要源码片段时，请准备匹配的源码树，并[按记录路径选源码根目录](#选择用户态源码根目录)。
+
+## 对比两份 uftrace 采集目录
+
+假设 `before.data` 是改动前的 **Base**，`after.data` 是改动后的 **Current**。`-c` 只接受一个基线**文件**；即使目录 `before.data` 存在，直接传它也可能报 `--compare file 'before.data' does not exist`。进入这两个目录的上一级，先在有补丁版 uftrace 的机器上导出基线，输出文件名不要与已有导出冲突：
+
+```bash
+fguftrace dump --fgraph --srcline -d before.data > before.jsonl.part &&
+    mv -- before.jsonl.part before.jsonl
+```
+
+导出成功后，如果这台机器也用来分析，Current 可直接读目录：
+
+```bash
+fgreport -P -c before.jsonl --uftrace after.data -o compare-local.html -- --no-config
+```
+
+如果分析机没有 uftrace，在采集机用同样的方法将 `after.data` 导出为 `after.jsonl`，再[校验并传输两份 JSONL](#把记录交给没有-uftrace-的分析机)。在只安装通用 wheel 的分析机上，用位置参数传入 Current 文件，而不是 `--uftrace`：
+
+```bash
+fgreport -P -c before.jsonl after.jsonl -o compare-offline.html -- --no-config
+```
+
+打开报告的 **Compare**，先核对表头的 **Base → Current**，再搜索一个两次都应执行的函数，核对 **Calls**。这里按函数汇总整份记录；Compare 的搜索只筛表格行。一侧是 uftrace 目录或 JSONL 时，不能用生成前的 `--pid`、`--graph`、`--time-range` 等选项来缩小 Compare 范围。需要只对比一个操作时，最好在两次采集时分别限定到同一操作；不要把过滤后的表格当成按操作重新统计的结果。
+
+## 选择用户态源码根目录
+
+在 **Timeline** 选中调用，查看 **Call stack**。要找调用处的代码，用调用者的 `文件:行号`；被调函数旁的位置可能只是入口。如果已有文件名和行号但没有源码片段，去掉末尾的 `:行号`，按**记录中的路径**选择 `--user-src`：
+
+| 报告中的路径 | FuncGraph 去哪里找 |
+| --- | --- |
+| `demo_mixed.c` | `<user-src>/demo_mixed.c`。仓库自带的 JSONL 用这个路径，在仓库根目录传 `--user-src samples`。 |
+| `samples/demo_mixed.c` | `<user-src>/samples/demo_mixed.c`。若 `samples/` 在仓库内，应传仓库根目录，而不是 `samples/`。 |
+| `/build/work/samples/demo_mixed.c` | 按这个绝对路径读取，文件必须在原路径可访问，且解析后的路径仍位于 `--user-src` 内。把 `--user-src` 指向搬迁后的目录不会替换 `/build/work`。`--path-prefix` 不重映射记录中的用户态路径，指向源码根目录之外的符号链接也不会用于嵌入正文。 |
+
+使用采集时对应的源码版本。`--user-src` 只找文件，不校验版本。分析机没有记录中的绝对路径时，可以在原路径仍有匹配源码的机器上生成报告，再[传输报告](viewer.cn.md#分享报告)。如果只看已录下的耗时，可省略 `--user-src`。若连文件和行号都没有，换目录也无济于事，先[核对记录有没有源码位置](guide.cn.md#核对源码和类型)。
+
+### 核对用户态源码版本
+
+**行号正确，不代表正文来自采集时的版本。** `--user-src` 会按记录的位置读取你指定的文件，即使同一路径的代码后来改过。用同一份公开 JSONL 做个对照：以下命令在仓库根目录运行，只改临时副本里的第 49 行。不需要安装 uftrace、重新编译或采集。
+
+```bash
+(
+  set -eu
+  work=$(mktemp -d "${TMPDIR:-/tmp}/fg-user-source-version.XXXXXX")
+  mkdir -- "$work/recorded" "$work/edited"
+  cp -- samples/demo_mixed.c "$work/recorded/"
+  sed '49s/MSG_DONTWAIT/0/' "$work/recorded/demo_mixed.c" > "$work/edited/demo_mixed.c"
+  (cd "$work/recorded" && sha256sum -- demo_mixed.c) > "$work/source.sha256"
+  (cd "$work/recorded" && sha256sum -c "$work/source.sha256")
+  if (cd "$work/edited" && sha256sum -c "$work/source.sha256"); then
+    printf 'Expected the edited source to fail verification\n' >&2
+    exit 1
+  fi
+  for version in recorded edited; do
+    fgreport -P -o "$work/$version.html" samples/sample_mixed.jsonl -- \
+      --no-config --user-src "$work/$version"
+  done
+  printf 'Reports: %s\n' "$work"
+)
+```
+
+校验时，原样例显示 `OK`，修改版显示 `FAILED`（此处故意用它生成对照报告）。
+
+1. 在 `Reports:` 输出的目录里打开 `recorded.html` 和 `edited.html`。
+2. 两份报告都在 **Timeline → Find function** 搜索 `^receive_frame$`，按两次 Enter 到 `2 / 2 calls`。调用点都显示 `demo_mixed.c:49`。
+3. 在调用详情面板内向下滚动到 **User call site source**，如果已折叠就展开它。原样例的高亮行使用 `MSG_DONTWAIT`，修改版使用 `0`。
+
+换源码只换了报告中的正文，没有改变记录里的调用、参数或耗时。
+
+实际分析时，向采集方索取**构建时的源码快照和校验清单**，按原相对路径放置源码，校验通过后再用 `--user-src`。校验只能证明副本和清单一致；在分析机给当前源码现算一个校验和，不能证明它是构建被测程序的版本。找不到匹配源码时，可先省略 `--user-src` 分析已记录的调用，不用错版源码解释参数或分支。
+
+### 采集前准备可搬迁的源码路径
+
+如果源码树会搬到分析机，可在构建时让调试信息使用相对于源码根的路径。这个设置不会改写已有的 JSONL。以下示例针对 x86_64 Linux，需要 GCC 和已安装的补丁版 `fguftrace`。在仓库根目录执行：它在源码树之外构建，并打印完成导出的文件路径。
+
+```bash
+(
+    set -eu
+    source_root=$(pwd -P)
+    capture_dir=$(mktemp -d)
+    recorder=$(command -v fguftrace)
+    cd "$capture_dir"
+    gcc -pg -g -O0 -fno-omit-frame-pointer \
+        "-fdebug-prefix-map=$source_root=." \
+        -o demo_mixed "$source_root/samples/demo_mixed.c"
+    printf 'FuncGraph demo\n' > demo-input.txt
+    : > demo-output.txt
+    fgcapture --user --uftrace-bin "$recorder" -o capture.data -- \
+        ./demo_mixed demo-input.txt demo-output.txt
+    cmp demo-input.txt demo-output.txt
+    "$recorder" dump --fgraph --srcline -d capture.data > capture.jsonl.part
+    mv -- capture.jsonl.part capture.jsonl
+    printf 'Export: %s/capture.jsonl\n' "$capture_dir"
+)
+```
+
+在分析机的新目录放入 `capture.jsonl` 和匹配的 `samples/demo_mixed.c`，保留 `samples/` 这一级。进入该目录生成报告，不需要 uftrace 或编译器：
+
+```bash
+fgreport -P -o capture.html capture.jsonl -- --no-config --user-src "$PWD"
+```
+
+在 **Timeline** 搜索 `^receive_frame$`，按两次 Enter。第二次调用的调用者位置应以 `samples/demo_mixed.c:49` 结尾，**User call site source** 中可看到 `MSG_DONTWAIT`。开头有 `./` 也可以。如果自己的导出仍然含绝对路径，按[绝对路径规则](#选择用户态源码根目录)处理；只改 `--user-src` 不会重映射路径。编译选项也不会脱敏记录内容或检查源码版本是否匹配。
+
 ## 当前状态（2026-11-12）
 
 可选的原生采集 / 导出基础已实现，在 QEMU x86_64 Linux **7.4.0-rc2** 和
@@ -78,7 +241,7 @@ python3 funcgraph.py --no-config --timeline --enable-fold --filter \
 Release 的 Linux x86_64 / aarch64 wheel 包含带补丁的 uftrace 及五种 libmcount
 采集库。请选择匹配机器架构的包；`py3-none-any` wheel 和 Python 源码发布包不包含
 原生二进制。平台包以 Ubuntu 22.04 为构建基线，不标记为 manylinux。Ubuntu 上先安装
-采集程序需要的系统运行库，再安装 wheel：
+采集程序需要的系统运行库，再按[安装说明](../README.cn.md#安装)创建并激活虚拟环境，在 wheel 下载目录安装：
 
 ```bash
 sudo apt-get install libtraceevent1 libelf1 libdw1 liblzma5 libstdc++6
@@ -140,10 +303,9 @@ x86_64 示例，不应把 `__x64_sys_*` 原样用于 ARM64。
 不是原生 uftrace 的同名选项。内核采集需要相应的 tracefs 访问权限，且只能
 在空闲、已保护原有跟踪状态的专用实验环境执行。
 
-应检查实际保存的事件，而不只是 `enable=1`：
+先[导出 `capture.jsonl`](#把记录交给没有-uftrace-的分析机)，再检查实际保存的事件，而不只是 `enable=1`：
 
 ```bash
-fguftrace dump --fgraph --srcline -d CAPTURE > capture.jsonl
 rg -c '"name"\s*:\s*"sched:sched_(switch|waking|wakeup)"' capture.jsonl
 ```
 
@@ -158,23 +320,19 @@ rg -c '"name"\s*:\s*"sched:sched_(switch|waking|wakeup)"' capture.jsonl
 
 ## 生成报告
 
+只看已录下的调用时，用[已有记录的两条导入命令](#打开已有记录)即可。需要显示用户态源码时，用 `--user-src` 指向匹配的源码目录，例如：
+
 ```bash
-funcgraph --uftrace CAPTURE \
-    --timeline --enable-fold --filter --user-src "$PWD" --output mixed.html
-fgreport -P --uftrace CAPTURE -- --user-src "$PWD"
-# 或读取已经导出的文件，不需要 uftrace 可执行文件：
-funcgraph capture.jsonl --timeline --enable-fold --filter --output mixed.html
+fgreport -P -o capture.html --uftrace capture.data -- --no-config --user-src "$PWD"
 ```
 
-这里的用户源码根适用于从仓库根目录编译、导出路径为 `samples/demo_mixed.c` 的新记录。
-已有公开样例的路径是 `demo_mixed.c`，仍使用 `--user-src samples`；不要混用两者。
-先核对 JSONL 中的源码路径，再选根目录，详见[完整采集案例](capture.cn.md)。
+此命令假设记录路径为 `samples/demo_mixed.c`，且当前目录是仓库根目录。其他布局请[按记录中的路径选择 `--user-src`](#选择用户态源码根目录)。
 
 目录输入调用按上述顺序选出的 uftrace，执行 `dump --fgraph --srcline`。
 开发构建可按需增加 `--uftrace-bin build/uftrace-x86_64/bin/uftrace`。
 JSONL 按头部自动识别，也可用 `--input-format uftrace` 显式指定，支持 stdin 和压缩输入。
 一份报告读取一份记录目录或 JSONL。`--compare BASE` 支持 JSONL 或旧格式 trace；
-Compare 与 `--export` 分开统计用户态、内核态的同名函数。
+Compare 与 `--export` 分开统计用户态、内核态的同名函数。见[同名函数的导出和对比示例](examples.cn.md#区分用户态和内核态同名函数)。
 
 - **生命周期里程碑**：记录中存在 `sched_process_exec` / `sched_process_exit` 时，Timeline
   的 **Exec / exit** 面板列出所有已记录事件，每页最多 100 条；**Previous page** / **Next page**
@@ -352,10 +510,7 @@ curses、unwind 和 Capstone 功能，但保留 ARM64 的双 NOP 入口采集，
 
 ## 原生导出格式
 
-```bash
-fguftrace dump --fgraph --srcline -d CAPTURE > capture.jsonl
-# 开发版本等价命令：build/uftrace-x86_64/bin/uftrace dump --fgraph --srcline -d CAPTURE
-```
+[用 `fguftrace` 导出记录](#把记录交给没有-uftrace-的分析机)。如果使用源码构建，可以把 `fguftrace` 换成本机构建的 `uftrace` 路径（例如从仓库根目录运行时用 `build/uftrace-x86_64/bin/uftrace`）。
 
 输出是 JSONL，**不是 ftrace 文本**。首条记录声明
 `schema=funcgraph.uftrace.v1`、整数纳秒时间、`order=streams` 和

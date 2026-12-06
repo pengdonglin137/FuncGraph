@@ -2,7 +2,9 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-export LD_LIBRARY_PATH="$root/build/kernelshark/lib"
+if [[ ! -f $root/build/kernelshark/bin/qt.conf ]]; then
+    export LD_LIBRARY_PATH="$root/build/kernelshark/lib"
+fi
 export FUNCGRAPH_FGREPORT="$root/fgreport"
 export PYTHONDONTWRITEBYTECODE=1
 

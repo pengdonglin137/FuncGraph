@@ -300,7 +300,7 @@ void verifyTimelineFirstFrame(KsMainWindow &window, const QString &trace)
     qInfo("PASS first Timeline frame: a CPU track is visible without allocating an empty surface");
 }
 
-void verifyGoToTime(KsMainWindow &window)
+void verifyGoToTime(KsMainWindow &window, bool documentedEventsInterval)
 {
     auto *graph = window.graphPtr()->glPtr();
     auto *view = window.viewPtr();
@@ -348,6 +348,71 @@ void verifyGoToTime(KsMainWindow &window)
         window.activateWindow();
         waitFor([&] { return origin->hasFocus(); }, "could not reactivate the original focus target");
     };
+    if (documentedEventsInterval) {
+        auto *menu = view->eventTimeMenu();
+        auto *allTime = menu->findChild<QAction *>(QStringLiteral("trace-events-time-all"));
+        auto *follow = menu->findChild<QAction *>(QStringLiteral("trace-events-time-follow-window"));
+        auto *capture = menu->findChild<QAction *>(QStringLiteral("trace-events-time-visible"));
+        auto *summary = menu->findChild<QLabel *>(QStringLiteral("trace-events-time-menu-summary"));
+        auto *time = view->findChild<QToolButton *>(QStringLiteral("trace-events-time"));
+        auto *empty = view->findChild<QLabel *>(QStringLiteral("trace-events-empty"));
+        auto *proxy = qobject_cast<QAbstractProxyModel *>(table->model());
+        require(allTime && follow && capture && summary && time && empty && proxy &&
+                histo->data_size == 1536 && first == 1000000000,
+                "documented Events exercise requires the packaged events-browsing.dat and its time controls");
+        const auto goTo = [&](int startNs, int endNs) {
+            withDialog([&](auto *, auto *basis, auto *start, auto *end, auto *, auto *go) {
+                require(basis->currentText() == QStringLiteral("Offset from trace start"), "unexpected time basis");
+                start->setText(QStringLiteral("%1 ns").arg(startNs));
+                end->setText(QStringLiteral("%1 ns").arg(endNs));
+                go->click();
+            }, [&] { action->trigger(); });
+            require(histo->min == first + startNs && histo->max == first + endNs,
+                    "documented time offsets did not set the specified viewport");
+        };
+        const auto checkEvents = [&](int startNs, int endNs, int count, const char *mode) {
+            waitFor([&] { return time->text() == QLatin1String(mode) && table->model()->rowCount() == count; },
+                    "documented Events mode or count did not match");
+            const auto firstEvent = proxy->mapToSource(proxy->index(0, 0));
+            require(firstEvent.isValid() && histo->data[firstEvent.row()]->ts == first + startNs,
+                    "documented Events table did not show the first event of the expected range");
+            QTimer::singleShot(0, menu, [&] {
+                const auto expected = QStringLiteral("Showing %L1 of %L2 events\nStart: %3 s\nEnd: %4 s")
+                    .arg(count).arg(1536).arg(KsUtils::timelineTimestamp(first + startNs),
+                                             KsUtils::timelineTimestamp(first + endNs));
+                require(summary->isVisible() && summary->text() == expected, "Events time menu did not show the documented bounds");
+                menu->close();
+            });
+            QTest::mouseClick(time, Qt::LeftButton);
+        };
+        follow->trigger();
+        goTo(320, 639);
+        checkEvents(320, 639, 20, "Visible time");
+        capture->trigger();
+        goTo(640, 959);
+        checkEvents(320, 639, 20, "Timeline range");
+        follow->trigger();
+        checkEvents(640, 959, 20, "Visible time");
+        goTo(640, 799);
+        checkEvents(640, 799, 10, "Visible time");
+        goTo(653, 671);
+        const auto checkEmpty = [&] {
+            waitFor([&] {
+                return time->text() == QStringLiteral("Visible time") && table->model()->rowCount() == 0 &&
+                       empty->isVisible() && empty->text() == QStringLiteral("No matching events in the visible time window.");
+            }, "documented empty Events window did not show the no-match message");
+        };
+        checkEmpty();
+        allTime->trigger();
+        waitFor([&] { return time->text() == QStringLiteral("All time") && table->model()->rowCount() == 1536; },
+                "removing the time restriction did not restore the full Events list");
+        require(histo->min == first + 653 && histo->max == first + 671 && !empty->isVisible(),
+                "All time moved the timeline or kept the no-match message");
+        follow->trigger();
+        checkEmpty();
+        qInfo("PASS documented Events exercise: live, captured, zoomed and empty windows; All time restores recorded rows");
+        return;
+    }
     withDialog([&](auto *dialog, auto *, auto *start, auto *end, auto *error, auto *go) {
         start->setText(QStringLiteral("9223372036854775808 ns"));
         go->click();
@@ -35772,8 +35837,8 @@ done
             loadTimer.start();
         window.loadDataFile(QString::fromLocal8Bit(argv[2]));
 #ifdef KS_HAS_TIMELINE_KEYS
-        if (optionArg == "--go-to-time") {
-            verifyGoToTime(window);
+        if (optionArg == "--go-to-time" || optionArg == "--documented-events-interval") {
+            verifyGoToTime(window, optionArg == "--documented-events-interval");
             window.close();
             return;
         }

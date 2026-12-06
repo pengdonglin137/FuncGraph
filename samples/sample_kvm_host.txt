@@ -1,0 +1,8 @@
+# Synthetic Host KVM example: boundary events only, no function calls.
+# raw: timestamps in ns; clock=mono
+1.000000000 |   4) qemu-42 | /* kvm:kvm_entry: vcpu 4, rip 0xffff1234 */
+1.000150000 |   4) qemu-42 | /* kvm:kvm_cpuid: function 0, rax 0x1234 */
+1.000400000 |   4) qemu-42 | /* kvm:kvm_exit: vcpu 4 reason CPUID rip 0xffffabcd */
+1.001000000 |   4) qemu-42 | /* kvm:kvm_entry: vcpu 4, rip 0xffff1234 */
+1.001300000 |   4) qemu-42 | /* kvm:kvm_exit: vcpu 4 reason IO_INSTRUCTION rip 0xffffabcd */
+1.001500000 |   4) qemu-42 | /* kvm:kvm_pio: pio_write at 0x3f8 size 1 count 1 */

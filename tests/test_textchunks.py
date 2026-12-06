@@ -293,6 +293,18 @@ class TextChunkBrowserTest(unittest.TestCase):
             with self.subTest(compression=compression):
                 self.check_single_windowed(compression)
 
+    def test_browser_without_gzip_support_explains_how_to_keep_windowed_text(self):
+        self.page.add_init_script('Object.defineProperty(window, "DecompressionStream", {value: undefined})')
+        self.open_single_windowed('gzip')
+        self.page.get_by_role('button', name='Text', exact=True).click()
+        self.page.get_by_text('regenerate with --windowed-compression none', exact=False).wait_for()
+
+        self.open_single_windowed('none')
+        self.page.get_by_role('button', name='Text', exact=True).click()
+        self.page.locator('.fg-window-rows .line-container').first.wait_for()
+        self.assertIn('leaf()', self.page.locator('.fg-window-rows').inner_text())
+        self.assertLessEqual(self.page.locator('.fg-window-rows .line-container').count(), 160)
+
     def check_single_windowed(self, compression):
         self.open_single_windowed(compression)
         self.assertTrue(self.page.evaluate('''() => fgCurrentView() === 'timeline' && fgTextDeferred() &&
@@ -700,7 +712,8 @@ class TextChunkBrowserTest(unittest.TestCase):
         self.assertTrue(held)
         self.assertEqual(self.page.locator('#content .line-container').count(), 0)
         self.assertTrue(self.page.evaluate('fgView("text") instanceof Promise'))
-        self.page.evaluate('fgSwitchView("timeline")')
+        self.assertIn('Loading Text rows', self.page.locator('#content [role=status]').inner_text())
+        self.page.get_by_role('button', name='Back to Timeline', exact=True).click()
         for route in held:
             try:
                 route.abort()
@@ -751,7 +764,9 @@ class TextChunkBrowserTest(unittest.TestCase):
     def test_rejected_network_chunk_exposes_retry_and_never_mounts_partial_text(self):
         self.page.route('**/text-4096.html', lambda route: route.fulfill(status=200, body='corrupt'))
         self.page.evaluate('async () => { await fgSwitchView("text"); }')
-        self.assertIn('size mismatch', self.page.locator('#content .fg-loading-status').inner_text())
+        error = self.page.locator('#content [role=alert]').inner_text()
+        self.assertIn('Unable to open text', error)
+        self.assertIn('size mismatch', error)
         self.assertEqual(self.page.locator('#content .line-container').count(), 0)
         self.assertTrue(self.page.evaluate('fgTextDeferred() && !fgTextInitialized'))
         self.page.unroute('**/text-4096.html')

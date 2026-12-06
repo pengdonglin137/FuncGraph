@@ -178,7 +178,8 @@ int main(int argc, char **argv)
     if (!presetMode.isEmpty() && presetMode != QStringLiteral("unavailable")) {
         QFile config(workspace.filePath(QStringLiteral("presets.ini")));
         require(config.open(QIODevice::WriteOnly), "could not create report preset fixture");
-        config.write("[fgreport]\npreset = alpha\n[default]\nno-btf = true\n[preset alpha]\n[preset beta]\n");
+        config.write("[fgreport]\npreset = alpha\n[default]\nno-btf = true\nraw-instance = not-in-recording\n"
+                     "[preset alpha]\n[preset beta]\n");
         config.close();
         qputenv("FG_CONFIG", QFile::encodeName(config.fileName()));
         qunsetenv("FG_PRESET");
@@ -725,8 +726,7 @@ int main(int argc, char **argv)
                     window.traceMarkers()->markerBPos() == markerB, "report changed KernelShark viewport or markers");
 #endif
         const auto instances = arguments.filter(QRegularExpression(QStringLiteral("^--raw-instance(?:=|$)")));
-        require(selectedInstance.isEmpty() ? instances.isEmpty() :
-                instances == QStringList{QStringLiteral("--raw-instance=") + selectedInstance}, "wrong raw-instance option");
+        require(instances == QStringList{QStringLiteral("--raw-instance=") + selectedInstance}, "wrong raw-instance option");
         const auto pids = arguments.filter(QRegularExpression(QStringLiteral("^--pid(?:=|$)")));
         require(hasPid ? pids == QStringList{QStringLiteral("--pid=%1").arg(requestedPid)} : pids.isEmpty(), "wrong report PID option");
         const int outputFlag = arguments.indexOf(QStringLiteral("-o"));

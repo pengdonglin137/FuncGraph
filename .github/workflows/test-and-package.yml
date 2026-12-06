@@ -75,7 +75,7 @@ jobs:
           bash tests/ci.sh tests/run.sh
 
   raw:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,13 +86,16 @@ jobs:
       - name: Install native build prerequisites
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q build-essential pkg-config flex bison linux-libc-dev libzstd-dev zlib1g-dev
+          sudo apt-get install -y -q build-essential pkg-config flex bison linux-libc-dev \
+            linux-headers-generic-hwe-22.04 libzstd-dev zlib1g-dev
           pip install build pyelftools
       - name: Install desktop build prerequisites
         run: |
-          sudo apt-get install -y -q cmake libboost-test-dev libjson-c-dev freeglut3-dev libxmu-dev \
+          sudo apt-get install -y -q cmake patchelf libboost-test-dev libjson-c-dev freeglut3-dev libxmu-dev \
             libxi-dev qtbase5-dev fontconfig fonts-freefont-ttf xvfb xauth
       - name: Build pinned decoder libraries without system installation
+        env:
+          FG_STATIC_RAW_DECODER: "1"
         run: third_party/build.sh "$RUNNER_TEMP/funcgraph-raw"
       - name: Verify native raw decoding and installed distributions
         env:
@@ -116,11 +119,12 @@ jobs:
             "$virtualenv/bin/python" -I "$workspace/tests/smoke_installed.py" --with-raw
           done
           BASH
-      - name: Build bundled KernelShark from the source distribution
+      - name: Verify offline documentation and build KernelShark from the source distribution
         timeout-minutes: 25
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/funcgraph-raw/lib/pkgconfig
           LD_LIBRARY_PATH: ${{ runner.temp }}/funcgraph-raw/lib
+          FG_KERNELSHARK_STATIC_TRACE: "ON"
         run: |
           bash tests/ci.sh bash -exuo pipefail <<'BASH'
           ulimit -c 0
@@ -132,6 +136,12 @@ jobs:
           test ! -e third_party/kernelshark
           test ! -e patches/kernelshark
           test -d third_party/kernel-shark/LICENSES
+          test -s sample.html
+          test -s sample_mixed.html
+          PYTHONPATH=tests python -m unittest -v \
+            test_usage_examples.UsageExamplesTest.test_local_links_and_section_anchors_resolve \
+            test_usage_examples.UsageExamplesTest.test_offline_recipes_preserve_models_sources_and_sidecar_resources \
+            test_usage_examples.UsageExamplesTest.test_recording_handoff_verifies_copy_before_conversion
           competing=$(mktemp -d)
           touch "$competing"/{libtracecmd.so,libtraceevent.so,libtracefs.so,trace-cmd.h,event-parse.h,tracefs.h}
           CMAKE_LIBRARY_PATH="$competing" CMAKE_INCLUDE_PATH="$competing" \
@@ -147,7 +157,7 @@ jobs:
           ./fgreport kernelshark --check-launch
           xvfb-run -a python tests/smoke_kernelshark_plugin_abi.py build/kernelshark
           preview_dir="$RUNNER_TEMP/desktop preview"
-          bash integrations/kernelshark/package.sh "$preview_dir"
+          FG_STATIC_RAW_DECODER=1 bash integrations/kernelshark/package.sh "$preview_dir"
           (
             cd "$preview_dir"
             sha256sum -c -- ./*.sha256
@@ -160,17 +170,26 @@ jobs:
             ./start --inline-demo --check-launch
             test -s Demo/events-browsing.dat
             test -s Demo/incomplete-task.dat
-            LD_LIBRARY_PATH="$PWD/build/kernelshark/lib" xvfb-run -a ./build/kernelshark/bin/kernelshark -v
-            PATH=/nonexistent CC=/nonexistent "$(command -v python3)" ./funcgraph.py \
-              --timeline --output smoke.html Demo/trace.dat
-            grep -q read_value smoke.html
+            ./fgreport kernelshark --check-launch
+            xvfb-run -a ./build/kernelshark/bin/kernelshark -v
+            env -u DISPLAY -u WAYLAND_DISPLAY PATH=/nonexistent CC=/nonexistent \
+              "$(command -v python3)" ./funcgraph.py --no-config --timeline --report-mode single \
+                --output desktop-sample.html Demo/trace.dat
+            grep -q read_value desktop-sample.html
+            mkdir -p "$RUNNER_TEMP/standalone-decoder"
+            cp -- build/kernelshark/bin/funcgraph-raw-decode Demo/trace.dat "$RUNNER_TEMP/standalone-decoder/"
+            cd "$RUNNER_TEMP/standalone-decoder"
+            env -i ./funcgraph-raw-decode trace.dat > decoded.txt
+            grep -q read_value decoded.txt
           )
-          mv "$preview_dir/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz.sha256" "$preview_dir/SHA256SUMS-desktop-linux_x86_64"
           ks="$PWD/build/kernelshark"
           cmake -S integrations/kernelshark -B "$ks/plugin" -DFG_KERNELSHARK_SMOKE=ON \
             -DKERNELSHARK_SOURCE="$PWD/third_party/kernel-shark" \
             -DKERNELSHARK_GENERATED_DIR="$ks/src" -DKERNELSHARK_LIBRARY_DIR="$ks/lib"
           cmake --build "$ks/plugin" --parallel 2 --target model-smoke calltree-smoke range-analysis-smoke
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+            "$ks/lib/plugin-funcgraph.so" "$preview_dir/FuncGraph-Desktop-Preview/Demo/events-browsing.dat" \
+            --documented-events-interval
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/trace-reader.dat").write_bytes(container(args=False, dense_pages=2, dense_cpus=2, dense_interleaved=True))'
           "$ks/plugin/model-smoke" "$PWD/build/trace-reader.dat"
           QT_QPA_PLATFORM=offscreen "$ks/plugin/range-analysis-smoke"
@@ -490,6 +509,33 @@ jobs:
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts-$coverage.dat" "--event-counts=$coverage"
           done
           BASH
+      - name: Open the portable desktop archive without system Qt
+        timeout-minutes: 8
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/desktop preview:/archives:ro" \
+            -v "$PWD/trace-cat-hostname-all-options.dat:/recording.dat:ro" \
+            -v "$PWD/dist:/python-dist:ro" \
+            -v "$PWD/tests/smoke_desktop_archive.py:/smoke.py:ro" ubuntu:24.04 bash -euc '
+              apt-get -qq update
+              apt-get install -yq --no-install-recommends python3-venv libgl1 libglx-mesa0 \
+                libgl1-mesa-dri libopengl0 xvfb xauth xkb-data fontconfig-config
+              installed=$(dpkg-query -W -f="\${binary:Package}\t\${db:Status-Status}\n")
+              if grep -E "^(libqt5|libtrace(cmd|event|fs))[^[:space:]]*[[:space:]]+installed$" <<< "$installed"; then
+                echo "Unexpected system Qt or trace libraries in the portable-runtime test" >&2
+                exit 1
+              fi
+              (cd /archives; sha256sum -c ./*.sha256)
+              mkdir "/tmp/relocated desktop"
+              cd "/tmp/relocated desktop"
+              tar -xf /archives/*.tar.gz
+              install -m644 /recording.dat "saved recording.dat"
+              install -m644 /python-dist/*-py3-none-any.whl .
+              runuser -u nobody -- timeout --kill-after=5s 120s \
+                xvfb-run -a python3 /smoke.py FuncGraph-Desktop-Preview "saved recording.dat" \
+                --wheel ./*-py3-none-any.whl
+            '
+          mv "$RUNNER_TEMP/desktop preview/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz.sha256" \
+            "$RUNNER_TEMP/desktop preview/SHA256SUMS-desktop-linux_x86_64"
       - name: Upload the tested desktop preview
         uses: actions/upload-artifact@v4
         with:
@@ -500,6 +546,7 @@ jobs:
           if-no-files-found: error
 
   uftrace:
+    needs: raw
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -541,10 +588,22 @@ jobs:
           bash tests/ci.sh python -m unittest test_uftrace_build test_uftrace_export test_uftrace_dist
           test_uftrace_runtime test_uftrace_argument_names test_uftrace_strings
           test_uftrace_callers test_uftrace_details -v
-      - name: Build the platform wheel with recorder, libraries, license and patched source
+      - name: Download the tested desktop runtime
+        if: matrix.arch == 'x86_64'
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-linux_x86_64-dist
+          path: ${{ runner.temp }}/desktop-wheel
+      - name: Build the platform wheel with the recorder and the x86_64 desktop runtime
         env:
           FG_UFTRACE_PREFIX: ${{ github.workspace }}/build/uftrace-${{ matrix.arch }}
         run: |
+          if [ '${{ matrix.arch }}' = x86_64 ]; then
+            desktop="$RUNNER_TEMP/desktop-wheel"
+            (cd "$desktop"; sha256sum -c SHA256SUMS-desktop-linux_x86_64)
+            tar -xzf "$desktop/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz" -C "$desktop"
+            export FG_DESKTOP_PACKAGE="$desktop/FuncGraph-Desktop-Preview"
+          fi
           python -m build --wheel --outdir native-dist
           python -m twine check native-dist/*.whl
       - name: Test installed native wheel without its original build prefix
@@ -561,6 +620,28 @@ jobs:
             "$virtualenv/bin/python" -m pip install "${package}[all]"
           done
           "$virtualenv/bin/python" -I "$workspace/tests/smoke_installed.py" --with-uftrace --with-extras
+      - name: Open a recording directly from the installed wheel without system Qt
+        if: matrix.arch == 'x86_64'
+        timeout-minutes: 8
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/desktop-wheel:/desktop:ro" \
+            -v "$PWD/trace-cat-hostname-all-options.dat:/recording.dat:ro" \
+            -v "$PWD/native-dist:/wheels:ro" \
+            -v "$PWD/tests/smoke_desktop_archive.py:/smoke.py:ro" ubuntu:22.04 bash -euc '
+              apt-get -qq update
+              apt-get install -yq --no-install-recommends python3-venv libgl1 libglx-mesa0 \
+                libgl1-mesa-dri libopengl0 xvfb xauth xkb-data fontconfig-config
+              installed=$(dpkg-query -W -f="\${binary:Package}\t\${db:Status-Status}\n")
+              if grep -E "^(libqt5|libtrace(cmd|event|fs))[^[:space:]]*[[:space:]]+installed$" <<< "$installed"; then
+                echo "Unexpected system Qt or trace libraries in the wheel runtime test" >&2
+                exit 1
+              fi
+              mkdir "/tmp/recording directory"
+              install -m644 /recording.dat "/tmp/recording directory/saved recording.dat"
+              runuser -u nobody -- timeout --kill-after=5s 120s xvfb-run -a python3 /smoke.py \
+                /desktop/FuncGraph-Desktop-Preview "/tmp/recording directory/saved recording.dat" \
+                --wheel /wheels/*-py3-none-linux_x86_64.whl --wheel-has-desktop
+            '
       - name: Export the corresponding source attachment
         if: matrix.arch == 'x86_64'
         run: |

@@ -1,11 +1,13 @@
 """Report-bound saved views, transfer validation and browser interaction."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 
@@ -343,6 +345,179 @@ class TimelineSavedViewsTest(unittest.TestCase):
         self.assertIsNone(self.page.evaluate('window.savedViewXss'))
         self.assertNotIn('cols', exported)
 
+    def test_documented_handoff_restores_the_call_without_changing_recipient_display_limits(self):
+        sample = (ROOT / 'sample.html').as_uri()
+        self.page.goto(sample)
+        self.page.get_by_role('button', name='Timeline', exact=True).click()
+        search = self.page.locator('.tl-search')
+        search.fill('^udp_recvmsg$')
+        for count in ('1 / 2 calls', '2 / 2 calls'):
+            search.press('Enter')
+            self.page.locator('.tl-count').get_by_text(count, exact=True).wait_for()
+        name = 'Second udp_recvmsg'
+        self.save(name)
+        self.page.get_by_text('Import / export', exact=True).click()
+        with self.page.expect_download() as download:
+            self.page.get_by_role('button', name='Export views', exact=True).click()
+        exported = Path(download.value.path())
+
+        with self.browser.new_context(viewport={'width': 1400, 'height': 860}) as receiver:
+            page = receiver.new_page()
+            page.set_default_timeout(6000)
+            page.on('pageerror', lambda error: self.errors.append(str(error)))
+            page.goto(sample)
+            page.get_by_role('button', name='Timeline', exact=True).click()
+            helpers.open_timeline_tools(page)
+            depth = page.get_by_label('Call depth', exact=True)
+            cpu = page.get_by_label('Show calls and waits on', exact=True)
+            depth.select_option(label='Through depth 1')
+            cpu.select_option(label='CPU 6')
+            helpers.click_timeline_tool(page, '[data-act=saved-views]')
+            page.get_by_text('No saved views yet.', exact=False).wait_for()
+            page.get_by_text('Import / export', exact=True).click()
+            page.locator('[data-saved-file]').set_input_files(exported)
+            page.get_by_role('button', name=name, exact=True).click()
+            self.assertEqual(depth.input_value(), '1')
+            self.assertEqual(cpu.input_value(), '6')
+            returned = page.locator('.tl-detail').get_by_role('button', name='line 727', exact=True)
+            returned.wait_for(state='visible')
+            page.locator('.tl-count').get_by_text('0 calls', exact=True).wait_for()
+            helpers.open_timeline_tools(page)
+            depth.select_option(label='All levels')
+            page.locator('[data-act=options]').click()
+            page.locator('.tl-count').get_by_text('2 / 2 calls', exact=True).wait_for()
+            returned.click()
+            self.assertIn('ret=-11', page.locator('#L727').inner_text())
+
+    def test_viewer_restart_keeps_views_at_the_same_port_and_import_recovers_at_a_new_port(self):
+        @contextmanager
+        def serve(port=0):
+            with create_server(Path(self.kernel.dir) / 'sidecar', port) as server:
+                worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
+                worker.start()
+                try:
+                    yield server
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=5)
+
+        def visit(url):
+            self.page.goto(url)
+            self.page.evaluate("async () => { await fgSwitchView('timeline'); }")
+            self.page.locator('.tl-canvas').wait_for()
+
+        name = 'Restart checkpoint'
+        with serve() as original:
+            original_port, original_url = original.server_port, original.url
+            visit(original_url)
+            self.page.evaluate("fgView('timeline').probe().select(0)")
+            payload = self.save(name, 'Check the selected call after restarting')
+            self.page.get_by_text('Import / export', exact=True).click()
+            with self.page.expect_download() as download:
+                self.page.get_by_role('button', name='Export views', exact=True).click()
+            exported = Path(download.value.path()).read_bytes()
+            self.assertEqual(json.loads(exported), payload)
+
+        with serve(original_port) as restarted:
+            self.assertNotEqual(restarted.url, original_url)
+            self.assertEqual(self.page.request.get(original_url).status, 404)
+            visit(restarted.url)
+            self.open_views()
+            self.page.get_by_role('button', name=name, exact=True).wait_for()
+            self.assertEqual(self.payload(), payload)
+
+        self.assertNotEqual(self.server.server_port, original_port)
+        self.open_report(http=True)
+        self.open_views()
+        self.page.get_by_text('No saved views yet.', exact=False).wait_for()
+        self.assertIsNone(self.payload())
+        selected = "fgView('timeline').probe().sel()"
+        self.assertEqual(self.page.evaluate(selected), -1)
+        self.import_payload(exported)
+        self.assertEqual(self.page.evaluate(selected), -1)
+        self.page.get_by_role('button', name=name, exact=True).click()
+        self.page.wait_for_function("fgView('timeline').probe().sel() === 0")
+        self.assertEqual(self.payload(), payload)
+        self.assertEqual(self.page.evaluate("fgView('timeline').probe().view()"), payload['views'][0]['state']['view'])
+
+    def test_saved_views_can_be_exported_and_restored_when_storage_writes_fail(self):
+        self.context.add_init_script('''
+            const writeStorage = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+                if (this === localStorage && key.startsWith('fgTl.savedViews.')) {
+                    throw new DOMException('Quota exceeded', 'QuotaExceededError');
+                }
+                return writeStorage.call(this, key, value);
+            };
+        ''')
+        self.open_report(http=True)
+        name, note = 'Tab-only checkpoint', 'Verify the selected call'
+        warning = 'Browser storage is unavailable or full. Views stay in this tab only; export them to keep a copy.'
+        self.page.evaluate("fgView('timeline').probe().select(0)")
+        self.assertIsNone(self.save(name, note))
+        self.page.get_by_text(warning, exact=True).wait_for()
+
+        self.page.get_by_text('Import / export', exact=True).click()
+        with self.page.expect_download() as download:
+            self.page.get_by_role('button', name='Export views', exact=True).click()
+        exported = Path(download.value.path()).read_bytes()
+        [entry] = json.loads(exported)['views']
+        self.assertEqual((entry['name'], entry['note'], entry['state']['selected']), (name, note, 0))
+
+        self.open_report(http=True)
+        self.open_views()
+        self.page.get_by_text('No saved views yet.', exact=False).wait_for()
+        self.import_payload(exported)
+        self.page.get_by_text(warning, exact=True).wait_for()
+        self.assertIsNone(self.payload())
+        self.assertEqual(self.page.evaluate("fgView('timeline').probe().sel()"), -1)
+        self.page.get_by_role('button', name=name, exact=True).click()
+        self.page.wait_for_function("fgView('timeline').probe().sel() === 0")
+
+    def test_documented_saved_view_conflict_exports_snapshot_then_retries_on_reload(self):
+        self.open_report(http=True)
+        baseline = self.save('Shared baseline')
+        selected = "fgView('timeline').probe().select(0)"
+        self.close_views()
+        self.page.evaluate(selected)
+        self.open_views()
+        self.page.locator('input[name=name]').fill('Unwritten checkpoint')
+        self.page.get_by_text('Add a note (optional)', exact=True).click()
+        note = 'Verify the return value before sharing'
+        self.page.locator('.tl-saved-views textarea').fill(note)
+
+        other = self.context.new_page()
+        other.on('pageerror', lambda error: self.errors.append(str(error)))
+        other.goto(self.base)
+        other.evaluate("async () => { await fgSwitchView('timeline'); }")
+        helpers.click_timeline_tool(other, '[data-act=saved-views]')
+        other.locator('input[name=name]').fill('Saved in the other tab')
+        other.get_by_role('button', name='Save current view', exact=True).click()
+        other.get_by_role('button', name='Saved in the other tab', exact=True).wait_for()
+
+        self.page.get_by_role('button', name='Save current view', exact=True).click()
+        self.assertIn('Saved views changed in another tab', self.page.locator('[data-saved-status]').inner_text())
+        self.assertEqual(self.page.locator('input[name=name]').input_value(), 'Unwritten checkpoint')
+        self.assertEqual(self.page.locator('.tl-saved-views textarea').input_value(), note)
+        newer = self.payload()
+        self.assertEqual([entry['name'] for entry in newer['views']], ['Shared baseline', 'Saved in the other tab'])
+
+        self.page.get_by_text('Import / export', exact=True).click()
+        with self.page.expect_download() as download:
+            self.page.get_by_role('button', name='Export views', exact=True).click()
+        self.assertEqual(json.loads(Path(download.value.path()).read_bytes()), baseline)
+        self.assertEqual(self.payload(), newer)
+
+        self.page.reload()
+        self.page.evaluate("async () => { await fgSwitchView('timeline'); }")
+        self.page.locator('.tl-canvas').wait_for()
+        self.page.evaluate(selected)
+        updated = self.save('Unwritten checkpoint', note)
+        self.assertEqual(updated['views'][:2], newer['views'])
+        self.assertEqual(updated['views'][2]['name'], 'Unwritten checkpoint')
+        self.assertEqual(updated['views'][2]['note'], note)
+        self.assertEqual(updated['views'][2]['state']['selected'], 0)
+
     def test_mismatched_malformed_oversized_and_invalid_imports_are_atomic(self):
         self.open_report(); original = self.save()
         for change in ('report', 'index', 'malformed', 'oversized'):
@@ -463,23 +638,62 @@ class TimelineSavedViewsTest(unittest.TestCase):
         self.assertEqual(self.page.evaluate('fgView("timeline").probe().sel()'), -1)
 
     def test_sidecar_filter_failure_retains_position_and_can_retry_without_mounting_text(self):
-        self.open_report('sidecar/', True)
-        original = self.page.evaluate('fgView("timeline").probe().view()')
-        payload = self.save('Retry filtered view')
-        payload['views'][0]['name'] = 'Needs full index'
-        payload['views'][0]['state']['filter'] = 'func:read'
-        self.import_payload(payload)
-        self.page.route('**/text-index.json', lambda route: route.abort())
-        self.page.get_by_role('button', name='Needs full index', exact=True).click()
-        self.page.wait_for_function('() => document.querySelector("[data-saved-status]").textContent.includes("could not be applied")')
-        self.assertEqual(self.page.evaluate('fgView("timeline").probe().view()'), original)
-        self.assertEqual(self.page.evaluate('fgFilterState.text'), '')
-        self.assertEqual(self.page.locator('#content .line-container').count(), 0)
-        self.page.unroute('**/text-index.json')
-        self.page.get_by_role('button', name='Needs full index', exact=True).click()
-        self.page.wait_for_function('() => !document.querySelector(".tl-saved-views").open')
-        self.assertEqual(self.page.evaluate('fgFilterState.text'), 'func:read')
-        self.assertEqual(self.page.locator('#content .line-container').count(), 0)
+        self.open_report()
+        helpers.open_timeline_tools(self.page)
+        query = self.page.locator('.tl-ftext')
+        query.fill('func:read')
+        query.press('Enter')
+        self.page.wait_for_function('() => fgFilterState.text === "func:read" && !fgFilterProgress')
+        self.page.evaluate('''() => {
+            const probe = fgView('timeline').probe();
+            probe.select(1); probe.zoomTo(probe.sStart[1], probe.sEnd[1], 1);
+        }''')
+        name = 'Read calls'
+        saved = self.save(name)['views'][0]['state']
+        self.page.get_by_text('Import / export', exact=True).click()
+        with self.page.expect_download() as download:
+            self.page.get_by_role('button', name='Export views', exact=True).click()
+        exported = Path(download.value.path())
+
+        with tempfile.TemporaryDirectory(prefix='fg-missing-handoff-index-') as directory:
+            report = Path(directory) / 'received.report'
+            shutil.copytree(Path(self.kernel.dir) / 'sidecar', report)
+            index, = report.glob('data-*/text-index.json')
+            backup = index.rename(Path(directory) / index.name)
+            with create_server(report) as server:
+                worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
+                worker.start()
+                try:
+                    self.page.goto(server.url)
+                    self.page.evaluate("async () => { await fgSwitchView('timeline'); }")
+                    self.page.locator('.tl-canvas').wait_for()
+                    view = 'fgView("timeline").probe().view()'
+                    selection = 'fgView("timeline").probe().sel()'
+                    original = self.page.evaluate(view)
+                    self.open_views()
+                    self.page.get_by_text('Import / export', exact=True).click()
+                    self.page.locator('[data-saved-file]').set_input_files(exported)
+                    self.page.get_by_text('Imported 1 view; existing views were kept.', exact=True).wait_for()
+                    self.assertEqual(self.page.evaluate(selection), -1)
+                    view_button = self.page.get_by_role('button', name=name, exact=True)
+                    view_button.click()
+                    self.page.get_by_text('The saved filter could not be applied.', exact=False).wait_for()
+                    self.assertIn('text-index.json (HTTP 404)', self.page.evaluate('fgFilterProgress.message'))
+                    self.assertEqual(self.page.evaluate(view), original)
+                    self.assertEqual(self.page.evaluate(selection), -1)
+                    self.assertEqual(self.page.evaluate('fgFilterState.text'), '')
+                    self.assertEqual(self.page.locator('#content .line-container').count(), 0)
+
+                    backup.rename(index)
+                    view_button.click()
+                    self.page.get_by_role('dialog', name='Saved views', exact=True).wait_for(state='hidden')
+                    self.assertEqual(self.page.evaluate(view), saved['view'])
+                    self.assertEqual(self.page.evaluate(selection), saved['selected'])
+                    self.assertEqual(self.page.evaluate('fgFilterState.text'), 'func:read')
+                    self.assertEqual(self.page.locator('#content .line-container').count(), 0)
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=5)
 
     def test_cancelled_sidecar_restore_does_not_apply_late_results(self):
         self.open_report('sidecar/', True)

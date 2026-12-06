@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .constants import PROJECT_DIR
+from .constants import KERNELSHARK_PAYLOAD, PROJECT_DIR
 
 
 MAGIC = b'\x17\x08Dtracing'
@@ -25,10 +25,11 @@ def _helper():
     global _workspace, _executable
     if _executable is not None:
         return _executable
-    bundled = os.path.join(PROJECT_DIR, 'build', 'kernelshark', 'bin', 'funcgraph-raw-decode')
-    if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
-        _executable = bundled
-        return _executable
+    for runtime in (KERNELSHARK_PAYLOAD, os.path.join(PROJECT_DIR, 'build', 'kernelshark')):
+        bundled = os.path.join(runtime, 'bin', 'funcgraph-raw-decode')
+        if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
+            _executable = bundled
+            return _executable
     try:
         subprocess.run(['pkg-config', '--atleast-version=1.5.0', 'libtracecmd'],
                        check=True, capture_output=True)

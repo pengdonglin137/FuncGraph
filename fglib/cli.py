@@ -145,7 +145,7 @@ def build_parser():
     """Command line options."""
     parser = argparse.ArgumentParser(description='Convert ftrace or uftrace output to interactive HTML')
     parser.add_argument('ftrace_file', nargs='*',
-                        help="ftrace output file(s); '-' reads stdin, .gz/.xz/.bz2 are decompressed, "
+                        help="trace file(s); '-' reads uncompressed stdin, .gz/.xz/.lzma/.bz2 files are decompressed, "
                              'several files are merged by timestamp')
     parser.add_argument('--input-format', choices=('auto', 'text', 'raw', 'uftrace'), default='auto',
                         help='Primary input format: auto-detect ftrace text, trace-cmd trace.dat or uftrace JSONL')
@@ -154,7 +154,7 @@ def build_parser():
                         help='Override patched uftrace (default: bundled executable, then uftrace on PATH)')
     parser.add_argument('--user-src', metavar='DIR', help='Embed recorded user source from this local source root')
     parser.add_argument('--raw-instance', metavar='NAME',
-                        help='Select this named trace-cmd buffer instead of the top-level buffer (also for --compare)')
+                        help='Select a named trace-cmd buffer (also for --compare); --raw-instance= restores automatic selection')
     parser.add_argument('--config', metavar='FILE',
                         help='INI file with option defaults (default: ./funcgraph.ini or ~/.config/funcgraph/config.ini)')
     parser.add_argument('--preset', metavar='NAME', help='use the [preset NAME] section of the config file')

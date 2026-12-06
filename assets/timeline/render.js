@@ -192,6 +192,32 @@ function isDim(i) {
     if (range && range.track !== null && range.track !== sTask[i]) return false;
     return false;
 }
+let sliceSearchContext = null;
+function slicePaintOpacity(index) {
+    if (!isDim(index)) return 1;
+    if (!searchHits || textHits || sel < 0 || sTask[sel] !== sTask[index]) return SLICE_DIM_OPACITY;
+    if (sliceSearchContext?.selection !== sel) {
+        const ancestors = new Set();
+        for (let parent = sParent[sel]; parent >= 0 && !ancestors.has(parent); parent = sParent[parent]) ancestors.add(parent);
+        sliceSearchContext = { selection: sel, ancestors, descendants: new Map([[sel, true]]) };
+    }
+    const { ancestors, descendants } = sliceSearchContext;
+    if (ancestors.has(index)) return 0.8;
+    if (sStart[index] > sEnd[sel] || sEnd[index] < sStart[sel]) return SLICE_DIM_OPACITY;
+    if (descendants.size >= 4096) {
+        descendants.clear();
+        descendants.set(sel, true);
+    }
+    const path = [];
+    let node = index, remaining = 128;
+    while (node >= 0 && !descendants.has(node) && remaining-- > 0) {
+        path.push(node);
+        node = sParent[node];
+    }
+    const related = descendants.get(node) === true;
+    if (node < 0 || descendants.has(node)) for (const visited of path) descendants.set(visited, related);
+    return related ? 0.8 : SLICE_DIM_OPACITY;
+}
 function denseSummary(row, first, end) {
     const count = end - first, state = matchingState();
     if (!state) return { index: row[first], count, matches: count };
@@ -516,9 +542,20 @@ function drawCursor() {
         }
         if (updateRangeOverlay) renderRangeOverlay();
         if (rangePick || !elRangeAnchor.hidden) renderRangeAnchor();
+        renderWaitPlayhead();
         renderCursor();
         if (hover) renderHoverTip(hover);
     });
+}
+function renderWaitPlayhead() {
+    const step = waitReplay?.steps[waitReplay.position];
+    const offset = step?.time == null ? -1 : (step.time - view.s) * W / (view.e - view.s);
+    const hidden = offset < 0 || offset >= W || !H || !ov.off || !displayWait(waitReplay.off) || TRACKS[waitReplay.off[0]].hidden;
+    if (elWaitPlayhead.hidden !== hidden) elWaitPlayhead.hidden = hidden;
+    if (!hidden) {
+        const transform = 'translateX(' + Math.min(W - 1, Math.round(offset)) + 'px)';
+        if (elWaitPlayhead.style.transform !== transform) elWaitPlayhead.style.transform = transform;
+    }
 }
 function renderRangeAnchor() {
     const start = rangePick?.start;
@@ -791,9 +828,9 @@ function drawTrack(t, y, vs, ve, k) {
     }
     if (ov.off && t.off.length) {
         drawOffTrack(t, top, vs, ve, k);
-        const selectedWait = AN.kind === 'wait' && (AN.locatedWait || (AN.waitPhase && AN.off));
+        const selectedWait = AN.kind === 'wait' && (waitReplay?.off || AN.locatedWait || (AN.waitPhase && AN.off));
         if (selectedWait && selectedWait[0] === t.id && displayWait(selectedWait)) {
-            const bounds = AN.locatedWait ? {start: selectedWait[1], end: selectedWait[2]} : waitPhaseBounds(selectedWait, AN.waitPhase);
+            const bounds = waitReplay || AN.locatedWait ? {start: selectedWait[1], end: selectedWait[2]} : waitPhaseBounds(selectedWait, AN.waitPhase);
             const rowTop = top + offRow(selectedWait) * ROW;
             if (bounds && bounds.start <= ve && bounds.end >= vs && rowTop > -ROW && rowTop <= H) {
                 const left = Math.max(-2, (bounds.start - vs) * k), right = Math.min(W + 2, (bounds.end - vs) * k);
@@ -1164,10 +1201,9 @@ function drawSlice(i, x0, x1, y, h, labels, previousOpacity) {
     const w = cx1 - cx0;
     const ww = w > 3 ? w - 1 : w;
     const st = sliceStyle(i);
-    const dim = isDim(i);
     const f = sFlags[i];
     const inlineFrame = i >= N && !isGhost(i);
-    const opacity = dim ? SLICE_DIM_OPACITY : 1;
+    const opacity = slicePaintOpacity(i);
     if (opacity !== previousOpacity) ctx.globalAlpha = opacity;
     ctx.fillStyle = st[0];
     ctx.fillRect(cx0, y, ww, h);
@@ -1209,26 +1245,28 @@ function drawSlice(i, x0, x1, y, h, labels, previousOpacity) {
         ctx.fillStyle = P.rs;
         ctx.beginPath(); ctx.moveTo(cx0 + ww - 6, y); ctx.lineTo(cx0 + ww, y); ctx.lineTo(cx0 + ww, y + 6); ctx.closePath(); ctx.fill();
     }
-    if (labels && w > 26) {
+    const labelLeft = Math.max(0, cx0), labelWidth = Math.min(W, cx0 + ww) - labelLeft;
+    if (labels && labelWidth > 26) {
         const nm = sliceLabel(i);
         let txt = i >= N && isGhost(i) ? (nm === '?' ? 'untraced frame' : 'untraced ' + nm) : nm;
         if (ov.err && eRole[i] === 0 && (showMinor || !CHAINS[eChain[i]][6])) { const en = errName(eErr[i]); txt += ' = ' + (en || eErr[i]); }
         const padding = inlineFrame ? INLINE_STYLE.padding : 4;
-        const labelInset = inlineFrame && w - 2 * padding >= INLINE_STYLE.tagInset + 6 * charW ? INLINE_STYLE.tagInset : 0;
+        const labelInset = inlineFrame && labelWidth - 2 * padding >= INLINE_STYLE.tagInset + 6 * charW ? INLINE_STYLE.tagInset : 0;
         ctx.textBaseline = 'middle';
         if (labelInset) {
             ctx.font = FONT_INLINE; ctx.fillStyle = P.inlineTag;
-            ctx.fillText(INLINE_STYLE.tag, Math.max(cx0, 0) + padding, y + h / 2 + 0.5);
+            ctx.fillText(INLINE_STYLE.tag, labelLeft + padding, y + h / 2 + 0.5, labelInset - padding);
             ctx.font = FONT;
         }
-        const maxc = Math.floor((w - 2 * padding - labelInset) / charW);
+        const available = labelWidth - 2 * padding - labelInset;
+        const maxc = Math.floor(available / charW);
         if (maxc >= 3) {
             if (txt.length > maxc) txt = txt.slice(0, maxc - 1) + '…';
             ctx.fillStyle = st[1];
-            ctx.fillText(txt, Math.max(cx0, 0) + padding + labelInset, y + h / 2 + 0.5);
+            ctx.fillText(txt, labelLeft + padding + labelInset, y + h / 2 + 0.5, available);
         }
     }
-    if (dim) ctx.globalAlpha = 1;
+    if (opacity !== 1) ctx.globalAlpha = 1;
     if (i === sel) { ctx.strokeStyle = P.sel; ctx.lineWidth = 2; ctx.strokeRect(cx0 + 1, y + 1, Math.max(1, ww - 2), h - 2); }
     else if (i === hov) { ctx.strokeStyle = P.hov; ctx.lineWidth = 1; ctx.strokeRect(cx0 + 0.5, y + 0.5, Math.max(1, ww - 1), h - 1); }
 }

@@ -7,6 +7,7 @@ import platform
 import queue
 import re
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -352,6 +353,25 @@ class InstalledPackageTest(unittest.TestCase):
         self.run_command(self.executable('fgreport'), '-P', '-o', str(output),
                          str(ROOT / 'tests' / 'data' / 'pi4_sched.txt'))
         self.assertIn('id="tlData"', output.read_text(encoding='utf-8'))
+
+    def test_readme_sample_report_with_installed_wheel(self):
+        readmes = [(ROOT / filename).read_text(encoding='utf-8') for filename in ('README.md', 'README.cn.md')]
+        download_url = 'https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt'
+        recipes = []
+        for readme in readmes:
+            self.assertIn(f']({download_url})', readme)
+            self.assertIn(f'curl -fL -o sample_io.txt {download_url}', readme)
+            recipe, = re.findall(r'^fgreport .* -o sample-report\.html .*$', readme, re.M)
+            recipes.append(recipe)
+        self.assertEqual(*recipes)
+        recipe = recipes[0]
+        launcher, *args = shlex.split(recipe)
+        shutil.copyfile(ROOT / 'samples/sample_io.txt', Path(self.tmp.name, 'sample_io.txt'))
+        self.run_command(self.executable(launcher), *args)
+        report = Path(self.tmp.name, 'sample-report.html').read_text(encoding='utf-8')
+        model = json.loads(re.search(r'<script[^>]+id="tlData"[^>]*>(.*?)</script>', report, re.S).group(1))
+        names = [model['strings'][index] for index in model['cols']['name']]
+        self.assertEqual(names.count('__x64_sys_sendto'), 1)
 
     def test_auto_directory_modes_from_installed_commands(self):
         trace = str(ROOT / 'tests' / 'data' / 'pi4_sched.txt')

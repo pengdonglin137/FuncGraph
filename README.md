@@ -14,9 +14,10 @@ Turn Linux ftrace and uftrace recordings into interactive HTML you can open offl
 **Choose a starting point:**
 
 - **Record your first trace:** [Install](#install), then follow the [quick start](#quick-start) to capture, generate a report, and inspect a call.
-- **Already have a trace:** [Skip capture and generate a report](#already-have-a-trace-generate-a-report-directly).
-- **Just want to see it:** Open the [live mixed report](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html) and select `dispatch_datagram` to inspect its arguments and caller site. No installation needed; there's also a [kernel-only report](https://pengdonglin137.github.io/FuncGraph/sample.html).
+- **Already have a file:** [Open a report or generate one from a trace](#already-have-a-trace-generate-a-report-directly).
+- **Just want to see it:** [Follow one UDP send](docs/examples.md#follow-a-udp-send-from-user-to-kernel) from its arguments to the original trace, or [open the mixed report directly](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html). No installation needed.
 - **Prefer a desktop viewer:** [Try the KernelShark preview](#try-the-kernelshark-desktop-preview) on Linux x86_64, with a bundled recording or your own `trace.dat`.
+- **Something isn't working:** [Start with the error or symptom](#troubleshoot-by-error-or-symptom) without reading the full guide.
 
 [![Mixed user/kernel Timeline with recorded arguments and source](sample_mixed.png)](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html)
 
@@ -25,72 +26,144 @@ Turn Linux ftrace and uftrace recordings into interactive HTML you can open offl
 For the command-line tools, use Python **3.8+**. Download a wheel from [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest), not PyPI. Pick one for your task:
 
 - **Read ftrace text or exported FuncGraph JSONL, or capture kernel calls:** Use `py3-none-any.whl`. Capturing kernel calls also needs Linux tracefs and root on the target; opening a report does not.
-- **Capture user or mixed calls, or open a uftrace recording directory:** Run `uname -m` on the machine that will run uftrace, then choose `linux_x86_64.whl` or `linux_aarch64.whl`. Both bundle patched uftrace. A `.dat` container instead needs the [raw decoder](docs/raw-input.md) for HTML conversion.
+- **Capture user or mixed calls, or open an uftrace recording directory:** Run `uname -sm` on the machine that will run uftrace. Confirm it runs Linux, then choose `linux_x86_64.whl` or `linux_aarch64.whl` for its architecture. Both bundle patched uftrace; you don't need it to read exported JSONL.
+- **Convert a trace-cmd `.dat` to HTML:** No desktop is required. Use a [compatible bundled decoder](docs/raw-input.md#optional-dependencies) or the universal wheel with local trace libraries. If Ubuntu 22.04 reports `GLIBC_… not found`, follow the [local conversion steps](docs/raw-input.md#convert-to-html-on-ubuntu-2204-without-the-desktop).
 
-For example, install the portable wheel. Replace `<version>` with the version in the file you downloaded:
+**Only want KernelShark?** Skip wheel installation and use the [standalone desktop archive](#try-the-kernelshark-desktop-preview). If you already have a wheel, [check whether it includes the desktop](integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容) before relying on `fgreport kernelshark`.
+
+From the download directory, install from Bash into a virtual environment without `sudo`. Replace `<version>` with the version in the downloaded filename, or use the full filename of your platform wheel. If `$HOME` contains spaces, set `venv` to a writable absolute path without spaces so `fgreport` can start directly:
 
 ```bash
-python3 -m pip install './funcgraph-<version>-py3-none-any.whl'
-fgreport --help
+venv="$HOME/.venvs/funcgraph"
+python3 -m venv "$venv" &&
+  "$venv/bin/python" -m pip install './funcgraph-<version>-py3-none-any.whl' &&
+  "$venv/bin/fgreport" --help &&
+  source "$venv/bin/activate" &&
+  command -v fgreport
 ```
 
-Add `[all]` after the wheel filename inside the quotes for fast symbol lookup and source highlighting. See [package selection and requirements](docs/capture.md#choose-a-package-and-capture-mode) for platform libraries and recorder overrides.
+If `venv` reports that `ensurepip` is missing, install `python3-venv` on Ubuntu/Debian and retry. If pip reports `externally-managed-environment`, check whether you're using the system Python; don't bypass it with `sudo pip` or `--break-system-packages`. Activate the environment again in a new terminal. If `command -v fgreport` doesn't show `$HOME/.venvs/funcgraph/bin/fgreport`, [check which command is running](docs/guide.en.md#check-which-command-is-running) before proceeding.
+
+Add `[all]` after the wheel filename inside the quotes for fast symbol lookup and source highlighting. This installs only optional Python dependencies, not the `.dat` decoder libraries or KernelShark. See [package selection and requirements](docs/capture.md#choose-a-package-and-capture-mode) for platform libraries and recorder overrides.
+
+No network on the analysis machine? [Verify and install the wheel offline](docs/guide.en.md#install-a-wheel-on-an-offline-analysis-machine).
+
+**Try the installed wheel without recording anything.** Activate the virtual environment, then run this in Bash. No checkout is needed. It copies [the raw `sample_io.txt` file](https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt) if it is already in your current directory, or downloads it with `curl` otherwise. Each run keeps the sample and report in a new directory without replacing older files:
+
+```bash
+(
+  set -e
+  work=$(mktemp -d "$PWD/funcgraph-sample.XXXXXX")
+  if [ -f sample_io.txt ]; then
+    cp -- sample_io.txt "$work/sample_io.txt"
+  else
+    curl -fL -o "$work/sample_io.txt" https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt
+  fi
+  cd -- "$work"
+  if ! grep -Fxq '# tracer: function_graph' sample_io.txt; then
+    printf '%s\n' 'Expected the raw function_graph sample, not a web page.' >&2
+    exit 1
+  fi
+  funcgraph --no-config --timeline --filter --report-mode single --output sample-report.html sample_io.txt
+  printf 'Report: %s\n' "$work/sample-report.html"
+)
+```
+
+Only after the command succeeds, open the file named on the final `Report:` line. In **Timeline → Find function**, enter `^__x64_sys_sendto$` and press Enter: you should find one matching call. No kernel image, capture permissions, or local FuncGraph configuration is needed. If the check rejects the sample, download it again from the raw link, not the GitHub file preview page.
 
 ### Try the KernelShark desktop preview
 
-The release preview is built and tested on **Ubuntu 24.04 x86_64**. It is not a portable build for all x86_64 Linux systems; Ubuntu 22.04 cannot launch this build. Check the [desktop runtime and alternatives](integrations/kernelshark/preview-guide.en.md#before-you-start) before downloading.
+Run `uname -sm` on the machine that will **open** the trace, not where you recorded it. If it says `Linux x86_64`, [download the standalone desktop archive](https://github.com/pengdonglin137/FuncGraph/releases/latest/download/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz) (`FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`). The demo needs no wheel, checkout, compiler, or recording permissions. For checksums and other versions, use [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases) and [verify the selected download](integrations/kernelshark/preview-guide.en.md#verify-the-desktop-download).
 
-Download `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest). It is a viewer with demos, not a Python wheel. With the runtime installed, no checkout, compiler, or recording permission is needed for the demo.
+Check the requirements of your download. **The v0.9.14 desktop archive targets Ubuntu 24.04 x86_64 with system Qt; it does not run on Ubuntu 22.04.** The portable build targets both Ubuntu versions and still needs Python 3 and a compatible graphics stack. [Check whether your archive bundles Qt](integrations/kernelshark/preview-guide.en.md#check-whether-your-archive-bundles-qt), or [use a browser report](#already-have-a-trace-generate-a-report-directly) on a machine that cannot run the desktop app.
+
+Run this in the download directory. When upgrading or retrying, set `install_dir` to a directory name that doesn't exist yet so you don't overwrite an extracted version:
 
 ```bash
-tar -xzf FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
-cd FuncGraph-Desktop-Preview
-./start
+install_dir=desktop-preview
+mkdir -- "$install_dir" &&
+  tar -xzf FuncGraph-Desktop-Preview-linux-x86_64.tar.gz -C "$install_dir" &&
+  cd -- "$install_dir/FuncGraph-Desktop-Preview" &&
+  ./start
 ```
 
-Use `./start /path/to/trace.dat --no-preset` to open a trace-cmd recording. If you only want the bundled demo, `离线交互报告.html` in the archive opens in a browser without the desktop runtime. For Events, inline source, or launch errors, see the [desktop quick-start guide](integrations/kernelshark/preview-guide.en.md). To build locally, see the [build instructions](integrations/kernelshark/README.md#build-the-bundled-ui--构建仓库自带的界面).
+From that same directory, run `./start --no-preset -- "/path/to/trace.dat"` to open your own trace-cmd recording. If you only want the bundled demo, `离线交互报告.html` in the archive opens in a browser without the desktop runtime. For Events, inline source, or launch errors, see the [desktop quick-start guide](integrations/kernelshark/preview-guide.en.md). To build locally, see the [build instructions](integrations/kernelshark/README.md#build-the-bundled-ui--构建仓库自带的界面).
+
+**Seeing `Bundled KernelShark is unavailable`?** The launcher stopped before reading your recording. If you have the standalone archive, run its `./start`; no wheel reinstall is needed. An `x86_64` wheel is not necessarily a desktop wheel. [Check which launcher and package you're using](integrations/kernelshark/README.md#bundled-kernelshark-is-unavailable).
+
+**Already built KernelShark from source?** You don't need the archive. From the FuncGraph checkout root, run `./fgreport kernelshark /path/to/trace.dat`. Keep the `./`: the `fgreport` on `PATH` does not use the current checkout automatically.
 
 ## Quick start
 
 ### Recommended workflow: capture, generate, analyze
 
-**1. Capture:** Start with a short, repeatable command. On a Linux target with
-root access and idle tracefs (`tracing_on=0`), record the kernel calls for `cat /etc/hostname` to `kernel.txt`.
-Kernel capture is the default, so you don't need `--kernel`.
+**1. Capture and generate:** On a Linux target with root access and idle tracefs (`tracing_on=0`), activate your virtual environment and run this in Bash. Only capture uses `sudo`. Each run uses a fresh directory, so it won't overwrite an earlier recording. Kernel capture is the default; no `--kernel` flag is needed.
 
 ```bash
-sudo "$(command -v fgcapture)" -o kernel.txt -- cat /etc/hostname
+(
+  set -eo pipefail
+  if ! recorder=$(command -v fgcapture) || ! command -v funcgraph >/dev/null; then
+    printf '%s\n' 'fgcapture or funcgraph not found. Install FuncGraph and activate its virtual environment.' >&2
+    exit 127
+  fi
+  work=$(mktemp -d "$PWD/funcgraph-capture.XXXXXX")
+  printf 'Capture directory: %s\n' "$work"
+  sudo "$recorder" -o "$work/kernel.txt" -- cat /etc/hostname 2>&1 | tee "$work/capture.log"
+  funcgraph --no-config --timeline --enable-fold --filter --output "$work/kernel.html" "$work/kernel.txt"
+  printf 'Report: %s\n' "$work/kernel.html"
+)
 ```
 
 To investigate your own program, replace the command after `--` with the workload that reproduces the issue.
 [Choose `--user` or `--mixed`](#capture-user-and-kernel-calls) only when you need user-space calls.
 If the recorder reports active tracing, don't stop another session; use an idle test environment or [replay a sample](#replay-the-included-samples).
 
-**2. Generate:** Read `kernel.txt` with `fgreport`. Viewing call structure doesn't require root, `vmlinux`, or a preset. If you regularly need source for the same kernel, [save a kernel preset](#optional-save-a-kernel-preset).
+**2. Check and open:** The final `Report:` line is printed only if the preceding commands succeed. Open that file in a browser. On a headless target, copy `kernel.html` to a machine with a browser. You don't need `vmlinux` or a preset to view call structure; for source navigation, [use a kernel preset](#optional-save-a-kernel-preset) with the same `kernel.txt` without recording again.
 
-```bash
-fgreport --open kernel.txt
-```
+If the example reports a missing command, [check the installation](#install) and activate the virtual environment before retrying. If it prints `Capture directory:` but no `Report:`, look for `capture.log` in that directory. If the recording was saved and only conversion failed, keep `kernel.txt` and retry only conversion. Even if a report was generated, check the log for `command exited with N` and loss warnings. [A successful capture command doesn't establish workload success or rule out lost events](docs/capture.md#check-what-was-saved-after-a-capture-error).
 
-By default, this writes `kernel.html` next to the trace. On a headless target, move the trace to your workstation and generate the report there, or omit `--open` and copy the HTML instead.
-
-**3. Analyze:** Select a call in Timeline and follow its trace-line link into Text for context.
-Try the report's filters before narrowing the report or recording again. Keep the raw trace so you can regenerate reports with different options.
+**3. Analyze:** Select a call in Timeline and follow its trace-line link into Text for context. Try the report's filters before narrowing the report or recording again. Keep the raw trace and log so you can check the result later.
 
 You normally need just two commands: `fgcapture` records raw data; `fgreport` uses the underlying `funcgraph` converter to generate the report. Reuse an existing trace without recording again, or open an existing HTML directly in your browser.
 
 ### Already have a trace? Generate a report directly
 
-Skip capture and use the command for your input below. Without capture access, you can still [replay an included sample](#replay-the-included-samples).
+Skip capture. First check whether you have a **report** or a **recording**:
 
-| Input you have | Open with `fgreport` | Additional requirement |
+- **A self-contained HTML report:** Open it in your browser without installing FuncGraph. If you only received one HTML file and it says **Sidecar data needs HTTP**, ask for the complete report directory. Opening the file with `fgview` cannot supply the missing data.
+- **A report directory containing `index.html`:** Keep the entire directory and run `fgview capture.report --open`. Replace `capture.report` with the actual directory, not `index.html`. If you're unsure whether it works offline, [check the HTML entry point](docs/viewer.md#identify-the-format-without-the-generation-log).
+- **A sidecar archive from a colleague:** [Verify and extract the trusted archive](docs/examples.md#share-and-reopen-a-sidecar), then pass the directory that directly contains `index.html` to `fgview`, not the archive itself.
+
+For a **recording**, identify the tool that produced it. If you don't know, [check the file header](#identify-an-unfamiliar-recording) rather than guessing from `.dat` or `.jsonl`. With FuncGraph installed, run the matching command on the analysis machine as a regular user:
+
+| Recording you have | Generate `trace.html` | Additional requirement |
 | --- | --- | --- |
-| ftrace `function_graph` text | `fgreport --open trace.txt`; `.gz`, `.xz`, `.bz2`, stdin and multiple files also work. | None for call visualization. |
-| trace-cmd binary container | `fgreport --open trace.dat`; format detection is automatic. | Optional native decoding libraries and a host C compiler; [raw input setup](docs/raw-input.md). Bare `trace_pipe_raw` pages are not standalone inputs. |
-| uftrace recording directory | `fgreport --open --uftrace capture.data`; don't pass the directory as a trace file. | FuncGraph's patched uftrace, selected automatically when bundled. |
-| FuncGraph uftrace JSONL export | `fgreport --open capture.jsonl` | No local uftrace needed; not an arbitrary upstream JSON format. |
+| ftrace `function_graph` text | `funcgraph --no-config --timeline --filter --output trace.html "trace.txt"` | None for viewing calls. You can also use [compressed files and pipes](docs/guide.en.md#compressed-files-and-pipes) or [merge split files from one recording](docs/examples.md#merge-files-from-one-recording). |
+| Binary container from `trace-cmd record` or `fgcapture --raw` | `funcgraph --no-config --timeline --filter --input-format raw --output trace.html "trace.dat"`, or [convert with the desktop archive](integrations/kernelshark/preview-guide.en.md#generate-html-without-starting-the-desktop) | A [wheel with the static decoder](docs/raw-input.md#optional-dependencies) needs no separate decoding libraries; other wheels need native decoder dependencies. If there are no supported events, [check the recording buffer](docs/raw-input.md#select-a-recording-buffer). |
+| Full uftrace recording directory | `funcgraph --no-config --timeline --filter --output trace.html --uftrace "capture.data"` | FuncGraph's patched uftrace, selected automatically when bundled. See [import an existing recording](docs/uftrace.md#open-a-recording-you-already-have). |
+| FuncGraph uftrace JSONL export | `funcgraph --no-config --timeline --filter --input-format uftrace --output trace.html "capture.jsonl"` | No local uftrace needed. If the header or footer is rejected, [check the export](docs/uftrace.md#if-import-fails). To move a recording between machines, [export and verify the JSONL](docs/uftrace.md#move-a-recording-to-a-machine-without-uftrace). |
 
-For `.dat`, you can also [open the original recording in KernelShark](#try-the-kernelshark-desktop-preview) without generating HTML.
+Replace the input path and choose a new output name if `trace.html` already exists. When `funcgraph` exits successfully and prints `Generated interactive visualization: trace.html`, open that file from the directory where you ran the command, then select **Timeline**. `Timeline: … slices` alone [doesn't mean the file was written](docs/viewer.md#confirm-conversion-wrote-a-report). If the analysis machine is headless, copy this HTML file to a machine with a browser.
+
+These commands skip the local config. Once the input opens, use `fgreport` when you want [your usual preset](#optional-save-a-kernel-preset). You can also [open a trace-cmd container directly in KernelShark](#try-the-kernelshark-desktop-preview).
+
+### Identify an unfamiliar recording
+
+If you don't know whether the file is compressed, try `file -- "recording.dat"` with your actual filename. If it identifies a compression format, [check the decompressed header without saving a copy](docs/raw-input.md#check-a-compressed-recordings-header). If you have a gzip-compressed trace-cmd container whose name lacks `.gz`, [generate HTML without renaming it](docs/raw-input.md#convert-a-file-with-the-wrong-suffix-without-renaming-it). For an uncompressed file, use these clues to choose an input from the table:
+
+- **Trace-cmd container:** read the first ten bytes without printing binary to the terminal. If `file` only says `data`, this more specific check can still identify it:
+
+  ```bash
+  od -An -tx1 -N 10 -- "recording.dat"
+  ```
+
+  Replace `recording.dat` with your filename. `17 08 44 74 72 61 63 69 6e 67` identifies a trace-cmd header; it does not prove that the recording is complete or that it contains the events you need.
+- **ftrace text:** if you already know it's text, look for `# tracer: function_graph` when the original header is present. `trace-cmd report -R` field dumps are not this format.
+- **FuncGraph uftrace JSONL:** in a text editor, look for `"type":"metadata"` and schema `funcgraph.uftrace.v1` in the first record (spacing may vary). If you have a directory with `task.txt` and per-task `.dat` files instead, keep the whole directory and use the uftrace directory workflow, not an individual `.dat` file.
+
+**Not recording inputs:** bare `trace_pipe_raw` pages, `perf.data`, Perfetto protobufs, and FuncGraph analysis exports (`--export` JSON/CSV). Renaming them does not convert them. If you have no supported input, [replay an included sample](#replay-the-included-samples).
+
+If a handoff requires the original binary trace-cmd container, [make the conversion command reject other formats](docs/raw-input.md#require-a-binary-recording) so a text export with the same filename cannot be mistaken for the original.
 
 ### Optional: save a kernel preset
 
@@ -102,6 +175,8 @@ fgreport -p target --open kernel.txt
 ```
 
 `init` only saves settings; it doesn't record a trace or generate a report. List presets with `fgreport presets`. Add `--default` to `init` to omit `-p target` on later runs when `FG_PRESET` is unset. For a one-off report, pass options directly instead.
+
+To give each project its own INI without changing your user defaults, see [pin a configuration to a project directory](docs/guide.en.md#pin-a-configuration-to-a-project-directory).
 
 ### Pass options without a preset
 
@@ -138,24 +213,27 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 
 | What do you want to check? | Next step |
 | --- | --- |
+| Missing a tab, or seeing `Text omitted`? | [Check which views were generated](docs/guide.en.md#a-report-tab-is-missing) before capturing again. |
+| Seeing `Timeline: 0 slices` after converting scheduling data? | [Look for task waits and switch events](docs/guide.en.md#read-a-timeline-with-zero-function-slices), not function calls. |
+| Which call should I look at first? | [Find a slow call in a time range](docs/examples.md#find-a-slow-call-in-a-time-range), even if you don't know its name. |
 | Where did the time go? | Follow the [`sendto` timing walkthrough](docs/examples.md#go-from-elapsed-time-to-evidence) to break down elapsed time in **Timeline** and verify the original record in **Text**. |
-| Why did a call fail? | Check recorded arguments, return values and the caller site in call details. Follow the trace-line link to **Text** for context. |
+| Did an error return make the operation fail? | Follow the [`recvfrom` error walkthrough](docs/examples.md#trace-a-return-to-its-caller) to check the kernel return, the user call site, and what the caller did next. |
 | Just one CPU or event type? | Pick CPUs in **Text → Filter → cpu** or pick events from **Event type** (under **More** on phones). The report needs the corresponding records; regenerate older reports to get the controls. |
-| Need a smaller report for one task? | Confirm the scope, then [save a smaller report](#replay-the-included-samples). Keep the original trace: report filters can be cleared, but records omitted before generation can't be restored. Use report filters for uftrace directories and JSONL. |
-| Did a change make a difference? | Record the same workload with the same settings, then run `fgreport -c baseline.txt --open current.txt`. Follow the [Compare walkthrough](docs/examples.md#read-calls-and-durations-in-compare) to check call counts before comparing durations. Don't filter different runs on a single PID. |
+| Only interested in one function or task? | [Compare Find, Filter and trimming](docs/examples.md#choose-between-find-filter-and-trimming). Start in the browser, then save a smaller report once you know what you need. |
+| Did a change make a difference? | [Try the browser-only Compare walkthrough](docs/examples.md#read-calls-and-durations-in-compare) to separate call count from per-call cost. For your own data, record the same workload with the same settings and run `fgreport -c baseline.txt --open current.txt`. Don't filter different runs on a single PID. |
 
 ## Capture user and kernel calls
 
 | What do you need to record? | Mode | Output and requirements |
 | --- | --- | --- |
 | Kernel only, without rebuilding the app | `fgcapture` (default) | Text file; Linux tracefs and root. |
-| System-wide scheduling, or one file for both FuncGraph and KernelShark | `fgcapture --raw` | `trace.dat`; Linux tracefs, root and `trace-cmd` on the capture host. |
+| System-wide scheduling without function calls | `fgcapture --raw` | `trace.dat` for FuncGraph or KernelShark; Linux tracefs, root and `trace-cmd` on the capture host. |
 | User-space calls only | `fgcapture --user` | uftrace directory; application instrumentation and patched uftrace, no root. |
 | User and kernel calls from the same run | `fgcapture --mixed` | uftrace directory; user-mode requirements plus root and idle dedicated tracefs. |
 
-For scheduling and wakeup analysis, add `--sched` before `--` in the kernel-only capture command. For user or mixed capture, use a new recording directory for each run and open it with `fgreport --open --uftrace DIR`.
-On Android kernels exposing `sched:sched_blocked_reason`, scheduling capture also records it automatically. Click an off-CPU segment in Timeline to see the recorded blocking function and I/O-wait flag in **Wait chain**.
-For a short system-wide scheduling capture, run `sudo "$(command -v fgcapture)" --raw -d 2 -o sched.dat`, then `fgreport --open sched.dat` for a browser report. This does not need `function_graph`. To open the same file in the desktop UI, use `./fgreport kernelshark sched.dat` from a checkout with the [optional KernelShark build](integrations/kernelshark/README.md). See [binary capture and setup](docs/raw-input.md).
+Use the [capture checklist](docs/capture.md#decide-what-to-record) to choose which events to record and verify them in a pilot. If you only need scheduling, follow the [short raw-capture recipe](docs/raw-input.md#capture-a-new-recording). If you need scheduling alongside kernel function calls in a text report, add `--sched` before `--` in the kernel capture command. On Android kernels that provide `sched:sched_blocked_reason`, kernel scheduling capture also records it; inspect the blocking function and I/O-wait flag in Timeline's **Wait chain**.
+
+For user or mixed capture, use a new recording directory for each run and open it with `fgreport --open --uftrace DIR`.
 Try [user-only capture without root](docs/capture.md#user-only-capture) first. If you need both user and kernel calls from the same run, use [mixed capture on a dedicated test host](docs/capture.md#mixed-capture). Both routes show how to build the demo and generate a report. See [recording extra events](docs/capture.md#record-functions-and-extra-events-together) for event selection.
 
 ## Source and type information
@@ -187,7 +265,9 @@ fgreport -P --uftrace mixed.data -o mixed.html -- --no-config \
 
 You can [save the kernel settings in a preset](#optional-save-a-kernel-preset) and still specify user source with `-- --user-src "$PWD"` at report time.
 See the [source/configuration guide](docs/guide.en.md#4-generating-a-report) for
-modules, cross-toolchains, path remapping and custom source browsers.
+modules, cross-toolchains, path remapping and custom source browsers. If you see
+no call site, a line number without code, or a link to the wrong version, start with
+[source troubleshooting](docs/guide.en.md#check-source-and-types).
 
 ## Large traces
 
@@ -201,19 +281,49 @@ fgreport --report-mode sidecar -o trace.report --open trace.txt
 
 Reopen it with `fgview trace.report --open`. To send it to someone else, [package the whole directory](docs/examples.md#share-and-reopen-a-sidecar), not just `index.html` or the local URL.
 For the browser's own whole-document Find, switch from windowed Text to **Full Text**.
-See the [viewer guide](docs/viewer.md) for other modes and thresholds.
+See [how to choose a report format](docs/viewer.md#choose-a-report-format) for other modes and thresholds.
+If the report is slow, [check whether to change the format or narrow the analysis](docs/viewer.md#diagnose-a-slow-report) before regenerating it.
 
 Before sharing a report, check embedded arguments, paths, and source for sensitive information. Keep the raw trace and matching debug files separately so you can regenerate the report.
+To send someone to the same call and filter scope, include the [Saved views JSON](docs/examples.md#hand-off-an-analysis-view).
 
 ## Documentation
+
+### Follow a worked example
+
+| What you want to do | Start here |
+| --- | --- |
+| Explore a report without installing anything | [Read a report in your browser](docs/examples.md#explore-a-report-in-your-browser) |
+| Open an existing recording or generate your first report | [Open or generate a report](docs/examples.md#open-or-generate-a-report) |
+| Compare two recordings or export statistics, errors, or analysis JSON | [Compare and export](docs/examples.md#compare-and-export) |
+| Send someone a report or recover a view that no longer opens | [Share and recover](docs/examples.md#share-and-recover) |
+| Start a kernel, user-space, or mixed capture | [Record your own workload](docs/examples.md#record-your-own-workload) · [Full capture cases](docs/capture.md) |
+
+### Troubleshoot by error or symptom
+
+| What you see | First step |
+| --- | --- |
+| `fgreport` or `fgcapture` is missing, runs an older version, or says `bad interpreter` | [Check the installation, command resolution, and interpreter](docs/guide.en.md#check-which-command-is-running) |
+| `Bundled KernelShark is unavailable` | [Match the rest of the error to the fix](integrations/kernelshark/preview-guide.en.md#read-the-installed-fgreport-error) |
+| pip says `already installed with the same version` when switching to a desktop wheel | [Verify the new wheel and replace the old one](integrations/kernelshark/README.md#replace-a-wheel-with-the-same-version--替换同版本的-wheel) |
+| Converting a `.dat` to HTML fails | [Use the error to check the decoder, runtime libraries, and recording buffer](docs/raw-input.md#if-conversion-fails) |
+| `Error writing output file` | [Check the destination path and report mode](docs/viewer.md#when-the-output-path-is-rejected); don't open an older file left at that path. |
+| Decompression or a pipeline fails but writes HTML | [Pass the complete compressed file directly, or save the piped report only on success](docs/guide.en.md#a-pipeline-failed-but-wrote-html) |
+| `fgreport` stops with a `configparser` error | [Test the same recording without editing the config](docs/guide.en.md#if-the-config-file-cannot-be-parsed) |
+| `fgcapture` warns `events were lost`, but no loss marker appears in the report | [Check the capture log and original text separately](docs/capture.md#capture-warns-about-loss-but-the-report-does-not) |
+| A report tab is missing, or expected calls or events are absent | [Check which views were generated](docs/guide.en.md#a-report-tab-is-missing); if the tab is present, [check display, conversion, and capture](docs/guide.en.md#find-where-the-data-is-missing) |
+| A line number is visible but the source is missing | [Check whether the source was embedded or failed to load](docs/viewer.md#if-you-see-a-line-number-but-no-source-code) |
+| A sidecar shows `404`, fails verification, or won't apply a filter | [Decide whether to extract a complete copy or restore the original file and retry](docs/viewer.md#recover-missing-or-damaged-sidecar-resources) |
+
+For other symptoms, see the [full troubleshooting index](docs/guide.en.md#10-faq).
+
+### Reference and troubleshooting
 
 | Goal | Start here |
 | --- | --- |
 | Look up each command's options, defaults and restrictions | [Command-line reference](docs/cli.md) |
 | Learn controls, filters, colors and analysis panels | [User guide](docs/guide.en.md) |
-| Fix a failed command or missing report data | [Troubleshoot by symptom](docs/guide.en.md#10-faq) |
-| Replay, use presets, compare runs or export JSON/CSV | [Scenario examples](docs/examples.md) |
-| Record kernel, user or mixed execution | [Capture cases](docs/capture.md) |
+| Report a bug or a slowdown | [What to include in an issue](docs/guide.en.md#report-a-problem) |
 | Build and trace a real tool with its dependency | [pigz + zlib](docs/pigz.md) |
 | Install/build uftrace; inspect recording limits | [uftrace integration](docs/uftrace.md) |
 | Read trace-cmd binary inputs | [Raw input](docs/raw-input.md) |
@@ -223,7 +333,7 @@ Before sharing a report, check embedded arguments, paths, and source for sensiti
 
 ## Development and validation
 
-Run `python3 -m pip install '.[all]'` from the checkout root to install from source. This doesn't compile uftrace; see the [pinned native build instructions](docs/uftrace.md#reproducible-native-build) if you need to build the recorder.
+Activate the [virtual environment](#install), then run `python3 -m pip install '.[all]'` from the checkout root to install from source. This doesn't compile uftrace; see the [pinned native build instructions](docs/uftrace.md#reproducible-native-build) if you need to build the recorder.
 
 ```bash
 tests/run.sh

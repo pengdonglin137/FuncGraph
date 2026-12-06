@@ -110,8 +110,10 @@ class InlineSourceBrowserTest(unittest.TestCase):
             with self.subTest(mode=mode, text=text):
                 page = self.open_report(listing=False, mode=mode, text=text)
                 self.select_inline(page)
-                page.wait_for_function("document.querySelector('.tl-cs-src')?.textContent.includes('Source excerpt not included')")
+                page.get_by_text('Source excerpt not included in this report. '
+                                 'Use the inline chain source links when available.', exact=True).wait_for()
                 self.assertEqual(page.locator('.tl-cs .source-line').count(), 0)
+                self.assertEqual(page.locator('.tl-cs').get_by_role('button', name='Retry', exact=True).count(), 0)
                 self.assertEqual(page.locator('[data-context-list=inline] .tl-context-source a').count(), 3)
                 self.assertEqual(page.locator('.tl-cs [data-fg-source-mode]').count(), 0)
                 page.close()
@@ -492,15 +494,15 @@ class InlineSourceBrowserTest(unittest.TestCase):
 
     def test_failed_source_load_offers_retry_without_selecting_a_recorded_child(self):
         page = self.open_report(mode='sidecar')
-        page.evaluate('''() => {
-            const original = fgData.loadSource;
-            fgData.sourceReady = () => false;
-            let attempts = 0;
-            fgData.loadSource = (...args) => ++attempts === 1 ? Promise.reject(new Error('test failure')) : original(...args);
-        }''')
+        chunks = '**/source-*.json'
+        page.route(chunks, lambda route: route.fulfill(status=404, body='Not found'))
         selected = self.select_inline(page)
-        page.locator('.tl-cs [role=alert]').wait_for(state='attached')
-        self.assertIn('test failure', page.locator('.tl-cs [role=alert]').inner_text())
+        alert = page.locator('.tl-cs').get_by_role('alert')
+        alert.wait_for()
+        self.assertIn('Source not loaded:', alert.inner_text())
+        self.assertIn('HTTP 404', alert.inner_text())
+        self.assertEqual(page.locator('.tl-cs .source-line').count(), 0)
+        page.unroute(chunks)
         page.get_by_role('button', name='Retry', exact=True).click()
         page.locator('.tl-cs .source-line').first.wait_for(state='attached')
         self.assertEqual(page.locator('.tl-cs .src-frame[open] summary b').all_text_contents(), ['inline_middle'])

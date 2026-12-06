@@ -6,6 +6,19 @@ FuncGraph 直接在自己的 **Timeline** 中展示 Host KVM 事件，不需要�
 也不强制要求采集 `function_graph`。事件与真实调用分开建模：
 只有事件的报告仍然准确显示 **0 个函数调用**。
 
+## 不开虚拟机，先读懂一个窗口
+
+在仓库或源码包根目录，用[已安装的命令行工具](../README.cn.md#安装)重放[合成记录](../samples/sample_kvm_host.txt)。这是文本输入，不需要 root、QEMU、raw 解码器或内核镜像：
+
+```bash
+funcgraph --no-config samples/sample_kvm_host.txt --timeline --enable-fold --filter \
+  --export kvm-demo.json --output kvm-demo.html
+```
+
+1. 浏览器打开 `kvm-demo.html` 并切到 **Timeline**。找到 `qemu-42` 的 KVM 轨道（Host TID `42`、vCPU `4`）。报告显示 **0 calls** 是正常的：样例只录事件，没有函数调用。
+2. 点最左侧的 **Guest window · CPUID**（点窗口内部，不点边界刻线）。详情显示墙钟耗时 **400 µs**，两端是 `kvm_entry → kvm_exit`。中间还有 `kvm_cpuid`；点该行的 **line 4** 到 **Text** 核对原始 payload。**Export events CSV** 导出该窗口的三条事件，命令生成的 `kvm-demo.json` 则包含整份记录的 KVM 事件和窗口。
+3. 回 **Timeline**，点 **Next window**，核对 **Host window · CPUID** 的 `kvm_exit → kvm_entry` 和 **600 µs**。这不证明 QEMU 用户态运行了 600 µs。再点两次 **Next window**，末尾只有虚线范围和 **end not recorded**：后面录到了 `kvm_pio`，但没有下一次 `kvm_entry`，不能把最后一个事件当作完成时间。
+
 ## 打开已有记录
 
 安装 [raw 解码依赖](raw-input.cn.md) 后：
@@ -54,12 +67,14 @@ funcgraph --no-config host.dat --raw-instance "$instance" \
 使用 `fgcapture` 同时采集函数图与事件，不传 `-g / -n` 就不按函数名筛选：
 
 ```bash
-sudo fgcapture --kernel --sched -p "$VCPU_TIDS" -e kvm -d 0.3 -o host-functions.txt
+sudo fgcapture --kernel --sched -p "${VCPU_TIDS:?Set VCPU_TIDS to the host vCPU TIDs}" \
+    -e kvm -d 0.3 -o host-functions.txt &&
 funcgraph --no-config host-functions.txt --timeline --enable-fold --filter --output host-functions.html
 ```
 
 在专用、空闲的 Host 上执行；如果采集器提示已有 tracing 会话，不要强行关闭。
-`VCPU_TIDS` 为目标 Host vCPU 线程列表；它不自动过滤事件，所以先用短窗口并检查丢失计数。
+用[线程列表](capture.cn.md#跟踪正在运行的进程的线程)找出目标 Host 的 vCPU 工作线程，
+把选中的 TID 用逗号连接后赋给 `VCPU_TIDS`。`-p` 不自动过滤事件，所以先用短窗口并检查丢失计数。
 这会增加真实 Host 内核函数行和 CALL STACK，但不是 QEMU 用户态或 Guest 内部函数。
 深度、参数、返回地址等仍取决于采集端内核能力。详见 [额外事件与 Text 显隐](capture.cn.md#函数调用与额外事件一起采集)。
 
@@ -94,7 +109,8 @@ raw 解码器无法格式化某个辅助 KVM 事件时，仍保留原始降级�
 不伪造完成时刻；没有共享时钟时保留为未闭合边界点。
 
 建议采集时使用 `mono` 等 Host 共享时钟。`local` 或未知时钟不能证明跨 CPU 对齐，
-没有时钟元数据的文本也不能。原点保留十进制字符串，避免 JavaScript 丢失大时间戳精度。
+没有时钟元数据的文本也不能。分析 `.dat` 的迁移缺口前，先[核对文件保存的时钟](raw-input.cn.md#合并记录前核对时钟)。
+原点保留十进制字符串，避免 JavaScript 丢失大时间戳精度。
 
 目前**没有**采集 Guest 内部函数、自动同步 Host / Guest 时钟或推导跨机器因果关系。
 Guest 内部调用需额外记录及可靠对齐。Host 函数栈需要真实 Host `function_graph` 记录；

@@ -12,7 +12,7 @@ fi
 cmake -S "$source" -B "$build" \
     -U '*PC_Trace*' -U 'Trace*_INCLUDE_DIR' -U 'Trace*_LIBRARY' \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    -DFG_REQUIRE_DESKTOP=ON
+    -DFG_REQUIRE_DESKTOP=ON -DFG_KERNELSHARK_STATIC_TRACE="${FG_KERNELSHARK_STATIC_TRACE:-OFF}"
 if [[ $action == check ]]; then
     exit 0
 fi

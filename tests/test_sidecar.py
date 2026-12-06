@@ -680,6 +680,35 @@ class SidecarBrowserTest(unittest.TestCase):
         self.assertTrue(details.evaluate('element => element.open'))
         self.assertEqual(sum('/source-' in url for url in self.requests), 1)
 
+    def test_missing_timeline_source_can_be_retried_without_reopening_the_call(self):
+        self.page.evaluate("localStorage.setItem('fgTl.csOpen', '0')")
+        self.select_timeline_source()
+        details = self.page.locator('.tl-cs')
+        source = details.locator('.tl-cs-src')
+        source_id = source.get_attribute('data-src')
+        chunk_size = self.page.evaluate("fgData.read('fgSourceChunks').chunk_size")
+        chunk = self.resources[f'fgSrc{int(source_id) // chunk_size * chunk_size}']['file']
+        original = self.manifest.parent / chunk
+        hidden = original.with_suffix('.missing')
+        self.assertFalse(any('/source-' in url for url in self.requests))
+        original.rename(hidden)
+        try:
+            details.locator(':scope > summary').click()
+            alert = source.get_by_role('alert')
+            alert.wait_for()
+            self.assertIn('Source not loaded:', alert.inner_text())
+            self.assertIn('HTTP 404', alert.inner_text())
+            self.assertEqual(source.locator('.source-line').count(), 0)
+        finally:
+            hidden.rename(original)
+
+        source.get_by_role('button', name='Retry', exact=True).click()
+        source.locator('.source-line').first.wait_for(state='attached')
+        self.assertEqual(source.get_attribute('data-src'), source_id)
+        self.assertEqual(source.get_by_role('alert').count(), 0)
+        self.assertEqual(sum(url.endswith('/' + chunk) for url in self.requests), 2)
+        self.assertEqual(self.page.locator('#content .line-container').count(), 0)
+
     def test_closing_timeline_detail_cancels_source_and_cannot_fill_old_panel(self):
         self.hold_sources()
         self.select_timeline_source()
@@ -863,6 +892,7 @@ class SidecarBrowserTest(unittest.TestCase):
         }''')
         self.page.mouse.move(*point)
         self.page.wait_for_function('() => sourceJobs.length === 1')
+        return point
 
     def test_legacy_hover_loads_source_chunk_and_updates_stationary_tooltip(self):
         self.hold_sources()
@@ -870,6 +900,26 @@ class SidecarBrowserTest(unittest.TestCase):
         self.page.evaluate('() => sourceJobs[0].finish()')
         self.page.wait_for_function("() => document.querySelector('.tl-tip').textContent.includes('kernel/fake.c:2')")
         self.assertEqual(sum('/source-' in url for url in self.requests), 1)
+        self.assertFalse(any(url.endswith('text.html') for url in self.requests))
+
+    def test_selecting_the_call_retries_a_failed_legacy_hover(self):
+        self.page.evaluate("localStorage.setItem('fgTl.csOpen', '0')")
+        self.hold_sources()
+        self.page.route('**/source-*.json', lambda route: route.fulfill(status=404, body='Not found'))
+        point = self.hover_legacy_source()
+        self.page.evaluate('() => sourceJobs[0].finish()')
+        warning = self.page.locator('.tl-tip .t-warn').filter(has_text='Select the call to retry.')
+        warning.wait_for()
+        self.assertIn('HTTP 404', warning.inner_text())
+        self.page.unroute('**/source-*.json')
+
+        self.page.mouse.click(*point)
+        details = self.page.locator('.tl-cs')
+        details.locator(':scope > summary').click()
+        self.page.wait_for_function('() => sourceJobs.length === 2')
+        self.page.evaluate('() => sourceJobs[1].finish()')
+        details.locator('.source-line').first.wait_for(state='attached')
+        self.assertEqual(details.get_by_role('alert').count(), 0)
         self.assertFalse(any(url.endswith('text.html') for url in self.requests))
 
     def test_leaving_legacy_hover_cancels_and_does_not_revive_tooltip(self):
@@ -1695,7 +1745,7 @@ class SidecarBrowserTest(unittest.TestCase):
         self.assertIn('Previous result retained', status.inner_text())
         self.assertEqual(self.page.evaluate('Array.from(fgFilterState.lines).sort((left, right) => left - right)'), previous)
         self.page.unroute('**/text-index.json')
-        self.page.locator('[data-act=fretry]').press('Enter')
+        self.page.get_by_role('button', name='Retry filter', exact=True).press('Enter')
         self.page.locator('.tl-fcount[role=status]').filter(has_text='of').wait_for()
         self.assertTrue(self.page.locator('.tl-ftext').evaluate('element => element === document.activeElement'))
         self.assertEqual(self.page.evaluate('fgFilterState.text'), 'graph:do_sys_openat2')
@@ -1709,8 +1759,11 @@ class SidecarBrowserTest(unittest.TestCase):
         self.page.route('**/text-index.json', lambda route: routes.append(route))
         helpers.open_timeline_tools(self.page)
         self.page.locator('.tl-ftext').fill('graph:do_sys_openat2')
+        self.page.get_by_text('Unapplied changes', exact=True).wait_for(state='visible')
         with self.page.expect_request('**/text-index.json'):
-            self.page.locator('.tl-ftext').press('Enter')
+            self.page.get_by_role('group', name='Filter calls', exact=True).get_by_role('button', name='Apply', exact=True).click()
+        self.page.locator('.tl-fcount[aria-busy=true]', has_text='Loading full-trace filter index…').wait_for()
+        self.assertEqual(self.page.evaluate('fgFilterState.text'), 'duration:>1')
         self.page.locator('.tl-ftext').press('Escape')
         payload = (self.manifest.parent / self.resources['fgTextIndex']['file']).read_bytes()
         routes[0].fulfill(status=200, body=payload)

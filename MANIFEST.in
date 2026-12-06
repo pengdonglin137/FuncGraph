@@ -1,52 +1,16 @@
 include README.cn.md
 include fgview
 include fgcapture
-include docs/capture.md docs/capture.cn.md
-include docs/examples.md docs/examples.cn.md
-include docs/capture-validation.md
-include docs/performance-text-delivery.md
-include docs/performance-text-symbols.md
-include docs/performance-text-order.md
-include docs/performance-text-rows.md
-include docs/performance-text-window.md
-include docs/performance-text-rebuild.md
-include docs/performance-text-geometry.md
-include docs/performance-text-fold-visibility.md
-include docs/performance-text-navigation.md
-include docs/performance-text-navigation-visibility.md
-include docs/performance-text-events.md
-include docs/performance-text-duration-ranking.md
-include docs/performance-text-cooperative-ranking.md
-include docs/performance-text-prepared-ranking.md
-include docs/performance-text-rebuild-allocation.md
-include docs/performance-checksum-workers.md
-include docs/performance-timeline-resize.md
-include docs/performance-cpu-hover.md docs/performance-cpu-intervals.md
-include docs/performance-timeline-preparation.md docs/performance-cpu-preparation.md
-include docs/performance-view-roundtrip.md
-include docs/performance-text-block-locality.md
-include docs/design.md docs/guide.cn.md docs/guide.en.md
-include docs/detail-layout.md
-include docs/toolbar-overlays.md docs/search-toolbar.md
-include docs/performance-timeline-regex.md docs/performance-compare-regex.md
-include docs/performance-compare-paging.md
-include docs/performance-filter-matchers.md
-include docs/windowed-filter-transactions.md
-include docs/timeline-colors.md
-include docs/releasing.md docs/releasing.cn.md
-include docs/cpu-coverage.md
-include docs/preempt-baseline.md
-include docs/user-api-failures.md
-recursive-include docs/releases *.md
-include docs/raw-input.md docs/raw-input.cn.md
-include docs/kvm.md docs/kvm.cn.md
-include docs/viewer.md docs/viewer.cn.md
-include docs/uftrace.md docs/uftrace.cn.md
-include docs/pigz.md docs/pigz.cn.md
+recursive-include docs *.md
+recursive-include docs/img *.png
+include sample.html sample_mixed.html sample_mixed.png
 include samples/pigz_case.sh samples/demo_mixed.c samples/demo_user_errors.c
+include samples/sample_io.txt samples/sample_io_slow.txt samples/sample_mixed.jsonl samples/sample_kvm_host.txt
+include samples/sample_lifecycle.jsonl
+include samples/sample_same_symbol_before.jsonl samples/sample_same_symbol_after.jsonl
 include scripts/uftrace.sh
 include scripts/uftrace_dist.py
-include third_party/versions.json third_party/check_pins.py third_party/README.md
+include third_party/versions.json third_party/check_pins.py third_party/README.md third_party/build.sh
 include integrations/kernelshark/CMakeLists.txt integrations/kernelshark/README.md integrations/kernelshark/funcgraph.cpp
 include integrations/kernelshark/calltree.cpp integrations/kernelshark/preset.hpp integrations/kernelshark/build.sh integrations/kernelshark/run.sh
 include integrations/kernelshark/report.hpp integrations/kernelshark/process.hpp
@@ -55,6 +19,7 @@ include integrations/kernelshark/timeline.qrc integrations/kernelshark/symbol_la
 include integrations/kernelshark/inline_pixel_hits.hpp
 include integrations/kernelshark/package.sh integrations/kernelshark/preview-start.sh integrations/kernelshark/preview-guide.md
 include integrations/kernelshark/preview-guide.en.md
+include integrations/kernelshark/bundle-desktop-runtime.py
 recursive-include integrations/kernelshark/demo *.py *.c
 recursive-include integrations/kernelshark/tests *.cpp
 include third_party/kernel-shark/CMakeLists.txt third_party/kernel-shark/README third_party/kernel-shark/FUNCGRAPH.md

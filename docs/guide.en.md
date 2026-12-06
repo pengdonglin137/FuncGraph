@@ -7,11 +7,12 @@ Start with the task you have now; you do not need to read the guide in order:
 | I want to… | Start here |
 | --- | --- |
 | Try a real example without installing or recording | Open the [live mixed report](https://pengdonglin137.github.io/FuncGraph/sample_mixed.html) and select `dispatch_datagram` for its arguments and call site. To replay saved traces locally, follow the [offline examples](examples.md). |
-| Open a trace I already have | See [accepted inputs](#43-input) or [pick a command by format](../README.md#already-have-a-trace-generate-a-report-directly). The [KernelShark preview](../README.md#try-the-kernelshark-desktop-preview) can open `.dat` directly. |
-| Record my own workload | Decide whether you need [kernel calls, user calls, or both](capture.md#choose-a-package-and-capture-mode), then follow the matching capture recipe. |
-| Find out why a call was slow | Try the [timing walkthrough](examples.md#go-from-elapsed-time-to-evidence) before reading the [time breakdown](#65-tooltip-and-detail-panel) of your own trace. For off-CPU segments, try the [wait-chain walkthrough](examples.md#read-an-off-cpu-wait). |
+| Open a file I already have | [Choose how to open a report or recording](../README.md#already-have-a-trace-generate-a-report-directly). The [KernelShark preview](../README.md#try-the-kernelshark-desktop-preview) can open a trace-cmd `.dat` directly. |
+| The report is open, but I don't know which control to use | [Find a call, jump to a timestamp, or inspect a recorded event](#find-the-right-control-in-an-open-report). |
+| Record my own workload | [Choose which calls, scheduler events, or values to record](capture.md#decide-what-to-record) and verify them in a short pilot. |
+| Find or explain a slow call | [Start with a time range](examples.md#find-a-slow-call-in-a-time-range) if you don't know the function. For a known call, [read its timing breakdown](examples.md#go-from-elapsed-time-to-evidence); for off-CPU segments, [follow the wait chain](examples.md#read-an-off-cpu-wait). |
 | Find an event in a large report or compare two runs | [Filter Text](#57-unified-filter) by CPU, task, or event type; use [Compare](#8-compare-view) for two recordings. |
-| Understand why source, arguments, or scheduling details are missing | Start with the [FAQ](#10-faq), then check [capture options](#33-what-each-option-contributes) and [report options](#42-options-by-topic). |
+| Understand why calls, arguments, or scheduling details are missing | [Find where the data is missing](#find-where-the-data-is-missing) before regenerating or recording again. If only source is missing, [check debug files and source](#check-source-and-types). |
 
 ## Contents
 
@@ -42,18 +43,17 @@ served by `fgview`. The report has these tabs:
 | **Timeline** | A flame chart over time, one track per task: x is time, y is call depth; plus analyses of errors, critical sections, scheduling latency and wakeups | `--timeline` |
 | **Compare** | Per-function call counts and durations compared with another trace | `--compare BASE` |
 
-A typical workflow:
+### Find the right control in an open report
 
-```bash
-# on the target (root): trace one command, with scheduler events and an overhead estimate
-fgcapture.sh --sched --calibrate -o /tmp/ftrace.txt -- cat /nonexistent
+| To do this | Start here |
+| --- | --- |
+| Find a call by name | In **Timeline → Find function**, enter a name or regex and press Enter. Find selects a match within the current filter; it does not hide other calls. [Try Find and Filter on the same trace](examples.md#choose-between-find-filter-and-trimming). |
+| Check what was actually recorded for a call | Select the slice in **Timeline**, then use **trace lines** in its details to jump to **Text**. A field that was not recorded cannot be recovered by zooming or filtering. [Follow the evidence from one call](examples.md#go-from-elapsed-time-to-evidence). |
+| Move to a timestamp from a log | Use **Timeline → Tools → Go to… → Recorded timestamp** when that option is available. This moves the viewport without selecting a call. Don't paste an absolute timestamp into the report-origin offset field. [Try both coordinate bases](examples.md#jump-to-a-recorded-timestamp). |
+| Find a slow call without knowing its name | On a task track in **Timeline**, hold Shift and drag over the slow interval to open the range summary. Sort **max** for the slowest individual call, or **self** for estimated time in each function's own code. [Walk through the time-range example](examples.md#find-a-slow-call-in-a-time-range). |
+| Locate an original event by type | In **Text**, switch **Events: hidden** to **Events: shown** if needed, then use **Event type** when available. Counts are for the entire report, not only the rows currently visible. [Check filters and missing data](#find-where-the-data-is-missing). |
 
-# on the development machine: build the report
-python3 funcgraph.py --timeline --enable-fold --filter --fast \
-    --vmlinux vmlinux --kernel-src linux/ \
-    --base-url https://elixir.bootlin.com/linux/v6.18/source \
-    --output report.html ftrace.txt
-```
+Don't have a report yet? [Install and try it with a sample](../README.md#install), or [capture your first trace](../README.md#quick-start). If a tab or tool is missing, [check how the report was generated](#a-report-tab-is-missing) before recording again.
 
 ## 2. Installation
 
@@ -64,7 +64,7 @@ checkout, you can also run `python3 funcgraph.py` directly.
 
 - **ftrace text, exported FuncGraph JSONL, or kernel-only capture:** Use the portable `py3-none-any` wheel.
 - **User or mixed recording, or a uftrace recording directory:** Choose a native wheel for your architecture to use its bundled patched uftrace automatically. See [runtime libraries and capture modes](capture.md#choose-a-package-and-capture-mode).
-- **trace-cmd `.dat`:** [Set up the raw decoder](raw-input.md#optional-dependencies) before generating HTML, or open the recording in the [KernelShark desktop preview](../README.md#try-the-kernelshark-desktop-preview).
+- **trace-cmd `.dat`:** [Convert an existing recording to HTML](raw-input.md#quick-start) without root, or open it directly in the [KernelShark desktop preview](../README.md#try-the-kernelshark-desktop-preview).
 
 The table below lists dependencies for report generation. To view the call
 structure from ftrace text alone, you do not need a kernel image or source tree.
@@ -89,6 +89,41 @@ export CROSS_COMPILE=aarch64-linux-gnu-     # GCC toolchain
 export LLVM=1                               # or llvm-addr2line
 ```
 
+### Install a wheel on an offline analysis machine
+
+For ftrace text or exported FuncGraph JSONL, copy the **universal wheel** and `SHA256SUMS` from the same GitHub release to one directory on the offline machine. Bring the recording too. You do not need a source archive, a checkout, or optional Python packages for this workflow. Python 3.8+ with `venv` and pip must already be available there.
+
+In that directory, replace the example `WHEEL` value with your exact filename and run this in Bash. It verifies just that file and stops before installation if it is missing, unlisted, or does not match the checksum. Each run installs into a new environment rather than reusing an existing installation of the same version.
+
+```bash
+WHEEL=funcgraph-0.9.14-py3-none-any.whl
+(
+  set -euo pipefail
+  awk -v file="$WHEEL" '$2 == file { entry = $0; count++ } END {
+    if (count != 1) { print "Expected one SHA256SUMS entry for " file > "/dev/stderr"; exit 1 }
+    print entry
+  }' SHA256SUMS | sha256sum --check --strict -
+  mkdir -p -- "$HOME/.venvs"
+  venv=$(mktemp -d "$HOME/.venvs/funcgraph-offline.XXXXXX")
+  python3 -m venv "$venv"
+  "$venv/bin/python" -I -m pip --isolated --disable-pip-version-check \
+    install --no-index "./$WHEEL"
+  "$venv/bin/funcgraph" --help >/dev/null
+  printf 'Installed in: %s\n' "$venv"
+)
+```
+
+Copy the path printed after `Installed in:` into `venv` below. Replace `trace.txt` with your recording path and choose a new output name if `report.html` already exists. This uses the converter in that environment, without activating it or reading local FuncGraph configuration:
+
+```bash
+venv="/path/from/Installed-in"
+"$venv/bin/funcgraph" --no-config --timeline --filter --output report.html "trace.txt"
+```
+
+Open the new report directly in a browser after the command succeeds.
+
+Do not add `[all]` to the filename unless you have also transferred the optional dependency wheels. This example installs the **universal wheel**. To convert a trace-cmd `.dat` offline without installing decoder libraries, use the [standalone archive's headless converter](../integrations/kernelshark/preview-guide.en.md#generate-html-without-starting-the-desktop) or transfer a [desktop-enabled x86_64 wheel](../integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容) with its matching checksum.
+
 ## 3. Capturing a trace
 
 ### 3.1 With fgcapture (recommended)
@@ -97,7 +132,8 @@ Choose a mode first; user/mixed workloads need instrumentation and debugging dat
 
 | Mode | Entry point | Output / privilege |
 | --- | --- | --- |
-| Kernel (default) | `fgcapture --kernel -o kernel.txt -- CMD` | Text file; root and tracefs |
+| Kernel text (default) | [`fgcapture --kernel`](capture.md#case-3-kernel-only-recording-without-rebuilding-an-application) | Function-graph text; root and idle top-level tracefs |
+| Scheduling or a kernel recording for the desktop viewer | [`fgcapture --raw`](raw-input.md#capture-a-new-recording) | trace-cmd `.dat`; root, `trace-cmd` and tracefs instances; no function graph by default |
 | User | `fgcapture --user -o user.data -- ./app` | uftrace directory; no root / tracefs |
 | Same-run user + kernel | `fgcapture --mixed -o mixed.data -- ./app` | uftrace directory and restoration evidence; root and idle dedicated tracefs |
 
@@ -124,7 +160,7 @@ fgcapture.sh -n __schedule -d 1                      # without the scheduler's i
 |---|---|
 | `-o FILE` | output file, default `./ftrace.txt` |
 | `-d SECONDS` | capture time when no command is given, default 1 s |
-| `-p PID[,PID]` | trace only these pids (`set_ftrace_pid`) |
+| `-p TID[,TID]` | limit function tracing to these threads (`set_ftrace_pid`); does not automatically filter events by TID. See [how to find the threads](capture.md#trace-threads-in-a-running-process). |
 | `-g FUNC[,..]` | trace only the call graphs of these functions (`set_graph_function`) |
 | `-n FUNC[,..]` | do not trace these call graphs (`set_graph_notrace`) |
 | `-b KB` | per-CPU ring buffer size, default 16384 KB |
@@ -133,7 +169,7 @@ fgcapture.sh -n __schedule -d 1                      # without the scheduler's i
 | `--args` | enable function arguments when supported (the default; see 3.3) |
 | `--no-args` | disable only arguments; retain retval, retaddr and other options |
 | `--keep` | do not restore the previous tracefs settings |
-| `-- CMD ...` | run CMD and trace only it and its children: it starts stopped, its pid is written to `set_ftrace_pid`, then it continues |
+| `-- CMD ...` | start the command stopped, write its PID to `set_ftrace_pid`, then resume it. With kernel `function-fork` support, function tracing also follows newly created threads and child processes. |
 
 Options enabled by default when supported: `funcgraph-abstime`, `funcgraph-proc`, `funcgraph-args`, `funcgraph-retval`, `funcgraph-retaddr`, `funcgraph-tail`, `latency-format`, `funcgraph-duration`, `funcgraph-cpu`, `funcgraph-overhead` and `funcgraph-irqs`. Unsupported options are reported and skipped.
 
@@ -359,7 +395,8 @@ With either origin the tool checks whether the source matches the vmlinux and re
 | `--overhead CHILD[,SELF]` | tracing overhead estimate in ns; default: read from the header written by `fgcapture.sh --calibrate` |
 | `--export FILE.json\|FILE.csv` | also export the analyses (section 9) |
 | `--output FILE` | output HTML, default `ftrace_viz.html` |
-| `--report-mode single\|sidecar\|auto` | Offline file (default) or a dedicated report directory; directory modes require Timeline; sidecar prepares Text on first use |
+| `--report-mode single\|single-windowed\|sidecar\|auto` | The first two write offline HTML; the other two write a dedicated directory. Explicit modes other than `single` require `--timeline`. With no mode specified, qualifying large offline reports automatically use Windowed Text. See [choosing a report format](viewer.md#choose-a-report-format). |
+| `--windowed-compression none\|gzip` | Compression for windowed HTML; [choose `none` explicitly](viewer.md#if-the-browser-cannot-decompress-the-windowed-report) if the viewing browser cannot decompress it. |
 | `--sidecar-threshold BYTES` | Required with auto: sidecar only strictly above complete uncompressed UTF-8 HTML bytes; smaller/equal stays offline index.html; no default |
 
 **Pre-filter**: applied before conversion; call trees are kept whole, never cut in the middle.
@@ -368,58 +405,126 @@ With either origin the tool checks whether the source matches the vmlinux and re
 |---|---|
 | `--pid 1,2` | keep only these tasks |
 | `--comm RE[,RE]` | keep tasks whose name matches |
-| `--cpu 0,1` | keep only these CPUs |
-| `--time-range START:END` | keep calls that start in this window, with all their children. Absolute seconds (`2003249.69:2003249.70`) or offsets from the first timestamp with units (`+2ms:+5ms`); either end may be omitted |
+| `--cpu 0,1` | Select trees by the root call's entry CPU. Keep child calls and matching returns on other CPUs after migration. To set only the initial Timeline display, use `--initial-timeline-cpu`. [Compare the two options](examples.md#check-a-call-that-crosses-cpus). |
+| `--time-range START:END` | keep whole call trees by root start time, not by interval overlap. Use absolute seconds (`2003249.69:2003249.70`) or offsets from the first input timestamp (`+2ms:+5ms`); either endpoint may be omitted. To set only the opening viewport, [don't trim the report](examples.md#open-a-report-at-a-specific-interval). |
 | `--graph RE[,RE]` | keep only the call trees of these functions |
 | `--notrace RE[,RE]` | drop the call trees of these functions |
 
 ### 4.3 Input
 
 ```bash
-python3 funcgraph.py ftrace.txt                  # a file
-python3 funcgraph.py ftrace.txt.gz               # .gz / .xz / .bz2 are decompressed
-ssh target cat /sys/kernel/tracing/trace | python3 funcgraph.py -   # stdin
-python3 funcgraph.py cpu0.txt cpu1.txt cpu2.txt  # several files merged by timestamp
+python3 funcgraph.py ftrace.txt
+python3 funcgraph.py cpu0.txt cpu1.txt cpu2.txt
 ```
 
-Several files are merged by time when all have `funcgraph-abstime` timestamps; otherwise they are concatenated in the given order and the console says so.
+Files from one recording can be merged by timestamp. If the `funcgraph-abstime` timestamps needed for the merge are missing, the tool reports that it concatenated the files in command-line order. See [the merge command and how to check the result](examples.md#merge-files-from-one-recording). Don't use merging to compare two runs.
+
+#### Compressed files and pipes
+
+If you already have a compressed file, pass its path directly. FuncGraph decompresses `.gz`, `.xz`, `.lzma`, and `.bz2` files based on the filename suffix. If decompression fails, the converter reports the error without publishing a partial report:
+
+```bash
+fgreport -P -o trace.html trace.txt.gz -- --no-config
+```
+
+If conversion fails, an existing `trace.html` stays in place. Don't mistake it for the output of this run.
+
+For a compressed trace-cmd container on a machine with a small `/tmp`, [move the decompression work to another disk](raw-input.md#convert-when-temporary-disk-space-is-low).
+
+Use `-` only when you need to read from a pipe. It accepts uncompressed text or a trace-cmd container; it does not decompress piped bytes. FuncGraph writes the received stdin to a temporary file before converting it, so this is not live viewing and still requires temporary disk space. Binary recordings still require the [trace-cmd decoder](raw-input.md).
+
+##### A pipeline failed but wrote HTML
+
+In Bash, `pipefail` makes an upstream decompression error show up in the exit status, but it doesn't stop `fgreport` from writing HTML from the bytes it already received. If you need a pipe, run this example in Bash on Linux: it writes a temporary report and puts it at `from-stdin.html` only after the whole pipeline succeeds.
+
+```bash
+(
+  set -eo pipefail
+  work=$(mktemp -d "$PWD/.fgreport.XXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  gzip -dc -- trace.txt.gz | fgreport -P --report-mode single -o "$work/report.html" - -- --no-config
+  ln -T -- "$work/report.html" from-stdin.html
+  printf 'Report: %s\n' "$PWD/from-stdin.html"
+)
+```
+
+For complete input, both methods produce the same Timeline. Open the path on the final `Report:` line only after the command succeeds; the path printed by `fgreport` itself is temporary and is cleaned up on exit. If `from-stdin.html` already exists, the example fails without overwriting it. To keep the old report and save a new one, change the filename in both `ln` and `printf`. If you see `unexpected end of file`, get a complete copy of the compressed file and pass its path directly.
+
+**For a remote recording, copy first and convert second.** Run this in Bash on the analysis machine, replacing `target:/path/to/trace.txt` with the actual host and path. Each run creates a new directory for the raw copy and the report, and skips conversion if the transfer fails:
+
+```bash
+(
+  set -eu
+  work=$(mktemp -d "$PWD/remote-trace.XXXXXX")
+  scp target:/path/to/trace.txt "$work/trace.txt"
+  fgreport -P -o "$work/remote-report.html" "$work/trace.txt" -- --no-config
+)
+```
+
+On success, open the HTML path printed at the end by `fgreport`. If `scp` fails, the new directory may contain a partial `trace.txt`; don't analyze it, just transfer again. A successful transfer does not prove that the original capture recorded every event.
 
 ### 4.4 Config file and presets
 
-Options that never change go into an INI file, looked up as `--config FILE`, `./funcgraph.ini`, then `~/.config/funcgraph/config.ini`:
+If the result differs from what you expected, first check **which INI each command reads**. Neither command merges project and user configuration:
+
+| Command | How it selects a file and preset |
+| --- | --- |
+| `funcgraph` | Uses `--config FILE` if supplied; otherwise reads the first file it finds: `./funcgraph.ini`, then `~/.config/funcgraph/config.ini`. Select a preset with `--preset NAME`. This command does not read `FG_CONFIG` or `FG_PRESET`. |
+| `fgreport` | The wrapper reads `FG_CONFIG` or, if unset, `~/.config/funcgraph/config.ini`. It selects the preset from `-p NAME`, `FG_PRESET`, then the `preset` key in `[fgreport]`. If the wrapper finds an INI, it passes the path to the converter, so a user config can take precedence over `./funcgraph.ini`. If the wrapper has no file and no preset was requested, the converter uses its own search order. |
+
+#### Pin a configuration to a project directory
+
+In a fresh working directory, copy the repository's `samples/sample_io.txt` there as `trace.txt` and create `funcgraph.ini`:
 
 ```ini
 [default]
-fast = true
-filter = true
-enable-fold = true
-
-[preset pi4]
-vmlinux = /vol_1t/raspi/linux/vmlinux
-kernel-src = /vol_1t/raspi/linux
-source-browser = github
-source-browser-rev = v6.18
-cross-compile = aarch64-linux-gnu-
 timeline = true
 
-[preset vm72]
-vmlinux = /vol_1t/Qemu/trim_retval/x86_64/vmlinux
-kernel-src = /vol_1t/Qemu/trim_retval
-source-rev = HEAD
-source-browser = github
-source-browser-rev = v7.2
-timeline = true
+[preset send]
+graph = ^__x64_sys_sendto$
 ```
 
 ```bash
-python3 funcgraph.py --preset pi4 --output r.html ftrace.txt
+funcgraph --preset send --verbose --output direct.html trace.txt
+FG_CONFIG="$PWD/funcgraph.ini" fgreport -n -p send -o wrapped.html trace.txt -- --verbose
+FG_CONFIG="$PWD/funcgraph.ini" fgreport -p send -o wrapped.html trace.txt -- --verbose
 ```
 
-Rules:
-- `[default]` always applies, `--preset NAME` adds `[preset NAME]` on top, and the command line wins over both.
-- Keys are the long option names without `--`. Switches take `true` or `false`; list options take space-separated values (`module-dirs = a b`).
-- `cross-compile` and `llvm` set the matching environment variables unless they are already set.
-- Unknown keys are an error. `--no-config` ignores all config files.
+`--verbose` prints `[INFO] config …: default, preset send` so you can verify the file and sections used. The second command previews the run without writing `wrapped.html`; the third generates it. Both reports should contain the `__x64_sys_sendto` call tree and no `__x64_sys_recvfrom` calls. The inline `FG_CONFIG=…` applies only to that command and does not change your user config. You can also use it to tell `fgreport init` and `fgreport presets` which project INI to work with.
+
+In the selected file, `[preset NAME]` takes precedence over `[default]`, and explicit command-line options take precedence over both. Keys are the long option names without `--`. Use `true` or `false` for switches and spaces to separate list values. Unknown keys are errors. `cross-compile` and `llvm` set their environment variables only if those variables are unset. See the [kernel source preset example](examples.md#kernel-presets) or [generate a comparison report without applying config defaults](#generate-a-clean-report-from-the-same-trace).
+
+#### A preset is listed but cannot be used
+
+Read the INI path in the error. `fgreport presets` lists what the wrapper can see, not what a separate `--config` will make the converter read.
+
+| Error | What to check |
+| --- | --- |
+| `fgreport: no preset '…' in … (have: …)` | The wrapper could not find the requested section. Check `FG_CONFIG` and the preset name. If you did not pass `-p`, check whether `FG_PRESET` is overriding the INI's default. An explicit `-p NAME` selects a different preset for this run. |
+| `Error: preset '…' not in … (available: …)` | The converter opened the INI in the error, but that file does not have the selected section. If using `fgreport`, check for `--config` after `--`: it can change the converter's file without changing where the wrapper found the preset. Set `FG_CONFIG` once and omit the extra `--config` to use the same file for both. |
+
+With the project INI from the example above, check the listing and the file actually selected, without generating a report:
+
+```bash
+FG_CONFIG="$PWD/funcgraph.ini" fgreport presets
+FG_CONFIG="$PWD/funcgraph.ini" fgreport -n -p send -o preset-check.html trace.txt -- --verbose
+```
+
+Look for `send` in the listing and `config …/funcgraph.ini: default, preset send` in the preview. Neither command changes the INI. To generate the report once those match, remove `-n`.
+
+#### Source paths stop working from another directory
+
+Relative paths such as `vmlinux`, `kernel-src`, and `user-src` in a handwritten INI are resolved from **the directory where you run the command**, not from the INI's directory. An absolute `FG_CONFIG` fixes only the location of the INI. Values such as `~` and `$HOME` inside the INI do not expand as they do in a shell command.
+
+Suppose your project contains `trace.jsonl` and `sources/`, and `[preset user-code]` in the project INI sets `user-src = sources`. It works from the project directory, but from a directory without `sources/` you get `--user-src needs an existing source directory`. Override the preset for one run without changing it:
+
+```bash
+PROJECT=/absolute/path/to/analysis-project
+FG_CONFIG="$PROJECT/funcgraph.ini" fgreport -p user-code -o report.html "$PROJECT/trace.jsonl" -- \
+    --user-src "$PROJECT/sources"
+```
+
+Replace `PROJECT` with the actual directory, quoting the shell assignment value if it contains spaces. The command writes `report.html` in your working directory. For a permanent fix, use an absolute value in the INI, such as `user-src = /actual/path/sources`. Don't quote a single path value in the INI, even if it contains spaces. `fgreport init` saves `--vmlinux` and `--kernel-src` as absolute paths; this does not happen when you edit the INI by hand.
 
 ## 5. Text view
 
@@ -637,6 +742,7 @@ Precedence is `NOT`, then `AND`, then `OR`. Adjacent conditions imply `AND` and
 can be interleaved with explicit `AND` / `&&` without discarding later conditions.
 `!` / `||` are aliases for `NOT` / `OR`. For example,
 `cpu:="1" pid:="7" AND comm:="worker"` must satisfy all three conditions.
+To keep both function records and separate scheduler events, [combine them with `OR`](examples.md#keep-calls-and-events-in-one-filter) instead of requiring both conditions on one row.
 
 Opening a field popup focuses its first native checkbox or input for Space, Tab
 and Enter. **Add / OK** appends and applies conditions; **Cancel / Escape**
@@ -683,8 +789,9 @@ without inventing values from raw return bytes or void returns. See [uftrace](uf
 | Field | Matches | Examples |
 |---|---|---|
 | `cpu` | CPU number (regex) | `cpu:0`, `cpu:0\|1` |
-| `pid` | pid (regex) | `pid:1234` |
+| `pid` | recorded PID column (regex), not the target PID in an event payload | `pid:1234` |
 | `comm` | task name (regex) | `comm:bash` |
+| `event:="…"` | exact recorded event name, including the subsystem | `event:="sched:sched_wakeup"`; [verify wakeup records](examples.md#find-wakeups-by-event-name) |
 | `func` | function name of the line (regex), this line only | `func:mutex` |
 | `func:="…"` | case-sensitive literal match of the complete raw symbol; JSON string escaping inside quotes | `func:="inode_has_perm.isra.0"` |
 | `graph` | the **whole call tree** of matching functions (like `set_graph_function`) | `graph:vfs_read` |
@@ -816,6 +923,7 @@ that uftrace could not decode stay labeled as raw bytes.
 See the [pigz + zlib case](pigz.md) to build and trace a real tool and its library.
 When recorded, **Exec / exit** lists kernel lifecycle events and links to Text;
 **Markers** toggles their task-track ticks. Missing endpoints are not inferred.
+[Use an offline sample to check TIDs, event times, and the duration of `main`](examples.md#distinguish-lifecycle-events-from-function-duration).
 Pages show up to 100 events without jumping back to the title. At either end,
 keyboard focus moves to the remaining page button. Shared filters and Overhead
 do not change the recorded rows or the current page. CSV still includes every event.
@@ -860,11 +968,11 @@ The **time mode** depends on the columns in the trace and is named at the right 
 - Click the header to collapse / expand the track. A collapsed track is one thin row with the outermost calls.
 - Inside a track x is time and y is call depth, outermost at the top. **A slice's width is the function's measured duration.**
 
-**CPU tracks** (`CPUs` at the top): one row per CPU showing which task ran on it.
+**CPU tracks** (`CPUs` at the top): one row per CPU showing recorded scheduling or CPU-tagged observations. [Compare the evidence in two sample reports](examples.md#check-the-evidence-on-a-cpu-track).
 
 - Each segment is colored by task name (same task, same color) and labeled `name pid` when wide enough.
 - The thin strip at the bottom of a segment is interrupt time: **orange** hardirq, **green** softirq, **purple** NMI.
-- Hover distinguishes running segments backed by `sched_switch` from CPU-tagged observation spans; the latter do not prove uninterrupted execution or task/main lifetime boundaries. Recorded softirq, hardirq and NMI extents are clipped to the segment and summed separately; nested contexts can overlap, so their sum is not CPU utilization. Click to jump to the task's track and select the innermost real call at that time (even when tracing began at nonzero depth). With no overlapping call, the click clears the previous slice details and opens Tasks scoped to this identity, keeping the time range. Tracks without calls are revealed on demand as headers, not invented slices.
+- Hover to check the evidence. An **observation span on CPU** does not prove uninterrupted execution. Even for a bar labeled **recorded on CPU**, check the matching `sched_switch` before treating an edge as a recorded switch-in or switch-out. A CPU bar is not the lifetime of a task or of `main`. Recorded softirq, hardirq and NMI extents are clipped to the segment and summed separately; nested contexts can overlap, so their sum is not CPU utilization. Click to jump to the task's track and select the innermost real call at that time (even when tracing began at nonzero depth). With no overlapping call, the click clears the previous slice details and opens Tasks scoped to this identity, keeping the time range. Tracks without calls are revealed on demand as headers, not invented slices.
 
 Pointer moves within the same CPU segment reuse the last interrupt summary. First/new-window previews and CPU-track paints use time-range indexing to avoid whole-history scans in narrow windows. Nested interrupts, original layering and preview content are preserved; full-range queries still process complete data. See [CPU summary reuse](performance-cpu-hover.md) and [interrupt interval indexing](performance-cpu-intervals.md).
 
@@ -893,7 +1001,7 @@ Choose **Timeline → Tools → Color** without changing slice positions, widths
 | **Function** | the function name: same function, same color; find the calls of one function everywhere |
 | **Total time** | total duration, including child calls and recorded waits; a **blue → red** log scale highlights longer complete calls |
 | **Self time** | total duration minus direct child-call durations, clamped to zero; the same blue-to-red palette distinguishes a parent's own duration from its children |
-| **CPU** | the CPU a call ran on, one color per CPU, grey if unknown: shows migrations |
+| **CPU** | the entry CPU for calls with a recorded entry, grey if unknown. The color does not change if the task migrates during the call. See [check a call that crosses CPUs](examples.md#check-a-call-that-crosses-cpus) |
 | **Module** | the kernel module, one color per module, light grey for the core kernel. Hidden when the trace has no module functions |
 
 Both duration modes show a scale inside Tools, from zero to the **maximum across all real calls in the report**, computed separately for each metric with 20 `log1p` bins. Zoom, search and filters do not rescale it, so a call keeps its color. For example, if A takes 10 ms and its direct child B takes 9 ms, Total time colors A by 10 ms and Self time by the remaining 1 ms. **Neither metric measures CPU execution time**: self time can still include untraced work and waits.
@@ -987,7 +1095,7 @@ Without that analysis, the detail heading uses a restrained **caller mismatch** 
 
 - **Presentation**: with Markers enabled, sufficiently wide slices use a small grey arrow instead of the unresolved purple square. Stack rows stay aligned, without new indentation or saturated colors. Detail lists every matching static site with a clickable source position when DWARF resolution is available, otherwise `Source unavailable`.
 - **Evidence limits**: a direct jump exists in the supplied binary; this does not prove the captured invocation executed it or automatically verify the trace/binary version. The function may also have ordinary call paths. Recorded parents, depths, slice widths, durations, self time, counts and navigation remain unchanged. No return events or measured frames are invented.
-- **Requirements and coverage**: pyelftools (`pip install 'funcgraph[fast]'` or `[all]`) and matching-architecture GNU/LLVM objdump, honoring `CROSS_COMPILE` / `LLVM`. Currently supports linked little-endian ELF64 x86-64 / arm64 binaries with symbol tables. Modules, indirect jumps, missing/ambiguous symbols, depth gaps, exhausted budgets and unavailable tools remain unresolved, never proof of no tail calls. The ftrace `funcgraph-tail` option only adds names to closing lines; it is unrelated to this analysis.
+- **Requirements and coverage**: pyelftools (add `[fast]` or `[all]` to the filename when [installing the local wheel](../README.md#install)) and matching-architecture GNU/LLVM objdump, honoring `CROSS_COMPILE` / `LLVM`. Currently supports linked little-endian ELF64 x86-64 / arm64 binaries with symbol tables. Modules, indirect jumps, missing/ambiguous symbols, depth gaps, exhausted budgets and unavailable tools remain unresolved, never proof of no tail calls. The ftrace `funcgraph-tail` option only adds names to closing lines; it is unrelated to this analysis.
 - **Raw input**: shares the text analysis pipeline, but needs resolved return addresses that produce caller/parent mismatches. Nesting alone cannot identify a tail call. Bare `trace_pipe_raw` remains unsupported.
 - **Cost and export**: deduplicates parent/child/module combinations, reads only candidate parent code and batches objdump rather than disassembling each invocation. This adds opt-in generation work, not browser-side disassembly. `--export result.json` includes separate `tail_calls` evidence; CLI export precedes HTML source enrichment, so static source positions are not guaranteed there. Context CSV appends `relationship`, `relationship_basis`, `tail_jump_sites`, `trace_binary_version_verified` (static evidence uses `false`); the ordinary function-statistics CSV is unchanged. Plain `--no-text-view` still skips source resolution; add `--keep-source` to retain these positions.
 
@@ -1002,7 +1110,7 @@ Without that analysis, the detail heading uses a restrained **caller mismatch** 
 | Field | Meaning |
 |---|---|
 | name `[module]` | module functions get the module name |
-| duration, `self` | measured and self time; `(estimated)` when there was no duration column and the value comes from timestamps |
+| duration, `self` | Inclusive and self time. `(estimated)` means the call has no measured duration: the value may be inferred from timestamps or be a [placeholder when timing is missing](examples.md#check-duration-evidence-before-comparing-csvs) |
 | start | time since the start of the trace, absolute timestamp in parentheses |
 | task | task and CPU |
 | context | context plus the decoded flags: irqs off, BH off, need-resched kind, preempt N, migrate-off N; `(inferred)` if inferred |
@@ -1029,7 +1137,7 @@ tooltip dimensions; content, viewport and font changes invalidate them. See
 - Left column: duration, self (and its share), start, task, depth, flags, return, caller site, args, trace lines (entry and exit line numbers; click to open the text view).
   - Detail fields share one aligned list without a **Trace metadata** heading or disclosure: timing (duration/self/start), task/CPU and flags/context warnings, call site and arguments/return, then depth/recorded entry address/trace-line links. Recorded **flags** retain raw preempt counts and actual request types, including in kernel-only reports. `none` means no IRQ/BH-disable, reschedule or depth values in this row, not proof that every execution context permits sleeping; see the context badge. No flags row is shown without recorded latency data, including user calls without kernel flags. Original return bits follow a BTF-decoded return, preserving the raw evidence and its explanation.
   - Below **call site**: the source position of the call (`file:line`, click to open the online source); `in FUNC (inlined)` when the call sits in inlined code.
-  - **Call site source**: the call site's source block, the same as when expanding the line in the text view (highlighting, `>line<` marks the call, inline chain in the chain/flat layout of the Source button). Click the title to collapse it; the choice is remembered. Text and Timeline share one de-duplicated source pool and a trace-line → source-ID index; the corresponding Text row does not need to exist in the DOM. Without `--kernel-src` / `--source-rev` / `--source-url` only the position link is shown. Plain `--no-text-view` omits both; add `--keep-source` to retain available source/position/inline information in Timeline-only reports.
+  - **Call site source**: the call site's source block, the same as when expanding the line in the text view (highlighting, `>line<` marks the call, inline chain in the chain/flat layout of the Source button). Click the title to collapse it; the choice is remembered. Text and Timeline share one de-duplicated source pool and a trace-line → source-ID index; the corresponding Text row does not need to exist in the DOM. A report can show the call location without the code. Timeline-only reports need `--keep-source` for normal source resolution and embedding. See [source troubleshooting](#check-source-and-types).
 - Right column:
   - **Where the time went**: a stacked bar splitting the recorded interval. It uses real parent links, including skipped depths and stacks deeper than 256 calls; synthetic inline/untraced frames are never counted as extra calls. If a subtree takes longer to scan, the other details are usable while **Calculating time breakdown…** is shown. Leaving Timeline pauses the scan; closing the panel or switching calls discards unfinished work.
 
@@ -1085,7 +1193,9 @@ Inline/untraced detail panels offer the recorded parent and **First recorded cal
 
 Recorded-call details use one column up to 960 px wide. In windows up to 960 px wide or 480 px high, or when the actual detail split is shorter than 140 CSS pixels, a newly selected call shows the **Call stack** button and recorded-frame count; the first page is built on first expansion. The actual height can be smaller than the saved preference when the toolbar and notes take more room. Use **Actions → Show call stack** with a mouse or touch input. **Export stack CSV** still exports the complete stack when collapsed. Taller splits in larger windows show the stack immediately; resizing does not close an open stack.
 
-**Export stack / error chain / inline chain / calls CSV** exports the entire selected list, including unloaded rows, without expanding the DOM. Columns retain row kind/order, recorded and owning slice indexes, depth/display level, trace/task indexes, return/caller/arguments/module, inline file/line, explicit outside-window counts, duration/self and original positions. Error paths also retain original chain origin/top/declared length, errno, outcome and `path_status`. Only actual recorded calls have measured columns; resolved inline/call-site, untraced and outside-window rows leave them blank. `_units` denotes call-order steps, `_ns` time values; `time_mode`, `duration_basis` and `position_basis` distinguish adjusted values and packed geometry. CSV uses UTF-8, quoting and spreadsheet-formula protection.
+**Export stack / error chain / inline chain / calls CSV** exports the entire selected list, including unloaded rows, without expanding the DOM. Columns retain row kind/order, recorded and owning slice indexes, depth/display level, trace/task indexes, return/caller/arguments/module, inline file/line, explicit outside-window counts, duration/self and original positions. Error paths also retain original chain origin/top/declared length, errno, outcome and `path_status`. Only actual recorded calls get duration values; resolved inline/call-site, untraced and outside-window rows leave them blank. `_units` denotes call-order steps, `_ns` time values; `time_mode`, `duration_basis` and `position_basis` distinguish adjusted values and packed geometry. `measured_duration` means no tracing overhead was subtracted, not that every duration was explicitly recorded. See [identical CSVs with different timing evidence](examples.md#check-duration-evidence-before-comparing-csvs). CSV uses UTF-8, quoting and spreadsheet-formula protection.
+
+For a worked example, [export a shared inline context and match the three recorded entries back to Text](examples.md#export-a-stack-with-inline-context). If the exit column is blank or both line numbers match, [use the original row to distinguish a complete call from a missing boundary](examples.md#when-the-exit-line-is-blank-or-the-two-line-numbers-match).
 
 At 4,096 rows and above, the CSV is prepared in batches with a progress indicator. You can keep paging or select **Cancel CSV** without downloading a partial file. Changing views pauses the job until you return to Timeline; closing details or selecting a different call cancels it. The file uses the **Overhead** setting at export start, so changing it mid-export never mixes measured and adjusted durations.
 
@@ -1111,6 +1221,8 @@ event rather than the first frame where `fullscreenElement` is null. See
 When a very short viewport cannot fit the toolbar and minimum chart/detail heights, the full-screen Timeline region can scroll vertically so details and their expand/close controls remain reachable. It does not automatically hide the chart or shrink it below 160px. Ordinary split layouts remain unchanged. Scrolling dismisses stale hover and moved Actions menus and repositions Tools without changing selection, time range, filters or the saved split. See [short full-screen behavior and validation](fullscreen-short-viewports.md).
 
 ### 6.6 Search and filter
+
+Try the [Find, Filter and trimming walkthrough](examples.md#choose-between-find-filter-and-trimming) to compare their effects on the same recording.
 
 Select a real call, then choose **Actions → Focus this task / Focus this function**
 to prepare a filter without typing an identity or escaping a symbol. The action
@@ -1146,12 +1258,12 @@ hide tracks, zoom or change Find, and retains context and raw data as before.
 
 ### 6.7 Measured durations and overhead subtraction
 
-With an overhead estimate (the header written by `fgcapture.sh --calibrate`, or `--overhead`) the **Overhead** button (`O`) appears:
+With an overhead estimate (the header written by `fgcapture.sh --calibrate`, or `--overhead`), the **Overhead** button (`O`) appears under **Timeline → Tools → Display**:
 
 - **measured**: measured durations.
 - **subtracted**: tooltips, the detail panel, summaries and analysis panels use durations with the overhead removed: `measured - per-child overhead × traced descendants - per-call overhead`, never below 0.
 
-**Slices are always placed and sized by measured time**; only the numbers change. The correction is an estimate: overhead depends on CPU, frequency and kernel configuration, and is off on paths with many interrupts or different cache behavior.
+**Slices are always placed and sized by measured time**. **Where the time went** and the original Text rows also stay unchanged. The correction is an estimate: overhead depends on CPU, frequency and kernel configuration, and can be off on paths with many interrupts or different cache behavior. [Compare both readings on the same recorded call](examples.md#compare-measured-and-corrected-durations).
 
 Measured self times are computed once; corrected self times are computed on first use. Subsequent switches reuse both results and their color scales instead of scanning every call again. The current detail/analysis panel and canvas still refresh, so the entire interaction is not constant-cost. See [switch performance and data-fidelity validation](performance-overhead-switch.md).
 
@@ -1161,7 +1273,7 @@ Measured self times are computed once; corrected self times are computed on firs
 
 *Inline view: a soft fill, small `inl` tag and thin dashed outline distinguish inlined functions (`__do_sys_sendto`, ...); the tooltip explains where their extent comes from. Untraced frames retain their full dashed outline and `untraced` label.*
 
-With `--vmlinux` and `funcgraph-retaddr` the tool knows whether a call site is inside inlined code. **Inline** (`I`) switches between two views and is remembered:
+When matching debug information resolves a recorded call site's inline chain, **Inline** (`I`) switches between two views and the report remembers the setting. [Try the shared return-site example](examples.md#read-a-shared-inline-context).
 
 - **hidden**: only the frames ftrace traced.
 - **shown**: inline frames between a parent and its children. Consecutive calls under the same parent that sit in the same inlined code are merged into one inline frame.
@@ -1185,7 +1297,9 @@ Tooltip and detail panel of an inline frame:
 | Inline chain at the call site | the full chain, this level in bold |
 | Traced calls inside | every recorded call inside; 100-row pages, keyboard navigation and full CSV export |
 
-In both views the call stacks list the inline frames. Adjacent nested records
+In both views **Call stack** and **Export stack CSV** include inline context
+for the selected recorded call, even when the inline slices are hidden.
+Adjacent nested records
 that share the same recorded return site reuse its inline source context rather
 than inserting that chain repeatedly. Real calls and their timing remain
 unchanged. Source reuse is not itself proof of a tail call; static tail-jump
@@ -1250,6 +1364,8 @@ or change filters, the selected call, tracks or the bottom panel's analysis scop
 - **Call-order mode**: use `u` / `unit` / `units` (default `u`), with exact thousandths supported.
   This is a drawing coordinate, not an ordinal call lookup; time units are rejected.
 
+**Starting from a raw trace timestamp?** Choose **Recorded timestamp** before pasting it. Compare both coordinate bases in the [kernel sample walkthrough](examples.md#jump-to-a-recorded-timestamp). If the option is missing, read the dialog hint before using offsets: a packed coordinate is not elapsed wall-clock time.
+
 Only decimal values are accepted: no hexadecimal, exponential notation, fractional nanoseconds,
 negative offsets, positions past the recorded extent or relative coordinates outside the safe integer
 range. End must exceed start. Invalid fields keep their text and display an inline explanation without
@@ -1263,6 +1379,7 @@ Locate a useful call or interval, open **Tools → Saved views…**, give it a n
 optionally expand **Add a note (optional)**, and choose **Save current view**.
 Click a saved name to restore it. The entry stays inside Tools: there is no
 permanent sidebar or extra row of toolbar buttons.
+To let someone else restore the same call and filter, follow the [handoff walkthrough](examples.md#hand-off-an-analysis-view).
 
 ![Saved analysis view](img/timeline_saved_views.png)
 
@@ -1270,23 +1387,29 @@ permanent sidebar or extra row of toolbar buttons.
   Find input, collapsed tracks, vertical reading position, and Inline / Overhead
   settings. Unsubmitted filter drafts are excluded; wait for or cancel active filtering.
 - Does not save expanded source or analysis-panel pagination, and does not
-  overwrite theme, full-screen state, detail height, colors or overlays. Restore
+  overwrite the display CPU, call depth, theme, full-screen state, detail height, colors, or overlays.
+  If the details open but the slice is hidden, [check the display settings](examples.md#if-a-restored-view-does-not-show-the-slice). Restore
   reuses the Timeline model without changing recorded data. Untimed reports keep
   their original coordinate basis, not measured time.
 - Views stay in this browser and are restored explicitly, not automatically on
   report open. Each report can keep 50 views and up to 1 MiB; reaching a limit
-  produces an explanation instead of silently dropping earlier views.
+  produces an explanation instead of silently dropping earlier views. If the list is empty after restarting `fgview`,
+  [check the port and browser profile](viewer.md#recover-saved-views-after-restarting-the-viewer).
+- **Saved views changed in another tab** means this change was not saved.
+  [Note the unsaved details before reloading and retrying](viewer.md#when-another-tab-changed-saved-views).
 - Expand **Import / export** to transfer JSON. It contains positions, filters
   and notes, not trace data, source or screenshots; share the matching report
   separately. Check notes and filters for private information before sharing.
+  Import only adds views to the list; click a name to restore it. If you see
+  **The saved filter could not be applied**, [check why the view did not restore](examples.md#if-import-succeeds-but-the-view-does-not-restore).
 - A generation-time fingerprint binds views to Timeline data, ignoring build
   duration, across matching single-file and sidecar reports. Different traces,
   parsing results or source annotations can change it. Mismatches are rejected,
   never guessed from function names or line numbers. Import merges existing
   views, skips duplicate content, and rejects a corrupt, oversized or incompatible
   file as a whole rather than partially changing the saved list.
-- If browser storage is unavailable or full, views remain usable and exportable
-  in the current tab; the dialog warns that they may not survive closing it.
+- If browser storage is unavailable or full, new changes stay in this tab.
+  [Export the views before refreshing or closing the tab](viewer.md#when-the-browser-cannot-store-saved-views).
   Corrupt existing storage is not overwritten. **Remove** deletes a saved view,
   never a call or the trace.
 
@@ -1316,11 +1439,19 @@ Shift + drag on a track selects a time range in that track; Shift + Alt + drag s
 - Click a column header to sort; the active sort is underlined. Each page has at most 100 functions. Use **Previous / Next**, or enter a **Page** number and press Enter or **Go**. The current function interval and total remain visible. Reopening the same range and Text round trips preserve the page; changes to the range, track, matching calls, Overhead or sort return to page one. Paging reuses the aggregates and sort without walking the calls again. Clicking a function row highlights exact-name matches without selecting a call.
 - **Export CSV** downloads **all** functions in the current range, track scope, filter and sort order, not just the current page. Large exports prepare in batches: you can keep paging or choose **Cancel CSV** without saving a partial file. Switching to Text pauses preparation until you return to Timeline. Changing the range, sort, or filter cancels the old export. The UTF-8 CSV includes range boundaries, scope, off-CPU total, filter expression, `time_mode` and `duration_basis`. Self/inclusive columns are explicitly named `self_estimate_ns` / `inclusive_estimate_ns`; `max_call_ns` retains the whole-call duration. Overhead-subtracted values are estimates. In call-order mode (`count`), columns use `_units` instead of `_ns` (one unit = one call-order step); compressed mode (`compressed`) uses packed durations, not real timestamps. Function names and other string cells are protected against spreadsheet formula interpretation.
 
+**Calls = 0 with nonzero time?** The range can cut through a call that started earlier. [Try it in the kernel sample](examples.md#why-can-calls-be-zero) and compare the table with the CSV boundaries.
+
+**Why does the CSV include other calls when the chart shows only one CPU?** The CPU and depth menus change only the display. Use **Tools → Filter calls** to limit the calls included in the summary. [Compare the display and export scopes](examples.md#why-a-one-cpu-display-can-export-other-calls).
+
+**Revisiting an exported range?** [Use the CSV boundaries to move the viewport, or a saved view to restore the exact selection](examples.md#return-to-an-exported-time-range).
+
 For 100 or fewer functions, no pager appears. The pager pins to the panel bottom in regular panes. In very short panes it moves before the table and scrolls normally, so you can turn a page without scrolling through every row. Narrow headers scroll vertically with the content rather than cover the table. Header and paging controls stay in the viewport when a wide table scrolls horizontally; touch paging and export controls are at least 44px high. See the [range-paging record](performance-range-summary.md) for layout, complete-export checks and measurements.
 
 The range panel stays open when filtering or switching Overhead, even if an analysis panel was open before selecting the range. No matching calls produces an explicit empty state and disables CSV export. The header wraps in narrow windows so export and close remain reachable.
 
 ### 7.2 Duration distribution (H)
+
+To see which numbers change when you select a duration bucket, follow the [distribution and CSV walkthrough](examples.md#distinguish-distribution-statistics-from-the-export-scope) using a ready-made report.
 
 ![an_dist](img/an_dist.png)
 
@@ -1356,6 +1487,8 @@ Comparison controls, scope notes and pagination remain inside the viewport when 
 
 ### 7.3 Critical sections (Sections)
 
+[Locate a preemption-disabled interval in the kernel sample](examples.md#distinguish-critical-sections-from-reschedule-windows) and use the CSV line numbers to check the boundaries in Text.
+
 ![an_sections](img/an_sections.png)
 
 *Sections panel (tests/data/pi4_sched.txt): irqs-off / preempt-off / BH-off regions, one row each, with where they started and ended and the functions with most self time inside.*
@@ -1387,6 +1520,8 @@ Changing the sort column returns to page one, without replacing the header or pa
 Large CSV exports in either panel run in batches with progress and **Cancel CSV**. You can keep paging during export. Switching to Text pauses it; returning to Timeline resumes it. Changing the sort, kind, shared filter or Overhead, or leaving the analysis panel, discards the old export. The browser downloads only the complete file.
 
 ### 7.4 Error summary (Errors)
+
+Start with the [mixed-sample walkthrough](examples.md#trace-a-return-to-its-caller) to distinguish an error that reaches the syscall boundary from the application's final outcome.
 
 ![an_errors](img/an_errors.png)
 
@@ -1458,11 +1593,20 @@ The error navigator in the toolbar (`◀ N errors · to user ▶`): click the la
 
 ### 7.5 Wait chain (click an off-CPU segment)
 
-Try the [mixed-sample walkthrough](examples.md#read-an-off-cpu-wait) before interpreting your own trace. **Off-CPU** is the whole time between switch-out and the recorded resume, not necessarily time blocked. When a matching `sched_wakeup` marks a runnable boundary, the bar separates **Switch-out → wakeup** from **Wakeup → resume**; click either part to see its duration in the header. If only `sched_waking` was recorded, the request can identify the source but cannot split the wait. If only `sched_wakeup` was recorded, a matching resume can establish latency without naming a waker.
+Select **Replay wait** to inspect the selected wait. Pick a step directly, scrub between events, or use the previous/next buttons. **Play steps** uses fixed pauses without rescaling trace time; **Zoom to phase** frames the current interval. **Open line … in Text** is available when the report has a source line. Missing events are not invented, and a task that was already runnable at switch-out does not need a wakeup. **Seen running** marks the first subsequent observation rather than claiming an exact switch-in.
+
+Try the [mixed-sample walkthrough](examples.md#read-an-off-cpu-wait), then [verify the scheduling events in Text](examples.md#verify-the-wait-in-text). **Off-CPU** is the time away from the CPU, not necessarily time blocked. To explain a long bar, check the selected row's **switch-out state**, **wake latency**, and **run again on** together:
+
+| What the selected wait shows | What you can conclude |
+|---|---|
+| **Switch-out → wakeup** and **Wakeup → resume** | A matching `sched_wakeup` marks the recorded runnable boundary. Click either part to compare its duration with the whole wait. Only the second part is the recorded runnable delay. |
+| `R` or `R+` at switch-out | The task was already runnable when it left the CPU. Inspect the switch-out-to-resume interval. A wake latency of `not recorded` (blank in CSV) does not imply a missing wakeup here. |
+| A wake request, but no runnable boundary | `sched_waking` can identify the request source but cannot split the wait. Conversely, `sched_wakeup` plus a recorded resume can establish latency without identifying a waker. |
+| **≥** before the wait duration | No resume was recorded for this interval. The shown extent ends at trace end; do not treat it as a completed wait or compute wake latency from that endpoint. Check for lost records before treating it as a lower bound on the actual wait. |
 
 When the kernel exposes `sched:sched_blocked_reason`, kernel `--sched` and default mixed scheduling capture include it. The tooltip and Wait chain show the recorded blocking site and `I/O wait` flag separately from the stack-derived **waiting in** function. Only records that match an observed wait for the target PID annotate it. A missing flag is unknown, not `no`; `I/O wait: yes` does not make the entire off-CPU interval device I/O time. For reports with matched evidence, Wait chain CSV adds `blocked_function` and `io_wait` (`1`/`0`, blank if unknown).
 
-Narrow detail panes show the task, wait duration, waiting function, and waker without horizontal scrolling. Select **All columns** for the waker's function, wake latency, resume CPU, and link gap. The toggle keeps the current page, and CSV always includes all fields.
+Narrow detail panes show the task, wait duration, waiting function, and waker without horizontal scrolling. Select **All columns** for the waker's function, wake latency, resume CPU, and link gap. The toggle keeps the current page, and CSV always includes all fields. Wide tables scroll inside the panel; long task and function names leave the close and export controls accessible.
 
 At wide zoom levels, dense short waits starting in the same pixel and stack row can share a hatched marker. An exact-time hit still selects the original wait. Clicking a gap in the marker opens the first recorded wait in the group, as indicated in the tooltip and details. Zoom in to inspect individual waits. The markers do not change range statistics or CSV exports.
 
@@ -1488,11 +1632,17 @@ The selected row and its associated wakeup are recorded observations. Each furth
 
 Resolved short chains download immediately. Long or not yet fully resolved chains export in batches, showing processed rows when the total is unknown. Paging and navigation remain available. Text pauses the export, and returning to Timeline resumes it. **Cancel CSV**, closing the panel, or choosing a different chain cancels the pending file. See the [wait-chain export measurements](performance-wait-csv.md).
 
-An interval still open at trace end shows **≥** before its duration; this is a lower bound. Its resume CPU and wake latency are not known, and CSV leaves the end/resume/latency fields empty with `end_status=trace_end_lower_bound`. Recorded waiting information remains available even without scheduler events; the panel then also explains how to capture them. Long task/function names cannot push the close/export controls outside compact windows; wide tables scroll inside the panel.
+When reading or summarizing the CSV:
 
-In CSV, `ready_time_ns` is the recorded runnable boundary. Use `wait_end_ns − ready_time_ns` for wake latency, not `wait_end_ns − wake_time_ns`. A `sched_wakeup` may be logged in an IPI on the target CPU; the task logging that event does not establish who requested the wake. `fgcapture --sched` in kernel mode enables available scheduler events, including `sched_waking` and `sched_wakeup` when the kernel exposes them.
+- **Find the wait you clicked.** `link_kind=selected` marks that row; subsequent rows with `link_kind=temporal` are candidates, not confirmed causes.
+- **Keep blank separate from `0`.** `wake_latency_ns` is `wait_end_ns − ready_time_ns` when both boundaries were recorded. A `0` (shown as `0 ns` in the table) means they have the same recorded timestamp, not that the actual delay was necessarily zero. A blank means the delay was not established. Leave blank values out of latency averages and percentiles, and report how many rows had a value. Do not substitute `wake_time_ns` for readiness.
+- **Do not treat an open wait as a completed one.** With `end_status=trace_end_lower_bound`, `waited_ns` reaches only to the end of the trace, and the end timestamp, resume CPU, and wake latency are blank.
+
+A `sched_wakeup` may be logged in an IPI on the target CPU; the task logging that event does not establish who requested the wake. Existing wait information remains available with incomplete scheduling evidence. To record more, `fgcapture --sched` in kernel mode enables available scheduler events, including `sched_waking` and `sched_wakeup` when the kernel exposes them.
 
 ### 7.6 Scheduling latency (Sched latency)
+
+[Use the kernel sample](examples.md#distinguish-critical-sections-from-reschedule-windows) to distinguish a preemption-disabled interval from a reschedule window or an off-CPU wait. If windows disappear after applying a function filter, [compare the results before and after clearing it](examples.md#check-windows-before-and-after-filtering).
 
 ![an_lat](img/an_lat.png)
 
@@ -1514,7 +1664,9 @@ Pending windows cover every nonzero NEED_RESCHED / NEED_RESCHED_LAZY / PREEMPT_R
 
 ![an_tasks](img/an_tasks.png)
 
-*Tasks in sample.html: all seven recorded identities are accessible, including six without traced calls. The time range includes the scheduling tail after the last call.*
+*Tasks lists recorded identities even when they have no function slices.*
+
+For a reproducible example, [find a task with no recorded calls and verify its switch-in](examples.md#find-a-task-with-no-recorded-calls).
 
 - **Find** performs case-insensitive literal matching on current/old names, PID and CPU labels; characters such as `[` are not regular expressions. Changing only letter case or surrounding spaces preserves the current page. **Kind** distinguishes tasks, idle, CPU fallback and all-task fallback identities. **Reset** clears these controls and any single-task scope from a CPU click.
 - Columns show task/PID, kind, observed CPUs, real calls, shared-filter matches, error origins **including minor chains**, recorded run-interval count, and trace span. Click sortable headers: task names sort ascending; numeric statistics sort descending; ties retain original task order. CPU 0 is retained. Synthetic inline/untraced frames never increase call/error counts.
@@ -1531,6 +1683,8 @@ Pending windows cover every nonzero NEED_RESCHED / NEED_RESCHED_LAZY / PREEMPT_R
 ![an_children](img/an_children.png)
 
 *All ten direct recorded functions of `path_openat` in tests/data/pi4_sched.txt, instead of just the eight preview entries.*
+
+For a walkthrough from groups to individual calls and original records, see the [child export example](examples.md#export-the-direct-children-of-one-call).
 
 - Open a real call's details and choose **Explore all children**. **Groups** lists every function's count, inclusive sum, self sum, mean and maximum; **Calls** lists individual children with duration/self, original start, CPU and call site. Native sortable headers use ascending name/start or descending numeric values, with original slice-index ties.
 - Large lists can show **Preparing child list…** while grouping, finding or sorting. You can still edit **Find**, change modes and change sort order. Paging and export wait for the current result, so they do not use stale rows. Changing views pauses the work until you return; closing the list or returning to call details discards it.
@@ -1560,7 +1714,30 @@ python3 funcgraph.py --compare before.txt --output cmp.html after.txt
 
 The current trace (`after.txt`) and the base (`before.txt`) are rebuilt the same way and summarized per function; pre-filters apply to both. `--timeline` is not needed: sorting controls and browser CSV export work independently.
 
-**Return types and modules:** with `--vmlinux`, `--btf` and `--module-dirs`, each side selects types for its own recorded modules, including modules present only in the baseline. The current trace's module database is not imposed on the baseline. Parsed kernel and module BTF is reused within one report; a new report reads it afresh, even in the same Python process. These paths still apply to both sides: supply matching binaries, not two unrelated kernel builds expecting automatic version matching. Missing types remain unverified; a negative value alone does not prove an error.
+Compare's function filter selects table rows, not which invocations are counted. The Timeline viewport and the shared Timeline/Text filter don't change Compare totals. To compare a particular call tree or time range, select it during generation. See [the same recordings compared with and without `--graph`](examples.md#compare-within-a-call-tree).
+
+Compare groups calls by recorded function name (and user/kernel space when either input is uftrace). It does not match individual invocations or distinguish kernel modules. [Check the module on each side before attributing a delta](examples.md#check-whether-a-symbol-refers-to-the-same-module). It also doesn't group by parent: [opposite changes under two callers can cancel in the total](examples.md#compare-the-same-function-under-different-callers), even when the distribution is unchanged.
+
+**Zero deltas do not prove the duration distribution stayed the same.** Compare does not compare percentiles. To check the median or tail, [export per-function statistics separately for both inputs](examples.md#when-a-zero-delta-hides-a-change-in-the-median).
+
+### Check whether the runs are comparable
+
+1. **Capture the same work.** Use the same machine, input, and amount of work; vary only what you're testing. Keep recording options such as function and task scope, depth, events, and buffer choice fixed. [Check both recordings](#check-what-was-recorded) for lost records and incomplete calls in the interval you care about. Repeat the workload before treating a one-off delta as a regression.
+2. **Check the selected scope on both sides.**
+   - **Task:** `--pid` selects the same number in both recordings, which may not be the same workload. [Try an example with different PIDs](examples.md#compare-a-task-whose-pid-changed).
+   - **Input format:** For two uftrace directories, [export the baseline before comparing](uftrace.md#compare-two-uftrace-recording-directories); uftrace inputs don't support generation-time filters. For trace-cmd `.dat` inputs, an explicit `--raw-instance NAME` must select the same name in both files. Matching names don't prove matching contents. See [both `.dat` comparison recipes](raw-input.md#compare-two-trace-cmd-recordings) for automatic and explicit selection.
+   - **Time:** Relative `--time-range` offsets start at each input's first timestamp, not at the start of the operation. [Try aligning by the operation instead](examples.md#compare-the-same-phase-not-the-same-offset) or capture it separately. A time-mode warning calls for checking the inputs; its absence doesn't make two runs comparable.
+3. **Read Calls before reading time.** Confirm the header order `Base → Current` (`Δ = Current − Base`). If the names are identical, [give the two files distinct labels without renaming them](examples.md#tell-two-same-named-recordings-apart). Compare **Inclusive** (sum across calls) and **Mean incl** (per call) with the call count. If the count is zero or a row is marked **new**/**gone**, check the recording and filter scope before attributing the difference to code. **Self time** excludes only traced direct callees; it is not CPU time. Red means an increase, not a statistically significant regression. [Try both patterns on the offline samples](examples.md#read-calls-and-durations-in-compare).
+
+Use the same measured or adjusted setting when comparing table or CSV results. When available, **subtract tracing overhead** applies estimates to the table and CSV, not to the summary pills. It cannot make differently captured runs equivalent. The **traced time** pill sums outermost call durations; it is not the workload's wall-clock duration. See [the example where the delta reverses](examples.md#why-subtracting-tracing-overhead-can-reverse-a-delta).
+
+**Time mode describes the recording, not the evidence for an individual call.** In a Compare report, **Timeline** and **Text**, if included, show only the current recording. Generate a separate report for the baseline, or use the [two-container check](raw-input.md#require-original-containers-on-both-sides) to get both reports from `.dat` files. Find the calls in each **Timeline** and follow **trace lines** to check the original lines in **Text**:
+
+- **Call order only (`count`):** If either input uses this mode, Compare shows **Call-order data: compare calls, not durations**. Use **Calls**; the time columns and CSV deltas ending in `_ns` are not real time. [Try two recordings without timing](examples.md#compare-call-counts-without-timing).
+- **Compressed time (`compressed`):** There are no timestamps, but the parser recognizes a duration column. You can compare recorded call durations when the values are present, but not reconstruct the gaps between calls. Even an entirely blank duration column can produce `compressed`; without values there is no timing evidence, even if the durations match and there is no warning. [Try two recordings with the same mode but different evidence](examples.md#check-duration-evidence-before-comparing-csvs).
+- **Timestamps still need complete call boundaries:** Compare can include calls with a missing entry or return. You can compute the span from both boundary timestamps, but don't infer a performance change from a call with only one known boundary. [Try the example with a missing return on one side](examples.md#check-for-missing-returns-before-comparing-durations).
+
+### Controls and export
 
 - **Tags at the top**: changes of traced time (total of outermost calls), calls and error chains. Changes under 5% are grey, increases red, decreases green. A yellow warning appears when the two traces have different time modes (e.g. one without timestamps).
 - **Table**: for every metric three columns: base, current, Δ.
@@ -1574,7 +1751,8 @@ The current trace (`after.txt`) and the base (`before.txt`) are rebuilt the same
 | max | longest call |
 | errors | error origins |
 
-- **Δ colors**: **red** increase, **green** decrease, **grey** under 5%. The bar next to the sorted metric shows the size of the change. **new** after a name: only in the current trace; **gone**: only in the base.
+- **Δ colors**: **red** increase, **green** decrease, **grey** under 5%. The bar next to the sorted metric shows the size of the change.
+- **new / gone**: zero calls in the selected base or current scope, respectively. Neither label proves a code change. See [the sample with two similar recorded names](examples.md#check-what-new-and-gone-mean).
 - **Controls**: function regex filter; **changed only** retains changes in any of calls, inclusive time, self time, maximum duration, or errors; sort by `|Δ|`, `Δ`, `Δ%`, `current`, `base`. Click a header button or press Enter / Space to choose the metric; activating the current metric or sort mode again keeps your place. With overhead estimates for both traces, **subtract tracing overhead** appears. An empty result displays an explanation.
 - **Responsive filtering**: complex regexes match in a cancellable background worker while the previous complete table stays visible. **Cancel** or Escape restores the last completed expression; editing or switching views cancels old work. Input-method composition does not submit early. Invalid syntax and background failures keep the table and explain recovery; Enter retries failures. Restricted browsers explicitly report the page-thread fallback, which can still block on a difficult expression. See [measurements and limits](performance-compare-regex.md).
 - **Narrow windows and scrolling**: table height adapts to the viewport and controls above it. Function names stay pinned when scrolling horizontally, and headers stay pinned vertically. Use Tab to focus the table region and arrow keys to scroll; hover over a truncated function name to see it in full.
@@ -1583,270 +1761,316 @@ The current trace (`after.txt`) and the base (`before.txt`) are rebuilt the same
 - **Large tables**: each page holds at most 400 rows. For multi-page results, use **Previous / Next** or enter a number in **Page** and press Enter or **Go** to jump directly. The pager shows the total pages; the current row range moves to the toolbar count line on narrow screens. Paging replaces rows without accumulating DOM, filtering or sorting again. New filters, sort, changed-only or overhead settings start at the first page; view switches and resize keep the current page. Paging resets vertical table scroll but retains its horizontal position. Delta bars share the complete matching population's scale. CSV exports all matching rows, not just the current page.
 - **Compact controls**: narrow or touch layouts put the query, **Sort order** menu, changed-only and overhead settings behind **Filters**. A dot on **Filters** marks non-default settings or a query draft; expanding/collapsing keeps settings and the current page. In narrow windows and short landscape layouts, the metric menu displays and sorts one Base / Current / Δ group at a time, starting with **Self time**; sorting by function name keeps Self time visible. Wide layouts show all metric columns, and CSV always includes them. Short windows move the summary below the table and let the page scroll rather than compress the table until only its headers fit. Both header rows scroll as a single sticky group. Touch filter controls and paging buttons have a 44px minimum height. See [paging validation and measurement limits](performance-compare-paging.md).
 
-The traces should have similar tracing overhead (same options, same machine) for the differences to mean something.
+**Return types and modules:** with `--vmlinux`, `--btf` and `--module-dirs`, each side selects types for its own recorded modules, including modules present only in the baseline. The current trace's module database is not imposed on the baseline. Parsed kernel and module BTF is reused within one report; a new report reads it afresh, even in the same Python process. These paths still apply to both sides: supply matching binaries, not two unrelated kernel builds expecting automatic version matching. Missing types remain unverified; a negative value alone does not prove an error.
 
 ## 9. Export and automation
 
-`--export FILE.json` or `--export FILE.csv` writes the analyses next to the HTML; `--timeline` is not needed:
+| What you need | Where to export it |
+| --- | --- |
+| Per-function totals for a spreadsheet or script | Add `--export FILE.csv` when generating the report. It writes only the `functions` table. |
+| Error chains, scheduling and critical sections for a script | Use `--export FILE.json`. This is analysis output, not [uftrace JSONL](uftrace.md#open-a-recording-you-already-have) that you can import again. |
+| Error details in the current scope, a specific call stack, or one wait's wake chain | Use **Export … CSV** in the relevant browser panel. Check the panel's filter and **Overhead** state; the current page does not limit the export. |
+
+Command-line exports use the data retained at generation, without subtracting tracing overhead. Browser filters and the overhead toggle do not change those files. When the original timing is missing, the statistics can include model estimates, as the [CSV comparison example](examples.md#check-duration-evidence-before-comparing-csvs) demonstrates.
+
+`--export FILE.json` or `--export FILE.csv` writes analysis results while generating HTML. It does not need `--timeline`:
 
 ```bash
 python3 funcgraph.py --export result.json --output report.html ftrace.txt
 ```
 
-Durations in the JSON are in ns, times relative to the first event:
+Timing modes express durations in ns, but the values can include estimates. In timestamped reports, positions are relative to the report's time origin. Check `meta.mode`: `count` mode only represents call order and cannot be used to compare durations. Other modes do not guarantee that each duration was explicitly recorded; [check the original evidence](examples.md#check-duration-evidence-before-comparing-csvs).
 
 | Key | Content |
 |---|---|
-| `meta` | trace name, time mode, capabilities (caps), overhead estimate, number of calls |
-| `functions` | per function `name, calls, total, self, max, p50, p90, p99, errors`, sorted by self |
+| `meta` | trace name, time mode, capabilities (caps), overhead estimate, number of calls, and `lost_markers` (number of recognized lost-event markers, not the number of lost events) |
+| `functions` | per function `name, calls, total, self, max, p50, p90, p99, errors`, sorted by self. `total` is not elapsed wall time and `self` is not CPU time; see the [worked example](examples.md#distinguish-summed-duration-from-elapsed-and-cpu-time). `errors` counts non-minor kernel chains originating in the function. JSON also includes `estimated_calls` (Timeline marks the duration as estimated, including timestamp inference and display placeholders) and `incomplete_calls` (entry or exit missing). The counts can overlap and do not change which calls the percentiles include. For uftrace inputs, both JSON and CSV include `space`. Use `(space, name)` to [distinguish same-named user and kernel functions](examples.md#distinguish-same-named-user-and-kernel-functions). |
 | `errors` | per error chain `origin, top, entry, errno, name, fate` (user / handled / escaped) `, verified, frames, task, pid, start` |
+| `user_api_failures` | user API failure hints when present, separate from kernel error chains |
 | `sections` | critical sections `kind` (irqs_off / preempt_off / bh_off) `, duration, task, pid, start, started_in, ended_in, max_depth` |
 | `sched_latency` | need-resched windows `task, pid, start, duration, max_preempt, irqs_off` |
 | `atomic_sleep` | sleeping functions in atomic context `function, reasons, parent, task, pid, start` |
 | `off_cpu` | off-CPU segments `task, pid, start, duration, waiting_in, state, preempted, woken_by` |
 
-The CSV contains only the `functions` table.
+### Check a function's p99 in CI
 
-A CI check:
+Run this example from the repository root with a `funcgraph` build that exports the evidence fields above. It keeps both the JSON and the HTML for diagnosis. If conversion fails, the check does not read a stale export from an earlier run.
 
 ```bash
-python3 funcgraph.py --export r.json --no-text-view --timeline --output r.html ftrace.txt
-python3 - <<'EOF'
-import json, sys
-d = json.load(open('r.json'))
-f = {x['name']: x for x in d['functions']}
-if f.get('vfs_read', {}).get('p99', 0) > 50_000:            # p99 above 50 us
-    sys.exit('vfs_read p99 regression')
-if any(s['kind'] == 'irqs_off' and s['duration'] > 200_000 for s in d['sections']):
-    sys.exit('irqs off for more than 200 us')
-if d['atomic_sleep']:
-    sys.exit('sleeping function called in atomic context')
+TRACE=${TRACE:-samples/sample_io.txt}
+FUNCTION=${FUNCTION:-__x64_sys_recvfrom}
+MIN_CALLS=${MIN_CALLS:-2}
+MAX_P99_NS=${MAX_P99_NS:-10000}
+funcgraph "$TRACE" --no-config --timeline --export ci-analysis.json --output ci-report.html &&
+python3 - "$FUNCTION" "$MIN_CALLS" "$MAX_P99_NS" <<'EOF'
+import json
+import sys
+
+function, minimum, limit = sys.argv[1:]
+minimum, limit = int(minimum), int(limit)
+with open('ci-analysis.json', encoding='utf-8') as stream:
+    analysis = json.load(stream)
+if analysis['meta']['mode'] not in {'abs', 'rel', 'compressed'}:
+    sys.exit('Cannot check p99: the recording has no usable timing')
+row = next((row for row in analysis['functions']
+            if row['name'] == function and row.get('space', 'kernel') == 'kernel'), None)
+if row is None:
+    sys.exit(f'Cannot check p99: kernel function {function} was not recorded')
+if row['calls'] < minimum:
+    sys.exit(f'Cannot check p99: {function} has {row["calls"]} calls; need {minimum}')
+estimated = row.get('estimated_calls')
+incomplete = row.get('incomplete_calls')
+lost = analysis['meta'].get('lost_markers')
+if any(value is None for value in (estimated, incomplete, lost)):
+    sys.exit('Cannot check p99: export lacks timing evidence; regenerate with a newer FuncGraph')
+if estimated or incomplete:
+    sys.exit(f'Cannot check p99: {function} has {estimated} estimated and {incomplete} incomplete calls')
+if lost:
+    sys.exit(f'Cannot check p99: the report contains {lost} lost-event markers')
+if row['p99'] > limit:
+    sys.exit(f'{function} p99 {row["p99"]} ns exceeds {limit} ns')
+print(f'{function}: p99 {row["p99"]} ns across {row["calls"]} calls (limit {limit} ns)')
 EOF
 ```
+
+The sample passes with 2 calls and a p99 of 9129 ns. Set `MAX_P99_NS=9000` and rerun to see a threshold failure. Two calls demonstrate the check, not a reliable production percentile. Choose a representative workload, enough calls, and a budget measured with the same capture options. For mixed reports, the `space` check keeps an identically named user-space function out of this kernel gate.
+
+This is a conservative gate. It won't report a pass if the target has [estimated durations](examples.md#check-duration-evidence-before-comparing-csvs) or incomplete calls, or if the report contains a lost-event marker on any CPU. A pass still doesn't prove capture completeness or timing accuracy: [check the capture scope, timing, and target calls](#check-what-was-recorded). Likewise, an empty `sections` or `atomic_sleep` array is not a pass unless the capture includes the evidence those analyses need.
 
 ## 10. FAQ
 
 | Symptom | Start here |
 | --- | --- |
 | A command is missing, capture is refused, or a trace won't import | [Installation, capture and input](#installation-capture-and-input) |
-| The report picked the wrong preset or omits expected calls | [Generate a clean report from the same trace](#generate-a-clean-report-from-the-same-trace) |
+| `fgreport` fails to convert a `.dat` file to HTML | [Troubleshoot raw conversion by error](raw-input.md#if-conversion-fails) |
+| `Bundled KernelShark is unavailable` | [Choose the desktop launcher for your installation](../integrations/kernelshark/README.md#bundled-kernelshark-is-unavailable) |
+| A tab is missing, or the report says `Text omitted` | [Check which views were generated](#a-report-tab-is-missing) |
+| Expected calls or event rows are missing | [Find where the data is missing](#find-where-the-data-is-missing) |
+| Saved views import succeeds, but the Timeline doesn't move | [Check whether the view was added, restored, or blocked by a filter error](examples.md#if-import-succeeds-but-the-view-does-not-restore) |
+| Conversion reports `the pre-filter kept no trace lines` | [Check the conversion-time filters](#when-the-pre-filter-keeps-no-calls) |
+| Conversion reports `Timeline: 0 slices` | [Check whether the report contains scheduling data rather than calls](#read-a-timeline-with-zero-function-slices) |
+| Call counts rise after merging files | [Check for overlap between the full file and its split files](examples.md#call-counts-rise-after-merging-files). |
+| The report picked the wrong preset | [Generate a clean report from the same trace](#generate-a-clean-report-from-the-same-trace) |
+| `no preset` or `preset … not in …` | [Check which INI was read and by which command](#a-preset-is-listed-but-cannot-be-used) |
+| `fgreport` stops with a `configparser` error | [Run the converter without the broken config](#if-the-config-file-cannot-be-parsed) |
+| Generating a report fails at `--output` | [Choose a valid destination without replacing the old report](viewer.md#when-the-output-path-is-rejected) |
 | Timeline has no gaps; wakeups or arguments are missing | [Check what was recorded](#check-what-was-recorded) |
 | Source is missing or off by lines; a return value looks like a false error | [Check source and types](#check-source-and-types) |
 | The report is slow or stops working after being copied | [Choose a format for a large report](#choose-a-format-for-a-large-report) |
+| Troubleshooting didn't resolve the problem | [Collect the details needed to reproduce it](#report-a-problem) |
 
 ### Installation, capture and input
 
-- **`fgreport` or `fgcapture` not found:** Run `python3 -m pip show funcgraph` in the same environment where you installed the wheel. If you installed into a virtual environment, activate it or use the full path to its command. A single-file HTML report already opens in a browser without these tools.
-- **`tracing is active` or `another fgcapture session owns tracefs`:** The recorder is protecting tracefs while it is in use. Do not write to `tracing_on` or remove a lock file to bypass the check. Identify who owns the session, use an idle test environment, or [replay an example](examples.md). Only kernel or mixed capture needs root; generating and viewing reports do not.
-- **A `.dat` or `.data` input won't import:** For a trace-cmd `.dat` container, [set up the raw decoder](raw-input.md#optional-dependencies) to generate HTML or open the recording directly in [KernelShark](../README.md#try-the-kernelshark-desktop-preview). Use `fgreport --uftrace capture.data` for a uftrace **directory** and [check the patched recorder](uftrace.md#install-and-select-the-recorder). An exported FuncGraph JSONL file opens directly, without uftrace. If you have one ftrace text file per CPU, pass all files to the same `fgreport` command to merge them by timestamp.
+- **`fgreport` or `fgcapture` is missing or doesn't behave like the version you installed:** [Check which command is running](#check-which-command-is-running). A single-file HTML report already opens in a browser without these tools.
+- **`tracefs not found`, `tracing is active`, or `another fgcapture session owns tracefs`:** [Run the read-only capture checks](capture.md#diagnose-a-tracefs-capture-refusal). Do not clear tracefs settings or remove the lock file to bypass the refusal. If you only need to practice generating a report, [replay an example](examples.md#offline-replay) without root.
+- **Mixed capture reports enabled events, nonempty filters, or no `mono` clock:** [Check the controls for that error](capture.md#mixed-capture-refuses-after-tracing-is-off) without writing to tracefs.
+- **A trace file or directory won't import:** For a trace-cmd `.dat` container, [use the conversion error to distinguish toolchain, runtime library and recording buffer problems](raw-input.md#if-conversion-fails). To open the recording without generating HTML, use [KernelShark](../README.md#try-the-kernelshark-desktop-preview). For uftrace **directories** and exported **JSONL files**, see [the separate import commands](uftrace.md#open-a-recording-you-already-have) and [what each error means](uftrace.md#if-import-fails). If you have one ftrace text file per CPU from the same recording, [merge them into one timeline](examples.md#merge-files-from-one-recording).
+
+#### Check which command is running
+
+This example uses the README's virtual environment. Set `venv` to its actual path if you installed elsewhere. Run these checks in the **Bash** terminal where you see the problem, without `sudo`:
+
+```bash
+venv="$HOME/.venvs/funcgraph"
+"$venv/bin/python" -m pip show funcgraph
+command -v fgreport fgcapture
+type -a fgreport fgcapture
+"$venv/bin/fgreport" --help
+```
+
+- If `bin/python` is missing, check the environment path first. If `pip show` says `Package(s) not found`, FuncGraph is absent from **that environment**. Use the [installation command](../README.md#install) for the chosen environment, not another environment's `pip`.
+- If the full path prints help but `command -v` doesn't find it or points elsewhere, run `source "$venv/bin/activate"` and check again. Use `type -a` to list aliases, functions, and scripts with that name. If another command still takes precedence, run `"$venv/bin/fgreport"` directly or remove the shell setting that shadows it. Reinstalling isn't necessary.
+- If `fgreport` says `bad interpreter` and the interpreter path is cut off at a space, try `"$venv/bin/python" "$venv/bin/fgreport" --help`. If that prints help, you can invoke it with that Python, or create a new environment at a path without spaces and install the wheel there to run `fgreport` directly. Don't move the existing environment.
+- If the correct launcher prints help but `fgreport kernelshark` says `Bundled KernelShark is unavailable`, the launcher isn't missing. [Use the desktop error to check the package and launch method](../integrations/kernelshark/preview-guide.en.md#read-the-installed-fgreport-error).
+
+### A report tab is missing
+
+| What you see | Next step |
+| --- | --- |
+| Trace rows are visible but there is no **Timeline** tab | Add `--timeline` when generating with `funcgraph`; `fgreport` requests it by default. If conversion still says `timeline tab omitted`, check whether any calls or timed scheduling or process lifecycle events remain. [Trimming to the middle of a call](examples.md#generate-a-smaller-report-from-a-range) can drop it altogether. |
+| The report says `Text omitted`, and **Text** has no trace rows | The report was generated without those rows; it may still show a **Text** button. Check `--no-text-view` and your preset. In explicit single-file mode, `fgreport` may also omit the rows automatically for large text inputs. Regenerate with `--text-view` and remove any `--no-text-view` from the command line. |
+| **Text** is empty while loading or shows `Unable to open text` | [Use the Text status to distinguish loading from a failed read](viewer.md#if-text-is-slow-to-open). Don't regenerate until you know why it is empty. |
+| There is no **Compare** tab | Generate with a baseline recording. Use `fgreport -c BASE` or `funcgraph --compare BASE`, where `BASE` is the original before-change recording, not an HTML report. See [the comparison walkthrough](examples.md#read-calls-and-durations-in-compare). |
+| The tab exists but calls or events are missing | The tab is not missing. [Check filters, then report generation and capture](#find-where-the-data-is-missing). If sidecar data fails to load, [check the bundled resources](viewer.md#troubleshooting) first. |
+
+If you still have the original recording, [generate a separate report that keeps **Text** and requests **Timeline**](#generate-a-clean-report-from-the-same-trace). There's no need to record again. If you only have the HTML, neither your browser nor `fgview` can add views or trace rows that weren't generated. Ask the sender to regenerate the report from the original recording.
+
+### Read a Timeline with zero function slices
+
+`Timeline: 0 slices` counts function calls, not scheduling events. If conversion succeeded and the report has **Timeline**, you can still inspect the scheduling evidence it contains:
+
+1. In **Timeline**, choose **Fit trace** (not **Fit calls**) and turn on **Tools → Off-CPU** if it is off. Click a gray wait bar on a task track to open **Wait chain**.
+2. Check the switch-out and resume. If the task was blocked and the report also has its recorded wakeup, you can separate blocked time from time spent runnable but waiting for a CPU. If the wakeup or resume is missing, don't infer the missing boundary. See [how to read a wait](examples.md#read-an-off-cpu-wait).
+3. If there are no wait bars, check **Text → Event type** (under **More** on narrow screens) for `sched_switch`. Select the event and choose **Apply** to inspect the rows; this also turns on event display if it was hidden. A switch in the report does not guarantee both ends of a wait for your target task.
+
+If the log also says `timeline tab omitted`, there is no Timeline to recover with a display setting. If you expected calls, [check a report generated from the same input without trimming](#generate-a-clean-report-from-the-same-trace). For trace-cmd, also [verify the selected buffer](raw-input.md#select-a-recording-buffer) before recording again.
+
+### Find where the data is missing
+
+1. **Check the current view.** Start with the kind of evidence you're looking for:
+
+   | What you see | What to check |
+   | --- | --- |
+   | **Find function** says `0 calls` | Use **Timeline → Tools → Filter calls → Clear**, then search for a distinctive part of the name without `^` or `$`. The label may hide a suffix such as `.isra.0`; after finding a match, use **Actions → Show recorded symbol** in the call details when available. See the [Find and Filter example](examples.md#choose-between-find-filter-and-trimming). |
+   | The name appears in **Call stack** but Find doesn't match it | Find searches recorded call names, not inline frames or call-site context. [Select the enclosing recorded call](examples.md#read-a-shared-inline-context) to inspect that context. |
+   | The Timeline is zoomed away from the data | Clear any **Find function** query. Use **Tools → Navigate → Fit calls** for the call range or **Fit trace** for the full recorded span. |
+   | **Text** says `hidden by the current filter` after jumping from Timeline | The row can still be in the report. Use **Return to Timeline**, clear or edit the shared filter, then click the same line again. See the [example with a matching error return but a hidden entry line](examples.md#reveal-an-entry-line-hidden-by-a-filter). |
+   | An event row is missing in **Text** | Switch **Events: hidden** to **Events: shown**. If available, **Event type** counts rows in the whole report, even if a filter or fold hides them. A listed type is in the report; a missing type may still be in the original recording. |
+
+2. **Check the conversion or export.** If the view still lacks expected data, [generate a clean report](#generate-a-clean-report-from-the-same-trace) from the original recording, not from HTML or an analysis JSON/CSV. For trace-cmd, [generate a diagnostic report for the selected buffer](raw-input.md#check-what-a-converted-buffer-contains). If an exported uftrace JSONL is incomplete or from an older exporter, [open the original recording directory or export it again](uftrace.md#open-a-recording-you-already-have). These steps can recover data still present in the original, but cannot add events that were never captured.
+3. **Check what was captured.** If the original lacks the data, or warns of lost records in the relevant interval, [check the capture evidence](#check-what-was-recorded) and [plan a short recapture](capture.md#decide-what-to-record). If all you have is the report, ask for the original recording before assuming you must record again. A missing source excerpt alone is different: [check matching debug files and source](#check-source-and-types) first.
 
 ### Generate a clean report from the same trace
 
-Check for an active shared filter first. Clear it in Timeline's **Tools → Filter calls**, then use **Fit calls** to return to the recorded call range. Filters such as `--pid` or `--graph` applied when generating the report cannot be undone in the browser. Keep the original report and generate a separate one without presets or config defaults:
+Filters such as `--pid` or `--graph` applied when generating the report cannot be undone in the browser. Keep the original report and choose an unused output filename. Run the converter directly, without `fgreport`, so the check works even when the wrapper's config is broken:
 
 ```bash
-fgreport -P -n -o diagnostic.html trace.txt -- --no-config
-fgreport -P -o diagnostic.html trace.txt -- --no-config
+funcgraph --no-config --timeline --enable-fold --filter --text-view --output diagnostic.html trace.txt
 ```
 
-Replace `trace.txt` with your ftrace text file; see [commands for other input formats](../README.md#already-have-a-trace-generate-a-report-directly). The first command shows the invocation without writing a report; the second runs it. `-P` skips preset selection in the wrapper; `-- --no-config` tells the converter to ignore config defaults. If records are still missing, check the capture scope and any loss warnings; the report cannot recover data that was never recorded.
+- **ftrace text or exported FuncGraph JSONL:** Replace `trace.txt` with the file path.
+- **uftrace recording directory:** Replace `trace.txt` with `--uftrace capture.data`. This still requires the [patched uftrace exporter](uftrace.md#install-and-select-the-recorder).
+- **trace-cmd `.dat`:** Use the file path. For a named instance, [generate a report for that buffer](raw-input.md#check-what-a-converted-buffer-contains).
+
+Open `diagnostic.html` and look for the original rows in **Text** before checking **Timeline**. The command keeps Text and requests Timeline, but the Timeline tab can still be omitted if the recording has no usable calls or events. The diagnostic report does not load image or source options from presets; add the matching options back when generating a report for source navigation. If rows are still missing, check the capture scope and any loss warnings.
+
+#### When the pre-filter keeps no calls
+
+The command can exit successfully and write HTML without keeping any function calls. `Pre-filter … kept N of M lines` counts **lines**, including retained headers, not calls. `the pre-filter kept no trace lines` means no non-comment records remain after filtering. Its absence doesn't prove that calls remain: check the slice count on the `Timeline:` line. For a scheduling-only recording, check events or wait intervals rather than function counts.
+
+If the clean report contains the call, check its PID, recorded name and entry time in **Text**, then add the conversion-time filters back one at a time. `--time-range` matches the root call's **entry time**, not overlap with the time window. An endpoint without `+` is an absolute trace timestamp, not an offset from the left edge of the view.
+
+After installing the command-line tools, run this example from the checkout root or the extracted source distribution. No new capture is needed. The first timestamp in the sample is `218.282165` seconds. `__x64_sys_sendto` enters at `218.282983` seconds, or `818 µs` later:
+
+```bash
+funcgraph --no-config --timeline --time-range 800us:900us --output trim-absolute.html samples/sample_io.txt
+funcgraph --no-config --timeline --time-range +800us:+900us --output trim-relative.html samples/sample_io.txt
+```
+
+The first command uses absolute time. It keeps some lines but prints `Timeline: 0 slices`, and the report has no Timeline tab. The second uses offsets from the first timestamp. In `trim-relative.html`, search for `^__x64_sys_sendto$` under **Timeline → Find function** to find one call. To change only what you see when opening a report, [set the opening viewport](examples.md#open-a-report-at-a-specific-interval) instead of trimming data.
+
+#### If the config file cannot be parsed
+
+If `fgreport` exits with `configparser.MissingSectionHeaderError` or `configparser.DuplicateOptionError`, it failed **before reading the trace**. The wrapper still reads `FG_CONFIG` (or `~/.config/funcgraph/config.ini`) even with `-P`; the `--no-config` after `--` never reaches the converter. [Generate a clean report from the same recording](#generate-a-clean-report-from-the-same-trace) without editing the config. Once it opens, use the config path and line printed by the error to fix the INI file before returning to `fgreport`.
 
 ### Check what was recorded
 
 | Symptom | Check and next step |
 | --- | --- |
-| Timeline says `compressed time` | No usable event timestamps are available; calls are packed by duration within a task. Don't infer real gaps or cross-task ordering. If you need either, recapture with kernel support for `funcgraph-abstime`. |
-| Off-CPU segment, waker, or wake latency is missing | Check `sched_switch` for switch-out and resume, `sched_waking` for request source, and a matching `sched_wakeup` for readiness. An interrupt or `<idle>` source does not identify an application thread. `not recorded` is not zero. Add `--sched` to a new kernel capture to enable available scheduler events. |
+| `fgcapture` warns `events were lost` but Notes has no loss warning | [Compare the log with the original text](capture.md#capture-warns-about-loss-but-the-report-does-not). A per-CPU overrun total in the log need not have a corresponding marker row. |
+| Timeline says `compressed time`, or time trimming doesn't narrow the report | Calls are packed by duration within a task. Don't infer real gaps or cross-task ordering. Time trimming doesn't exclude roots with no entry timestamp. See the [example without timestamps](examples.md#why-trimming-doesnt-work-without-timestamps). |
+| A slice has a dotted right edge, or details show `no exit` | It lacks a recorded return. Check **trace lines** and **Notes** before comparing its duration. [Try the two offline reports](examples.md#check-a-call-with-no-recorded-exit) to see why a missing exit does not prove that an event was lost. |
+| Off-CPU segment, waker, or wake latency is missing | Check `sched_switch` for switch-out and resume, `sched_waking` for request source, and a matching `sched_wakeup` for readiness. An interrupt or `<idle>` source does not identify an application thread. `not recorded` is not zero; [try the sample wait with no matching resume](examples.md#when-a-wait-has-no-recorded-end). Add `--sched` to a new kernel capture to enable available scheduler events. |
 | Interrupts or critical sections are `(inferred)`, or IRQ-off and scheduling latency are missing | Check for the flags column (`latency-format`) in the raw text. Inference from function names is not equivalent to observed flags. See [capture options](#33-what-each-option-contributes) before recording again. |
 | Arguments or return values are missing | For kernel traces, check the raw text for arguments and `ret=`. Some kernels omit arguments when `funcgraph-args` and `funcgraph-retaddr` are both enabled; `--args` does not change that combination. For user capture, `fgcapture` requests automatic argument and return capture by default. If fields are missing without `--no-args`, check the [recording requirements and explicit specifications](capture.md). A report cannot add values that were never recorded. |
 
 ### Check source and types
 
-- **Missing source:** Check that the recording has call-site or debug positions, then supply matching files using the [report options](#42-options-by-topic). Use `--vmlinux` and `--kernel-src` for the kernel, or use `--source-url` with a pinned `--source-rev` to retrieve kernel source while building. A single-file report remains offline. For user code, set `--user-src` to the matching directory instead. A function entry is not a call site when call-site evidence is missing.
-- **The file is right but the lines are wrong:** Check **Source** in the report's ⓘ panel and verify that the image and source revision match the kernel **at capture time**. Use `--source-rev` for embedded content; changing only the web link revision won't correct it.
-- **An implausible error like `do_raw_spin_unlock = -1`:** This could be a stale register value from a `void` function, not a confirmed error. Supply a matching image with `.BTF`, or pass the target's copied `/sys/kernel/btf/vmlinux` with `--btf`, then check the [Errors panel](#74-error-summary-errors) again.
+Select a call in Timeline. Check **Call stack** for a `file:line` position, then look for a source block in the call details. A position, an embedded excerpt, and a web link can be present or missing independently.
+
+| What you see | What to check |
+| --- | --- |
+| Source directory or `vmlinux` not found after changing directories | [Check relative paths in the preset](#source-paths-stop-working-from-another-directory). Selecting the same INI does not mean it still points to the same sources. |
+| `Source unavailable`, or a function entry but no call site | For a kernel call, [check Text for a recorded caller offset](examples.md#a-call-site-offset-without-a-source-position), then [check the image and line table](#check-the-kernel-image-and-line-table). For exported user-space JSONL, check for recorded caller positions. Source files cannot recover a call line from a symbol name alone; a function entry is not a call site. |
+| Built-in kernel source works, but a module frame has no source | [Check which `.ko` was selected and whether it has line information](#diagnose-missing-module-source). |
+| No **Inline** button in Timeline | The report has no displayable inline slices. For a kernel call, check that `funcgraph-retaddr` supplied a call site and the matching debug image resolves an inline chain there. A function definition or source excerpt alone is not enough; the slice needs a recorded call inside the inline context. This does not require `--tail-calls`. |
+| **Source not loaded:** or **Source excerpt not included in this report** | [Distinguish a missing resource from code that was never embedded](viewer.md#if-you-see-a-line-number-but-no-source-code) before changing the debug image or resolving addresses again. |
+| A user-space `file:line` but no code | [Choose `--user-src` from the relative or absolute path recorded in the trace](uftrace.md#choose-the-user-source-root). A plain-text user path in the stack is normal: user locations do not use the kernel source browser. |
+| The user-space line number is right but the code doesn't match the capture | `--user-src` does not verify the source version. [Check the source snapshot from the recorded build](uftrace.md#verify-the-user-source-version) before using that code to explain the call. |
+| A kernel `file:line` but no code, or the embedded code is off by lines | Check **Source** in the report's ⓘ panel and match the image and source to the capture. Use `--kernel-src` for a local tree and [map the old prefix](#when-the-kernel-source-tree-has-moved) if paths still point at the build machine. To pin file contents, use `--source-rev` to read from local Git, or combine it with `--source-url` to fetch at report generation. |
+| The embedded code is correct but the web page is not | [Check or remove the external link without changing the embedded excerpt](examples.md#fix-a-kernel-source-link-without-changing-the-excerpt). `--source-browser-rev` does not change the embedded code, and `--source-rev` does not set the web revision. |
+| No excerpts or inline source context after omitting Text | Regenerate with `--timeline --no-text-view --keep-source` and the matching debug and source inputs you would normally need. Plain `--no-text-view` skips normal source resolution and embedding, but may still show user positions already present in the trace. [Compare two Timeline-only reports](viewer.md#keep-timeline-and-source-without-text). |
+
+**Try it offline:** Run these from the repository root. You do not need a new capture or a kernel image.
+
+```bash
+fgreport -P -o positions-only.html samples/sample_mixed.jsonl -- --no-config
+fgreport -P -o with-source.html samples/sample_mixed.jsonl -- --no-config --user-src samples
+```
+
+Open Timeline in both reports, enter `^receive_frame$` in **Find function**, and press Enter twice to visit the two matches. **Call stack** in both reports shows the caller `exchange_loopback` at `demo_mixed.c:47` and `:49` for the respective calls; `receive_frame` at `:36` is the function entry. Only `with-source.html` shows the code in **User call site source** in the call details. Scroll down if needed. A source root that exists but does not contain the recorded file leaves the positions visible without embedding the code.
+
+**Check arguments and returns separately.** An implausible error such as `do_raw_spin_unlock = -1` could be stale register bits from a `void` function, not a confirmed fault. Supply a matching image with `.BTF`, or pass a copy of the target's `/sys/kernel/btf/vmlinux` with `--btf`, then check the [Errors panel](#74-error-summary-errors) again. BTF explains kernel arguments and returns; it does not supply source line numbers. See the [report options](#42-options-by-topic) for other settings.
+
+#### Check the kernel image and line table
+
+On the analysis machine, use GNU binutils `readelf` to check two things separately: whether the candidate image came from the recorded build, and whether the file itself holds DWARF line information. Set `RECORDED_IMAGE` to the original ELF image kept from the capture build, and `VMLINUX` to the file you plan to pass to `--vmlinux`. If you kept a trusted build record with the Build ID, compare against that value and skip the first command.
+
+```bash
+LC_ALL=C readelf --notes -- "$RECORDED_IMAGE"
+LC_ALL=C readelf --notes -- "$VMLINUX"
+readelf --debug-dump=decodedline --debug-dump=no-follow-links -- "$VMLINUX"
+```
+
+- **Different Build IDs:** Don't resolve recorded addresses with this image. Retrieve the matching build output even if `uname -r` is the same.
+- **Same Build ID, but no file and line rows:** You may have a stripped copy. Locate the matching full debug image and repeat the check. The command doesn't follow debug links, so it won't report a line table from another file as if it were in the candidate.
+- **No Build IDs to compare:** Treat the match as unverified. Find the archived build output or manifest from the capture. A matching filename, readable symbols, or a line table is not proof of a matching build.
+
+A matching debug image and line table still don't guarantee a position for a particular call. If you only get the function entry, check **Text** for the caller and offset of that call. If the line is correct but the code excerpt is missing, check source paths before recording again.
+
+#### When the kernel source tree has moved
+
+First verify that the image and source match the captured build. If the call site shows `/build/linux/fs/read_write.c:123` but the file is now `/work/kernel-source/fs/read_write.c`, use `--path-prefix` to strip the old tree root `/build/linux`, leaving `fs/read_write.c`. Point `--kernel-src` at the new tree root `/work/kernel-source`, not its `fs` directory. If the report already shows a repository-relative path, check for that file under the new root first; you usually don't need a prefix.
+
+Set `TRACE`, `VMLINUX`, `KERNEL_SRC` and `OLD_SRC` to the recording, matching image, new source root and old source prefix, respectively. Use the installed `funcgraph`; `--fast` needs `pyelftools` and an `addr2line` for the recorded architecture:
+
+```bash
+funcgraph "$TRACE" --no-config --fast --timeline --func-links --highlight-code \
+  --vmlinux "$VMLINUX" --kernel-src "$KERNEL_SRC" --path-prefix "$OLD_SRC" \
+  --output relocated-kernel-source.html
+```
+
+Select the same call, expand **Call site source**, and check the highlighted line against the matching source tree. A position in **Call stack** alone isn't enough. Path mapping doesn't change line numbers, verify the source version, or recover an unrecorded call site. If the working tree is on a different revision, [read the code from the matching Git commit](examples.md#read-the-recorded-kernels-source-without-switching-branches). For user-space paths, [choose `--user-src`](uftrace.md#choose-the-user-source-root) instead of `--path-prefix`.
+
+#### Diagnose missing module source
+
+If Text shows a caller such as `/* <-demo_caller+0x1/0x20 [demo_mod] */`, start with the module named in the **caller annotation**. It owns that call site, even when the called function belongs to a different module. No caller annotation means you can try to resolve a function entry, but not that particular call site.
+
+Set `TRACE` to the recording, `VMLINUX` to the debug image from the capture build, `MODULES` to a directory containing its uncompressed `.ko` or `.ko.debug`, and `MODULE_SRC` to the matching module source root. The command uses the installed `funcgraph` and needs `pyelftools` plus an `addr2line` for the recorded architecture. Run it on the analysis machine; it does not load a kernel module or require root.
+
+```bash
+funcgraph "$TRACE" --no-config --verbose --fast --timeline --func-links \
+  --vmlinux "$VMLINUX" --module-dirs "$MODULES" --module-srcs "$MODULE_SRC" \
+  --output module-source.html
+```
+
+1. In the terminal, look for `Module 'demo_mod': ...` (substitute the name from your trace). A path means the file was **selected**, not that it matches the trace. If it points at a stripped copy, narrow `--module-dirs` to the capture build's debug directory. Putting a debug directory second will not rescue a matching file in the first directory. Prefer a root that does not contain both a stripped `.ko` and a debug copy with the same spelling.
+2. With the matching debug file selected, reopen the new report and select the call in **Timeline**. A `file:line` in **Call stack** shows a resolved position. If the position is present but the excerpt is missing, check `--module-srcs` against that path. If the build used a different absolute prefix, set [`--path-prefix`](cli.md#funcgraph) to the old build prefix and keep the same relative file layout under the local source root.
+3. If the position is still missing, verify that the selected build artifact has line information (for example, inspect the decoded line table with `readelf --debug-dump=decodedline /path/to/module.ko.debug`). Check the artifact against the original build rather than picking another module just because the name matches. BTF may explain types, but it does not supply source lines.
 
 ### Choose a format for a large report
 
-| Need or symptom | What to use |
+- **Slow to open, scroll, switch views, or apply filters:** [Diagnose a slow report](viewer.md#diagnose-a-slow-report) before deciding whether to change the format or reduce the report's scope. If Timeline is still preparing, use **Back to Text** or `Escape` to cancel. For display issues in older HTML, try regenerating it from the original trace with the current tools.
+- **Won't open after copying, or says `Sidecar data needs HTTP`:** Check [how to open the report you have](viewer.md#usage). For a sidecar, keep the full directory and pass that directory to `fgview`, not `index.html`. See [viewer troubleshooting](viewer.md#troubleshooting) if resources are missing or fail validation.
+
+### Report a problem
+
+If troubleshooting doesn't resolve it, use this checklist when opening a [GitHub issue](https://github.com/pengdonglin137/FuncGraph/issues). If it also happens with a [public sample](examples.md#choose-a-starting-point), name the sample and give the shortest steps that reproduce it. No private recording is needed in that case.
+
+| Where it fails | What to include |
 | --- | --- |
-| Share one offline HTML file and keep Text | Start with the default single file; newly generated large reports normally window Text automatically. To choose it explicitly, use `fgreport --report-mode single-windowed trace.txt`. Switch to **Full Text** only for browser-wide Find or printing; it mounts more content. |
-| Load Text from disk as needed, or see `Sidecar data needs HTTP` | Use a [sidecar report](viewer.md). Open it with `fgview trace.report --open`, not by double-clicking `index.html`, and keep the whole directory together when moving or sharing it. |
-| Inspect only one time range, task, or call tree | Keep the original trace and narrow a separate report with `--pid`, `--comm`, `--graph`, or `--time-range`. Use `--no-text-view` for Timeline only; add `--keep-source` and matching debug artifacts if you still need source. |
-| Timeline stays in preparation for a long time | Use **Back to Text** or `Escape` to cancel and retry. For display issues in older HTML, first regenerate from the original trace with the current tools. For failed generation or missing directory resources, see [viewer troubleshooting](viewer.md#troubleshooting). |
+| Capture or report generation | Input kind (ftrace text, trace-cmd `.dat`, uftrace directory, or JSONL), the command, and the exact error text after removing private values. For report generation with `fgreport`, add `-n` to print the converter command without writing a report; check its paths and arguments before posting it. For tools installed with a wheel, get the package version with `python3 -m pip show funcgraph` in that Python environment. For a checkout, give the commit. |
+| Browser report | The version next to the report title, browser and OS, output format, and the affected tab or panel. For sidecar, say whether you opened the whole directory with `fgview`; include `fgview --version` separately. Updating the tools does not update the version embedded in an existing HTML file. |
+| KernelShark desktop | The release tag of the desktop archive or the checkout commit, Linux distribution and architecture, and how you started it (`./start`, `./fgreport`, or installed `fgreport`). For an Events problem, include the time mode (`Visible time`, `Timeline range`, etc.), active filters, and whether it happens on zoom, pan, hover, or selection. |
+
+```text
+Version(s) and environment:
+Input / sample and approximate size (bytes, calls or events):
+Steps, including any filter or time range:
+Expected result:
+Actual result (exact message, or roughly how long it stalls):
+```
+
+Check screenshots, logs and attachments for sensitive data before posting. Browser filtering doesn't remove the hidden records, and a Saved views JSON can include private notes or searches. Follow the [share checklist](viewer.md#share-only-what-you-intend-to-send) before attaching a report. A description or a public sample is enough to start; don't upload a private trace just to fill the checklist.
 
 ## 11. Report behavior and implementation notes
 
-Use these notes to troubleshoot differences in older reports or learn the rendering and performance limits of large reports.
+For reading and sharing reports, use the [viewer guide](viewer.md). The implementation appendix explains performance limits and why an older generated HTML file may behave differently.
 
 ### Large report preparation and delivery
 
-To keep source analysis without Text rows, use `--timeline --no-text-view --keep-source --vmlinux vmlinux --kernel-src /path/to/linux`. The ordinary lightweight `--no-text-view` behavior stays unchanged. The opt-in retains the complete resolved source pool, inline chains and original trace-line IDs, but not the per-line Text DOM; Text jumps still report that the view was omitted. The source panel has its own **Source: chain/flat** button, accessible by click, Enter or Space without collapsing the panel; it stays synchronized with the Text toolbar. Source resolution can increase generation time and report size. This remains an embedded, offline-compatible report, not asynchronous source chunk loading, Text virtualization or automatic sidecar output.
-
-When keeping Text, leave the report on **Timeline** or **Compare** before reopening it. The saved tab is read early enough to suppress Text rendering before trace lines are parsed; the theme is restored then too, and initialization does not focus hidden text rows. Text and source content remain available for filtering, folding and navigation when switching back. A `#Lnumber` link takes precedence and opens Text; `--no-text-view` reports still default to Timeline.
-
-When the embedded **Timeline JSON is at least 1 MiB**, the first opening also uses **staged preparation**. A status announces reading data, preparing columns, building inline/untraced frames, indexing tracks and drawing. This threshold concerns JSON characters, not the HTML file size or trace line count. Small reports and already initialized timelines keep their synchronous path.
-
-![Cancellable Timeline preparation](img/tl_loading.png)
-
-The screenshot pauses the real sample's first preparation stage; it does not depict an already usable Timeline. **Back to Text** or **Escape** returns to the previous Text scroll position and focuses its tab. Switching to Text or Compare also cancels pending preparation; reopening starts fresh rather than reusing an incomplete model. Alt-clicking a Text line waits for completion before selecting it, and a canceled request cannot later switch the view back. Preparation failures show a safe error message and the same return button. Native buttons support Enter/Space, including before Timeline shortcuts are installed.
-
-Preparation stays on the **main thread**. New reports cooperatively batch inline/untraced-frame scans, deep expansion, column copies and filling, and track grouping/sorting. Rows already ordered by time/original identity are not resorted; long unordered rows use chunk sorting and merging. Batching does not drop calls, alter synthetic frames or publish a partial canvas; cancellation still rebuilds from complete original data. The cooperative 8 ms work budget is not a hard limit: JSON parsing, allocation, individual native operations, style/layout and garbage collection can still block. Painting the status and allowing cancellation do **not** mean the canvas is ready; finer batching can increase total preparation time. This mechanism neither determines whether Text is windowed nor puts a bound on memory. Regenerate older reports to use this behavior; see the [Timeline preparation measurements](performance-timeline-preparation.md) for reproduction and comparisons.
-
-CPU run collection, stable sorting, clipping, column filling and interrupt-root scans are now batched too. Equal-start ordering, nested interrupts and complete CPU data are preserved; these stages can be canceled and reopened. This improves uninterrupted-work and cancellation behavior, but unordered long histories can take longer overall; it does not guarantee faster opening. See [CPU preparation measurements and trade-offs](performance-cpu-preparation.md).
-
-Default single-file generation streams UTF-8 sections and atomically publishes after rendering; failures preserve the previous file. Its output must be a regular file (not `/dev/null`, a FIFO or a directory); the destination directory must be writable. Existing file permissions/output symlinks are preserved. The legacy `generate_html()` string API remains available. Explicit `--report-mode sidecar` instead publishes a dedicated directory with deferred Text delivery. Optional `--timeline --report-mode auto --sidecar-threshold BYTES --output DIRECTORY` selects sidecar only when the complete uncompressed UTF-8 HTML strictly exceeds the explicit byte threshold; otherwise that directory contains an offline `index.html`. This format-selection threshold has no default and is independent of the Text renderer. The CLI reports its decision; `fgview DIRECTORY` opens either result, and `fgreport --open` serves directory modes until Ctrl+C. See the [viewer guide](viewer.md) for configuration, safe updates and temporary disk requirements. Generation still resolves the complete trace; see the [generation measurements](design.md#83-分段写出的生成阶段内存2026-11-10), including near-unchanged peak RSS with kernel symbols.
+[Read the implementation notes on preparation and delivery](report-internals.md#large-report-preparation-and-delivery).
 
 ### Renderer and interaction details
 
-Timeline's Tools and compact Notes panels adapt to short windows, opening upward
-when needed and scrolling internally so the final actions remain reachable.
-They paint above sticky view tabs without adding controls or changing trace
-data. Reopening Tools keeps its reading position and focuses a currently visible
-control, or the panel itself when only explanatory text is visible. Arrow,
-Home/End and paging keys in the panel do not move the underlying Timeline;
-inputs and selects retain native keyboard behavior. Regenerate old HTML; see
-[menu placement and validation boundaries](toolbar-overlays.md).
-
-Timeline Help fits the visible viewport in both normal and full-screen mode,
-even after scrolling in a short window. It scrolls internally and closes
-without changing the selection, time range or reading position. Regenerate
-older reports; see [short-window full-screen validation](fullscreen-short-viewports.md).
-
-Compact Find also keeps its input and navigation buttons separate from Full
-screen, wrapping existing action groups instead of overlapping touch targets.
-Counts remain exact and search semantics are unchanged. See
-[search toolbar layout](search-toolbar.md); regenerate older HTML to update it.
-
-The Text / Timeline tabs (and Compare when enabled) stay at the top while
-scrolling, with Text controls directly below them. Switching views retains
-Text's vertical/horizontal reading position and Timeline's selection, time
-range and filter; trace-line links still navigate to the requested record.
-Regenerate older HTML reports to receive these changes.
-See [view round-trip behavior and performance limits](performance-view-roundtrip.md).
-
-Switching back to Timeline after opening source in Text retains the source panels
-and reading position without unloading Text. Selected passages are suspended while
-Text is hidden and restored on return. Empty native caret ranges are cleared to
-avoid repeated browser scans of hidden Text delaying slice highlights and tooltips;
-editable controls retain their editing selection.
-
-When trace events are present, **Events: shown / hidden** in the Text toolbar (under **More** on phones) hides
-tracepoint and task-switch hint rows, not calls, loss warnings or recorded data.
-The choice persists; explicitly jumping to a hidden event shows events again.
-Full Text updates event rows without reprocessing unrelated open source panels.
-In single-file reports, toggling events does not construct the complete
-analysis/folding model if it has not been prepared yet.
-In windowed Text, event toggles also preserve a pending filter and reuse its
-complete matches. Cancellation, an order change or Full Text handoff cannot be
-overwritten by an old event-refresh retry; see [filter interaction details](windowed-filter-transactions.md#event-visibility-while-filtering).
-Focused buttons retain native Enter/Space activation; links, form controls and
-editable content keep their normal keyboard behavior rather than running Text
-row-navigation shortcuts. Regenerate older reports to receive these fixes.
-See [event visibility verification and performance limits](performance-text-events.md).
-Large single-file Text reuses exact browser-measured shown/hidden widths instead
-of measuring every chunk again on each toggle. Filter, fold or layout changes
-still require fresh measurements; long content is not clipped. See
-[native-width measurements and limits](performance-text-event-widths.md).
-
-When filtering is enabled and the report has named events, choose **Event type**
-in the Text toolbar (under **More** on phones). Browse event types by count, check
-one or more types and click **Apply**. Selected types match with OR and can be
-combined with CPU, PID and other conditions. Reopen the picker to change the
-selection or uncheck all types to remove it. Applying a selection reveals hidden events.
-Counts cover all named event rows in the report, regardless of display filters,
-folding or scroll position. Task-switch hint rows are not counted as extra events.
-This is the shared Text/Timeline line filter, not the event visibility toggle.
-Clear it to restore the full call view.
-
-Single-file reports with at least 4,096 rows briefly show **Preparing trace text…**
-on initial Text startup instead of repeatedly painting partial Text during parsing.
-All original rows remain; this does not automatically enable windowing or bound
-memory. See [large single-file startup behavior and limits](performance-text-startup.md).
-
-Text keyboard navigation, `#L<n>` anchors and Timeline → Text jumps now share a
-latest-request-wins path. Leaving Text or pressing Escape cancels a pending jump;
-late loads and delayed scrolling cannot pull focus back. Mounted rows still
-respond synchronously in the full renderer. New chunked sidecars default to
-**Windowed Text** at 65,536 records or 64 MiB of rendered Text HTML. Smaller
-chunked sidecars can opt in via **Windowed Text** or `?text=windowed`; use
-**Full Text** or `?text=full` for whole-document browser operations. The same
-toolbar button toggles between **Full Text** and **Windowed Text**, keeping your
-filter, order, and reading position.
-Windowed filters keep the last complete result and pending feedback through
-sorting and remote-block validation. Cancellation stops subsequent rebuilding;
-late replies cannot replace the old window, and failure permits Apply to retry.
-Matching and row-preparation progress appear in the existing Text status notice;
-cancellation clears stale feedback without adding toolbar controls.
-See [filter preparation and cancellation](windowed-filter-transactions.md).
-It mounts at most 160 trace rows while retaining complete filter/fold/order metadata.
-In task order, a caption below the toolbar preserves the viewport's current task
-across eviction and horizontal scrolling. Its count covers the complete task group,
-not filtered hits; time and duration order do not show this caption.
-Use **Full Text** for whole-document browser operations. See [windowed usage and
-limits](performance-text-window.md) and [the underlying row-access contract](performance-text-rows.md);
-regenerate older reports for the new renderer and presentation index.
-
-Windowed Text now reuses an unchanged complete duration order and navigation
-index when rebuilding after folds or filters. Scroll feedback cannot cancel
-an in-progress rebuild. Large-model work and scattered HTML parsing still cost
-time; see the [two-size interaction comparison](performance-text-rebuild.md).
-
-A complete duration order waiting for HTML blocks can also survive Events
-refreshes or row-loading retries. One extra prepared order is retained per
-renderer, keyed by exact complete-plan identity and direction; interrupted
-sorts are not reused. This saves duplicate sorting, not full-model work or
-memory. See [prepared-order reuse and limits](performance-text-prepared-ranking.md).
-
-Rebuilds also reuse original record ordinals in task/duration orders and compute
-heights alongside visible rows. Unfiltered folds reuse prepared scope ranges
-with a temporary one-byte-per-record mask, fixing entry visibility only inside
-those ranges; filtered reports keep the selective ancestor predicate. Complete
-fold semantics, original IDs and source pairing remain unchanged. Ordinal arrays
-still add up to eight bytes per record, separately from the mask. No mask is
-allocated without a matching enabled scope; full-model work can still block.
-See [fold-range measurements](performance-text-fold-visibility.md) and the
-[earlier ordinal comparison](performance-text-geometry.md).
-
-Navigation visibility is now updated once per windowed rebuild, with complete
-binary-mask validation before any change. Unchanged entries skip Set/Map work;
-local mounted-row updates and complete order checks remain. The private cache
-and temporary input each add one byte per record, separately from fold masks
-and ordinal arrays. See [navigation measurements and limits](performance-text-navigation-visibility.md).
-This does not eliminate cold reads or synchronous full-model work.
-
-On a duration-order cache miss above 16,384 records, windowed Text sorts stable
-numeric-position batches and yields between them. The previous window remains
-until a complete order is ready. A new rebuild, leaving Text, a width change or
-Full Text cancels outdated ranking; returning at the same width resumes the
-requested order. Failed preparation offers Retry; failed Full Text allows either
-retry. Small inputs and non-finite durations retain native sorting. Temporary
-typed buffers total `16 × N` bytes, excluding outputs; this is not a total-memory
-bound. Other full-model and scattered DOM work can still block. See
-[cooperative sorting and measurements](performance-text-cooperative-ranking.md).
-
-Windowed rebuilds also avoid per-row temporary entry pairs and a redundant task
-boundary index, retaining full identity, permutation and source checks. Hidden
-task/gap semantics remain unchanged. No new option or total-memory bound is
-introduced; see [allocation measurements and limits](performance-text-rebuild-allocation.md).
-
-Scattered window rows now share one verified read per HTML network resource,
-avoiding repeated download, checksum and decoding after small-cache eviction.
-Display order and full paint-block validation are unchanged; no new option is
-needed. See [grouped window reads and remaining costs](performance-text-block-locality.md).
-
-The offscreen-layout and complete-delivery notes below describe the **default
-complete renderer**. The explicit windowed renderer above follows a separate
-mounting path; their initial loading scope and DOM size are not interchangeable.
-
-New chunked sidecar Text uses browser-managed offscreen layout skipping when `content-visibility`, intrinsic block sizes and `:has()` are supported. Complete rows and analysis remain available; selected/focused blocks and expanded source panels retain normal layout, while filtering, folding and reordering refresh offscreen extent estimates. Previously visited blocks discard remembered sizes after content or narrow/wide breakpoint changes, avoiding stale blank space. Far jumps in this mode are immediate to avoid smooth-scroll targets drifting during layout changes; nearby navigation stays smooth. Unsupported browsers and printing use full layout. Horizontal extent can grow when longer rows become relevant. This reduces avoidable offscreen rendering, not the number of DOM/model records or a guaranteed memory limit; regenerate older reports to use it.
-
-Complete inline Text with **4,096 or more rows**, including headers/comments, now automatically uses the same browser offscreen-rendering mechanism to reduce repeated Timeline → Text repainting. Text-only reports benefit too, without new options. Inline mode additionally measures each block's real trace-row width in a batch, retaining the horizontal extent of long rows not yet visited rather than sizing from visible blocks alone. Filtering, folding, reordering and narrow/wide font changes refresh these cached widths; ordinary view round trips do not remeasure them, and expanded source retains normal layout. Initial preparation and size refreshes can still be expensive. Complete DOM, arguments, sources, selections, find and print remain available: this is neither on-demand downloading nor windowing, and it does not change single/sidecar output-selection thresholds. See [measurements and reproduction](performance-view-roundtrip.md).
-
-New large sidecar Text reports (more than 4,096 original records, including headers) use network resources of up to 4,096 records instead of downloading a monolithic `text.html` before preparation. Each chunk preserves complete rows/source placeholders and original order, with verification, loading progress, cancellation and retry. A separate HTML-resource cache retains at most 4 chunks and 16 MiB of verified UTF-8 bytes; oversized chunks load without being cached. Cancellation discards detached nodes; reentry reuses retained chunks but must refetch evicted ones. **All records still prepare before a complete mount: this is not viewport windowing or a bound on DOM/model memory.** Small/older sidecars keep their complete `text.html`; single output and auto at/below its byte threshold do not use these external chunks. Regenerate older reports to use this delivery.
-
-Sidecar resources of at least 1 MiB use up to two lazily started, reusable Workers for SHA-256 verification. Original byte buffers transfer back before main-thread decoding. Unsupported browsers retain full main-thread verification; a running Worker failure rejects active pool jobs and never caches unverified data, and Retry uses the main thread. The pool size is not a bound on queued resources or total memory. Text prefetches only the next chunk, overlapping download/verification with current-block parsing rather than loading every resource at once. Default single output, auto thresholds and complete analysis scope remain unchanged. See [parallel checksum measurements](performance-checksum-workers.md) and the earlier [Text delivery measurements](performance-text-delivery.md). Regenerate older reports to use this delivery.
-
-**Raw capture files:** binary trace-cmd containers are auto-detected: `funcgraph trace.dat --timeline --output trace.html`. Native dependencies, pinned submodules, buffer selection and limitations are documented in [Binary raw input](raw-input.md); bare trace_pipe_raw pages are not supported.
-
-Report loading: ordinary reports remain self-contained and work offline. Use `funcgraph TRACE --timeline --report-mode sidecar --output REPORT_DIRECTORY` and `fgview REPORT_DIRECTORY` to defer Text and source loading. Timeline opens without Text rows; Compare loads on demand. Unified filtering reads a complete Text index without mounting the Text DOM. When Text first opens, windowed mode uses the complete index and loads only the rows it needs. Full mode prepares all rows in detached batches; final layout can still block and the complete DOM stays mounted. Saved Text preferences and line anchors override the initial Timeline view. Sidecar source bodies load on demand in verified chunks of up to 64 records, with progress, retry and cancellation. The source cache retains up to 8 chunks and 16 MiB of verified UTF-8 JSON bytes, not a complete-report memory bound. Compact resolved hover positions need no source-body request. Single-file sources remain embedded. Optional `--report-mode auto --sidecar-threshold BYTES` selects sidecar strictly above the explicit complete-HTML byte threshold. See the [viewer guide](viewer.md) for sharing, updates and error recovery.
+[Read the renderer and interaction notes](report-internals.md#renderer-and-interaction-details).

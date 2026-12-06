@@ -15,7 +15,7 @@
 #   --no-args      explicitly disable arguments
 #   -o FILE        output file (default ./ftrace.txt)
 #   -d SECONDS     capture duration when no command is given (default 1)
-#   -p PID[,PID]   trace only these pids (set_ftrace_pid)
+#   -p TID[,TID]   limit function tracing to these threads (set_ftrace_pid), not events
 #   -g FUNC[,..]   trace only the call graphs of these functions (set_graph_function)
 #   -n FUNC[,..]   do not trace these call graphs (set_graph_notrace)
 #   -b KB          per-CPU buffer size in KB (default 16384)
@@ -25,8 +25,8 @@
 #   --calibrate    measure the tracing overhead with the same options first (vfs_read with and
 #                  without traced children, 3000 calls) and record it in the output header;
 #                  funcgraph.py then offers durations with the overhead subtracted
-#   -- CMD ...     run CMD and trace only it (and its children): the command starts
-#                  stopped, its pid is written to set_ftrace_pid, then it continues
+#   -- CMD ...     start CMD stopped, add its PID to set_ftrace_pid, then resume;
+#                  with kernel function-fork support, follow new threads and children
 #
 # Examples:
 #   fgcapture.sh -d 0.5 -o /tmp/all.txt

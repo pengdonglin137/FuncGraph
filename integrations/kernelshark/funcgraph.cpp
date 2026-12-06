@@ -870,8 +870,8 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         else
             addOption(request.wrapperOptions, QStringLiteral("--preset"), reportPreset.toString());
     }
-    addOption(request.reportOptions, QStringLiteral("--raw-instance"),
-              files.value(request.input).at(buffer->currentIndex()).instance);
+    request.reportOptions.append(QStringLiteral("--raw-instance=") +
+                                 files.value(request.input).at(buffer->currentIndex()).instance);
     addOption(request.reportOptions, QStringLiteral("--cpu"), cpu->currentData().toString());
     addOption(request.reportOptions, QStringLiteral("--pid"), task->currentData().toString());
     if (openingView)

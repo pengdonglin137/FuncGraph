@@ -1,0 +1,6 @@
+{"type":"metadata","schema":"funcgraph.uftrace.v1","order":"streams","timestamp_unit":"ns","depth_basis":"address-space","clock":"mono","kernel_settings":{"trace_clock":"local [mono] boot"}}
+{"type":"entry","space":"user","time_ns":1000000000,"tid":4200,"cpu":null,"comm":"demo","depth":0,"name":"process_request","address":"0x1000"}
+{"type":"exit","space":"user","time_ns":1000010000,"tid":4200,"cpu":null,"comm":"demo","depth":0,"name":"process_request","address":"0x1000"}
+{"type":"entry","space":"kernel","time_ns":1000002000,"tid":4200,"cpu":3,"comm":"demo","depth":0,"name":"process_request","address":"0xffffffff81000000"}
+{"type":"exit","space":"kernel","time_ns":1000005000,"tid":4200,"cpu":3,"comm":"demo","depth":0,"name":"process_request","address":"0xffffffff81000000"}
+{"type":"end","complete":true}

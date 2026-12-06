@@ -1,0 +1,7 @@
+{"type":"metadata","schema":"funcgraph.uftrace.v1","order":"streams","timestamp_unit":"ns","depth_basis":"address-space","clock":"mono","kernel_settings":{"trace_clock":"local [mono] boot"}}
+{"type":"event","space":"kernel","time_ns":1000000000,"tid":4200,"cpu":3,"comm":"demo","name":"sched:sched_process_exec","text":"filename=/demo/example pid=4200 old_pid=4200"}
+{"type":"entry","space":"user","time_ns":1000200000,"tid":4200,"cpu":null,"comm":"demo","depth":0,"name":"main","address":"0x1000"}
+{"type":"exit","space":"user","time_ns":1000800000,"tid":4200,"cpu":null,"comm":"demo","depth":0,"name":"main","address":"0x1000","retval":"0x0"}
+{"type":"event","space":"kernel","time_ns":1000900000,"tid":4201,"cpu":3,"comm":"worker","name":"sched:sched_process_exit","text":"comm=worker pid=4201 prio=120"}
+{"type":"event","space":"kernel","time_ns":1001500000,"tid":4200,"cpu":3,"comm":"demo","name":"sched:sched_process_exit","text":"comm=demo pid=4200 prio=120"}
+{"type":"end","complete":true}

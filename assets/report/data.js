@@ -337,7 +337,7 @@
             aborted(signal);
         }
         if (typeof DecompressionStream !== 'function') {
-            throw new Error('This browser cannot decompress report data. Use a browser with gzip DecompressionStream or regenerate without --windowed-compression gzip.');
+            throw new Error('This browser cannot decompress report data. Use a browser with gzip DecompressionStream or regenerate with --windowed-compression none.');
         }
         if (!Number.isSafeInteger(expected) || expected <= 0) throw new Error('Invalid embedded gzip size: ' + name);
         const encoded = element.textContent;

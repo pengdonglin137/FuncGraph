@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -262,6 +263,61 @@ class CaptureTest(unittest.TestCase):
         with self.lock.open('w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_documented_restoration_check_reads_success_mismatch_and_missing_report(self):
+        self.evidence = self.root / 'mixed.data.fgcapture'
+        self.evidence.mkdir()
+        recipe = 'python3 -m json.tool '
+        recipes = [[block for block in helpers.shell_blocks(Path(helpers.ROOT) / 'docs' / filename)
+                    if block.startswith(recipe) and 'tracefs-restore.json' in block]
+                   for filename in ('capture.cn.md', 'capture.md')]
+        self.assertEqual(*recipes)
+        command, = recipes[0]
+        _, *arguments = shlex.split(command)
+
+        def read_report():
+            path = self.evidence / 'tracefs-restore.json'
+            before = path.read_bytes() if path.exists() else None
+            settings = self.session().snapshot()
+            completed = subprocess.run([sys.executable, *arguments], cwd=self.root, text=True,
+                                       capture_output=True, timeout=5)
+            self.assertEqual(path.read_bytes() if path.exists() else None, before)
+            self.assertEqual(self.session().snapshot(), settings)
+            return completed
+
+        result = read_report()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('tracefs-restore.json', result.stderr)
+
+        with self.session() as state:
+            state.write('max_graph_depth', '3')
+        result = read_report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'errors': [], 'differences': {}})
+
+        for readback in ('3', None):
+            with self.subTest(readback=readback), self.assertRaisesRegex(OSError, 'restoration failed'):
+                path = self.tracefs / 'max_graph_depth'
+                path.write_text('7\n')
+                with self.session() as state:
+                    if readback is None:
+                        path.unlink()
+                    else:
+                        path.write_text(readback + '\n')
+                    write = state.write
+
+                    def fail_depth_restore(name, value):
+                        if name == 'max_graph_depth':
+                            raise OSError('injected write failure')
+                        write(name, value)
+
+                    state.write = fail_depth_restore
+            result = read_report()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                'errors': ['max_graph_depth: injected write failure'],
+                'differences': {'max_graph_depth': ['7', readback]},
+            })
+
     def test_missing_optional_argument_option_is_recorded_not_simulated(self):
         (self.tracefs / 'options/funcgraph-args').unlink()
         with contextlib.redirect_stderr(io.StringIO()) as errors, self.session() as state:
@@ -318,10 +374,16 @@ class CaptureTest(unittest.TestCase):
         for result in (9, -signal.SIGTERM, capture.CaptureInterrupted(signal.SIGINT)):
             with self.subTest(result=result), patch.object(capture.uftrace_runtime, 'command', return_value=['/recorder']):
                 output = self.root / ('failed-' + str(result))
+                errors = io.StringIO()
                 with patch.object(capture, 'run_record', **({'side_effect': result} if isinstance(result, Exception)
-                                                           else {'return_value': result})):
+                                                           else {'return_value': result})), \
+                        contextlib.redirect_stderr(errors):
                     code = capture.main(['--user', '-o', str(output), '--', '/app'])
                 self.assertEqual(code, 130 if isinstance(result, Exception) else (143 if result < 0 else result))
+                if isinstance(result, capture.CaptureInterrupted):
+                    self.assertIn('interrupted; partial recording retained', errors.getvalue())
+                    self.assertFalse(output.exists())
+                    self.assertTrue(output.with_name(output.name + '.fgcapture').is_dir())
 
     def test_mixed_main_restores_on_native_failure_missing_data_and_cancellation(self):
         for result in (0, 5, capture.CaptureInterrupted(signal.SIGTERM)):

@@ -13,6 +13,7 @@ message("\n project: Kernel Shark: (version: ${KS_VERSION_STRING})\n")
 
 set(KS_DIR ${CMAKE_SOURCE_DIR})
 option(FG_REQUIRE_DESKTOP "Require the dependencies for the bundled FuncGraph desktop UI" OFF)
+option(FG_KERNELSHARK_STATIC_TRACE "Link the trace, compression and JSON archives into libkshark" OFF)
 
 execute_process(COMMAND bash "-c" "echo __LP64__ | ${CMAKE_C_COMPILER} -E -x c - | tail -n 1"
                 OUTPUT_VARIABLE __LP64__)

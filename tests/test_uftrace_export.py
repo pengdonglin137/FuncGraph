@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 import helpers
+from helpers import quick_start_blocks, shell_blocks
 from uftrace_fixture import add_kernel
 from verify_uftrace_records import verify
 
@@ -69,6 +70,126 @@ class UftraceExportTest(unittest.TestCase):
         self.assertEqual(records[0]['schema'], 'funcgraph.uftrace.v1')
         self.assertEqual(records[-1], {'type': 'end', 'complete': True})
         return records
+
+    def test_documented_interrupted_recording_recovery(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / filename)
+                    if 'fg-uftrace-recovery.' in block] for filename in ('capture.md', 'capture.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        with tempfile.TemporaryDirectory(prefix='fg-uftrace-recovery-') as directory:
+            work = Path(directory)
+            recording = work / 'mixed.data'
+            diagnostics = work / 'mixed.data.fgcapture'
+            diagnostics.mkdir()
+            command = diagnostics / 'command.json'
+            command.write_text('["uftrace", "record"]\n', encoding='utf-8')
+            scratch = work / 'output with spaces'
+            scratch.mkdir()
+            shim = 'funcgraph() { "$FG_PYTHON" "$FG_CONVERTER" --uftrace-bin "$FG_NATIVE" "$@"; }\n'
+            env = dict(os.environ, TMPDIR=str(scratch), FG_PYTHON=sys.executable,
+                       FG_CONVERTER=str(root / 'funcgraph.py'), FG_NATIVE=str(EXECUTABLE.resolve()))
+
+            def recover():
+                return subprocess.run(['bash', '-c', shim + recipe], cwd=work, env=env,
+                                      text=True, capture_output=True, timeout=30)
+
+            missing = recover()
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('Recording directory not found: mixed.data', missing.stderr)
+            self.assertFalse(list(scratch.iterdir()))
+
+            recording.mkdir()
+            incomplete = recover()
+            self.assertNotEqual(incomplete.returncode, 0)
+            self.assertNotIn('Recovered report:', incomplete.stdout)
+            self.assertFalse(list(scratch.glob('*/recovered.html')))
+            recording.rmdir()
+
+            shutil.copytree(self.capture, recording)
+            recovered = recover()
+            self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+            report, = scratch.glob('*/recovered.html')
+            self.assertIn(f'Recovered report: {report}', recovered.stdout.splitlines())
+            model = helpers.json_script(report.read_text(encoding='utf-8'), 'tlData')
+            self.assertIn('child', [model['strings'][index] for index in model['cols']['name']])
+            self.assertEqual(command.read_text(encoding='utf-8'), '["uftrace", "record"]\n')
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'sha256sum', 'cmp')),
+                         'needs Bash, sha256sum and cmp')
+    def test_documented_jsonl_handoff_without_uftrace_on_analysis_path(self):
+        root = Path(helpers.ROOT)
+        recipes = quick_start_blocks('uftrace.md', 'Move a recording to a machine without uftrace')
+        self.assertEqual(recipes, quick_start_blocks('uftrace.cn.md', '把记录交给没有 uftrace 的分析机'))
+        export_recipe, import_recipe = recipes
+        with tempfile.TemporaryDirectory(prefix='fg-uftrace-handoff-') as directory:
+            workspace = Path(directory)
+            exporter, analyzer, tools, analysis_tools = (workspace / name for name in (
+                'export', 'analyze', 'exporter-bin', 'analyzer-bin'))
+            for path in (exporter, analyzer, tools, analysis_tools):
+                path.mkdir()
+            (tools / 'uftrace').symlink_to(EXECUTABLE.resolve())
+            launcher = tools / 'fguftrace'
+            launcher.write_text(f'#!{sys.executable}\nfrom fglib.uftrace_runtime import main\n'
+                                'raise SystemExit(main())\n', encoding='utf-8')
+            launcher.chmod(0o755)
+            export_env = dict(os.environ, PYTHONPATH=str(root),
+                              PATH=str(tools) + os.pathsep + os.environ.get('PATH', ''))
+
+            def export():
+                return subprocess.run(['bash', '-c', export_recipe], cwd=exporter, env=export_env,
+                                      text=True, capture_output=True, timeout=30)
+
+            result = export()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((exporter / 'capture.jsonl').exists())
+            self.assertTrue((exporter / 'capture.jsonl.part').is_file())
+            self.assertFalse((exporter / 'capture.jsonl.sha256').exists())
+            shutil.copytree(self.capture, exporter / 'capture.data')
+            result = export()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((exporter / 'capture.jsonl.part').exists())
+            checksum = analyzer / 'capture.jsonl.sha256'
+            shutil.copyfile(exporter / checksum.name, checksum)
+            original = exporter / 'capture.jsonl'
+            received = analyzer / original.name
+            report = analyzer / 'capture.html'
+            (analysis_tools / 'fgreport').symlink_to(root / 'fgreport')
+            (analysis_tools / 'python3').symlink_to(sys.executable)
+            (analysis_tools / 'sha256sum').symlink_to(shutil.which('sha256sum'))
+            (analysis_tools / 'cmp').symlink_to(shutil.which('cmp'))
+            analysis_env = dict(os.environ, PATH=str(analysis_tools))
+
+            def import_report():
+                return subprocess.run([shutil.which('bash'), '-xc', import_recipe], cwd=analyzer,
+                                      env=analysis_env, text=True, capture_output=True, timeout=30)
+
+            valid_checksum = checksum.read_bytes()
+            shutil.copyfile(original, analyzer / 'other.jsonl')
+            received.write_bytes(b''.join(original.read_bytes().splitlines(keepends=True)[:-1]))
+            for manifest in (valid_checksum, valid_checksum.replace(b'capture.jsonl', b'other.jsonl')):
+                with self.subTest(manifest=manifest):
+                    checksum.write_bytes(manifest)
+                    result = import_report()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Checksum does not match capture.jsonl', result.stderr)
+                    self.assertNotIn('+ fgreport', result.stderr)
+                    self.assertFalse(report.exists())
+
+            checksum.write_bytes(subprocess.check_output(['sha256sum', '--', received.name], cwd=analyzer))
+            result = import_report()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('capture.jsonl: OK', result.stdout)
+            self.assertIn('missing complete uftrace export footer', result.stderr)
+            self.assertFalse(report.exists())
+
+            checksum.write_bytes(valid_checksum)
+            shutil.copyfile(original, received)
+            result = import_report()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            model = helpers.json_script(report.read_text(encoding='utf-8'), 'tlData')
+            self.assertEqual({model['strings'][index] for index in model['cols']['name']}, {'main', 'child'})
+            self.assertEqual(model['uftrace']['spaces'], ['user'])
 
     def test_user_only_source_clock_and_unknown_cpu(self):
         records = self.records()

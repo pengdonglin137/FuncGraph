@@ -52,20 +52,22 @@ See [record task switches](uftrace.md#record-task-switches) for verification.
 
 ## Reading the overview
 
-- Without actual scheduler-switch records, CPU segments have dashed edges,
+- Without recognized scheduler events, CPU segments have dashed edges,
   an **observed** label and an explicit coverage explanation in their tooltip.
   Their duration is an observation span, **not continuous CPU running time**.
 - **First observed / last observed** do not mean task creation/exit, a function
   entry/return, or complete scheduling coverage. Unrecorded gaps, migrations and
   earlier CPU placement remain unknown; they are not filled with guessed runs.
-- Reports containing actual scheduler-switch events retain the recorded
-  scheduling presentation. Their boundaries still refer to captured CPU
-  segments, not necessarily the lifetime of `main` or of the process.
+- The recorded scheduling presentation is selected for the report as a whole,
+  not as proof for each bar. To verify an individual boundary, look for a
+  matching `sched_switch` record; the bar does not establish the lifetime of
+  `main` or of the process.
 - This presentation changes neither task runs nor function timestamps, and
   adds no trace-wide scan to cursor or hover handling. Old reports must be
   regenerated to use it.
 
-没有实际调度切换事件时，CPU 段以虚线和 **observed** 区分，提示框明确写出首末观测时间
+没有可识别的调度事件时，CPU 段以虚线和 **observed** 区分，提示框明确写出首末观测时间
 及证据局限；不能把这段长度当成连续 CPU 运行时间。缺失的间隔、迁移及更早的 CPU
-归属保持未知，不向前延伸到 `main`，也不改写原始时间。已有真实调度事件的报告继续
-展示记录的调度区间，仍不把它等同于进程或 `main` 的完整生命周期。
+归属保持未知，不向前延伸到 `main`，也不改写原始时间。记录模式的提示由整份报告决定；
+要确认某段边界确实来自切换记录，需核对对应的 `sched_switch`，不能把 CPU 段等同于进程
+或 `main` 的完整生命周期。

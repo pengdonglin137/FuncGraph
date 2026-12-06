@@ -1,11 +1,13 @@
 """fgreport: presets, the composed funcgraph.py command, output naming, big-trace switch, real run."""
 import errno
+import gzip
 import io
 import json
 import os
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,7 +38,7 @@ class FgreportTest(unittest.TestCase):
     def command(self, *args):
         """funcgraph.py arguments fgreport would run (dry run)."""
         line = [x for x in self.run_fg('-n', *args).stderr.splitlines() if 'funcgraph.py' in x][0]
-        return line.split('funcgraph.py ', 1)[1].split()
+        return shlex.split(line.split('funcgraph.py ', 1)[1])
 
     def test_resolver_defaults_follow_parsed_source_options(self):
         loader = SourceFileLoader('fgreport_resolver_test', SCRIPT)
@@ -369,7 +371,7 @@ class FgreportTest(unittest.TestCase):
 
     def test_passthrough_and_large_offline_default(self):
         command = self.command('t.txt', '--', '--pid', '7')
-        self.assertEqual(command[-3:], ['--pid', '7', 't.txt'])
+        self.assertEqual(command[-4:], ['--pid', '7', '--', 't.txt'])
         big = os.path.join(self.tmp.name, 'big.txt')
         with open(big, 'w') as output:
             output.write('x\n' * 150001)
@@ -499,6 +501,31 @@ class FgreportTest(unittest.TestCase):
         self.assertEqual(command[command.index('--source-browser') + 1], 'elixir')
         self.assertEqual(command[command.index('--source-browser-rev') + 1], 'v6.18')
 
+    def test_forwarded_path_lists_end_before_trace_inputs(self):
+        from fglib.cli import parse_args
+
+        modules = str(Path(self.tmp.name) / 'module dir with spaces')
+        traces = ['first trace.txt', 'second trace.txt']
+        for flag, attribute in (('--module-dirs', 'module_dirs'), ('--module-srcs', 'module_srcs'),
+                                ('--path-prefix', 'path_prefix'), ('--btf', 'btf')):
+            for separator in ([], ['--']):
+                with self.subTest(flag=flag, separator=separator):
+                    command = self.command('-P', *traces, '--', '--no-config', flag, modules, *separator)
+                    parsed = parse_args(command)
+                    self.assertEqual(getattr(parsed, attribute), [modules])
+                    self.assertEqual(parsed.ftrace_file, traces)
+
+    def test_forwarded_path_list_keeps_stdin_and_generates_report(self):
+        modules = Path(self.tmp.name) / 'module dir with spaces'
+        modules.mkdir()
+        report = Path(self.tmp.name) / 'stdin report.html'
+        with open(helpers.fixture('pi4_sched'), 'rb') as trace:
+            result = subprocess.run([sys.executable, SCRIPT, '-P', '-o', str(report), '-', '--',
+                                     '--no-config', '--module-dirs', str(modules)], stdin=trace,
+                                    capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('id="tlData"', report.read_text(encoding='utf-8'))
+
     def test_raw_binary_is_not_counted_as_text_lines(self):
         path = os.path.join(self.tmp.name, 'trace.dat')
         with open(path, 'wb') as output:
@@ -550,7 +577,8 @@ class KernelSharkLaunchTest(unittest.TestCase):
             '#!/usr/bin/env python3\n'
             'import json, os, sys\n'
             'keys = ("FG_CONFIG", "FG_PRESET", "FUNCGRAPH_KERNELSHARK_NO_PRESET", "FUNCGRAPH_FGREPORT",\n'
-            '        "FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE")\n'
+            '        "FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE", "LD_LIBRARY_PATH", "QT_PLUGIN_PATH",\n'
+            '        "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_PLATFORM")\n'
             'print(json.dumps([sys.argv[1:], {key: os.getenv(key) for key in keys}]))\n',
             encoding='utf-8')
         self.program.chmod(0o755)
@@ -593,9 +621,9 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         return json.loads(process.stdout)
 
-    def installed_launcher(self):
-        location = self.home / 'installed'
-        location.mkdir()
+    def installed_launcher(self, name='installed'):
+        location = self.home / name
+        location.mkdir(parents=True)
         (location / 'fglib').mkdir()
         for name in ('fgreport', 'fglib/__init__.py', 'fglib/constants.py', 'fglib/raw.py'):
             shutil.copyfile(Path(helpers.ROOT) / name, location / name)
@@ -683,6 +711,9 @@ class KernelSharkLaunchTest(unittest.TestCase):
         process = self.run_launch()
         self.assertEqual(process.returncode, 2)
         self.assertIn('pass --checkout DIR', process.stderr)
+        self.assertIn('FuncGraph-Desktop-Preview-linux-x86_64.tar.gz', process.stderr)
+        self.assertIn('./start TRACE.dat', process.stderr)
+        self.assertIn('./start --app --install-desktop', process.stderr)
         build = self.checkout / 'integrations/kernelshark/build.sh'
         build.parent.mkdir(parents=True)
         build.touch()
@@ -702,6 +733,21 @@ class KernelSharkLaunchTest(unittest.TestCase):
         process = self.run_launch('--check-launch')
         self.assertEqual(process.returncode, 2)
         self.assertIn('Bundled KernelShark is unavailable', process.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'needs Linux execve behavior')
+    def test_preflight_separates_missing_execute_permission_from_invalid_executable_format(self):
+        self.program.chmod(0o644)
+        process = self.run_launch('--check-launch')
+        self.assertEqual(process.returncode, 2)
+        self.assertIn('Bundled KernelShark is unavailable', process.stderr)
+        self.assertTrue(self.program.is_file())
+        self.program.write_bytes(b'Not an executable\x00')
+        self.program.chmod(0o755)
+        process = self.run_launch('--check-launch')
+        self.assertEqual((process.returncode, process.stdout, process.stderr), (0, '', ''))
+        process = self.run_launch()
+        self.assertEqual(process.returncode, 2)
+        self.assertIn('Cannot start KernelShark: [Errno 8]', process.stderr)
 
     def test_migration_requires_rebuilding_instead_of_using_the_old_patch_build(self):
         old_bundle = self.checkout / 'build/kernelshark-upstream/current/source'
@@ -746,6 +792,48 @@ class KernelSharkLaunchTest(unittest.TestCase):
         self.assertEqual(missing.returncode, 2, missing.stderr)
         self.assertNotIn('registered checkout (', missing.stderr)
 
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'mktemp', 'rmdir', 'env')),
+                         'needs Bash, mktemp, rmdir and env')
+    def test_documented_installed_check_excludes_registered_desktop(self):
+        reference = Path(helpers.ROOT) / 'integrations/kernelshark/README.md'
+        recipe, = [block for block in helpers.shell_blocks(reference) if 'XDG_DATA_HOME="$data_home"' in block]
+        launch, location = self.installed_launcher('clean venv/bin')
+        (location / 'fgreport').chmod(0o755)
+        (location / 'python3').symlink_to(sys.executable)
+        env = dict(self.env, VIRTUAL_ENV=str(location.parent),
+                   PATH=str(location) + os.pathsep + os.environ.get('PATH', ''),
+                   FG_CONFIG=str(self.home / 'missing.ini'))
+        registration = self.data_home / 'funcgraph/kernelshark-checkout'
+        registration.parent.mkdir(parents=True)
+        registered = str(self.checkout) + '\n'
+        registration.write_text(registered, encoding='utf-8')
+
+        ordinary = launch('--check-launch')
+        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+        self.assertEqual(ordinary.stdout, '')
+
+        def verify(status, stdout='', error=''):
+            result = subprocess.run(['bash', '-c', recipe], cwd=self.home, env=env, text=True,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip(), stdout)
+            if error:
+                self.assertIn(error, result.stderr)
+            self.assertEqual(registration.read_text(encoding='utf-8'), registered)
+
+        verify(2, error='The Python wheel does not include KernelShark')
+        runtime = location / 'fglib/_native/kernelshark'
+        shutil.copytree(self.source, runtime)
+        verify(0, stdout='Found KernelShark launch files in this installation')
+        (runtime / 'lib/plugin-funcgraph.so').unlink()
+        verify(2, error='its KernelShark runtime is incomplete')
+        incomplete = launch('--check-launch')
+        self.assertEqual(incomplete.returncode, 2, incomplete.stderr)
+        self.assertIn('its KernelShark runtime is incomplete', incomplete.stderr)
+        explicit = launch('--checkout', str(self.checkout), '--check-launch')
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(registration.read_text(encoding='utf-8'), registered)
+
     def test_checkout_precedence_and_recovery_from_a_moved_registration(self):
         self.use_fake_desktop_tools()
         launch, location = self.installed_launcher()
@@ -757,7 +845,7 @@ class KernelSharkLaunchTest(unittest.TestCase):
         missing = launch()
         self.assertEqual(missing.returncode, 2, missing.stderr)
         self.assertIn(f'The registered checkout ({self.checkout}) is missing', missing.stderr)
-        self.assertIn('--install-desktop', missing.stderr)
+        self.assertIn('./start --app --install-desktop', missing.stderr)
         explicit = launch('--checkout', str(moved), '--restore-last-session')
         self.assertEqual(explicit.returncode, 0, explicit.stderr)
         self.assertEqual(json.loads(explicit.stdout)[0], ['-l'])
@@ -788,6 +876,351 @@ class KernelSharkLaunchTest(unittest.TestCase):
                 self.assertEqual(process.returncode, 2, process.stderr)
                 self.assertIn('expected one absolute path', process.stderr)
                 self.assertIn('--install-desktop', process.stderr)
+
+    def test_desktop_troubleshooting_matches_launcher_errors_before_trace_read(self):
+        launch, location = self.installed_launcher()
+        reference = Path(helpers.ROOT) / 'integrations/kernelshark'
+        headings = {
+            'preview-guide.en.md': 'Read the installed fgreport error',
+            'preview-guide.md': '按已安装的 fgreport 报错排查',
+        }
+        sections = {guide: (reference / guide).read_text(encoding='utf-8')
+                    .split(f'\n### {heading}\n', 1)[1].split('\n### ', 1)[0]
+                    for guide, heading in headings.items()}
+        missing_trace = self.home / 'missing recording.dat'
+        missing_checkout = self.home / 'moved desktop archive'
+
+        def verify(fragment, *args):
+            with self.subTest(fragment=fragment):
+                result = launch(*args, str(missing_trace))
+                self.assertEqual((result.returncode, result.stdout), (2, ''), result.stderr)
+                self.assertNotIn('Not a trace file', result.stderr)
+                self.assertIn(fragment, result.stderr.replace(f'({missing_checkout})', '(…)'))
+                for guide, section in sections.items():
+                    self.assertIn(f'`{fragment}`', section, guide)
+
+        verify('The Python wheel does not include KernelShark')
+        registration = self.data_home / 'funcgraph/kernelshark-checkout'
+        registration.parent.mkdir(parents=True)
+        registration.write_text(f'{missing_checkout}\n', encoding='utf-8')
+        verify('The registered checkout (…) is missing or incomplete')
+        registration.write_text('relative path\n', encoding='utf-8')
+        verify('Cannot read registered KernelShark checkout:')
+        (location / 'fglib/_native/kernelshark').mkdir(parents=True)
+        verify('its KernelShark runtime is incomplete')
+        build = self.checkout / 'integrations/kernelshark/build.sh'
+        build.parent.mkdir(parents=True)
+        build.touch()
+        self.plugin.unlink()
+        verify('Build it first:', '--checkout', str(self.checkout))
+
+    def test_extracted_desktop_bundle_ignores_stale_registration_and_host_qt_paths(self):
+        launch, location = self.installed_launcher()
+        registration = self.data_home / 'funcgraph/kernelshark-checkout'
+        registration.parent.mkdir(parents=True)
+        registration.write_text(str(self.home / 'missing checkout') + '\n', encoding='utf-8')
+        shutil.copytree(self.checkout / 'build', location / 'build')
+        (location / 'build/kernelshark/bin/qt.conf').touch()
+        host_paths = ('LD_LIBRARY_PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH')
+        self.env.update({variable: str(self.home / 'host qt') for variable in host_paths}, QT_QPA_PLATFORM='xcb')
+        process = launch(self.trace.name)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        args, env = json.loads(process.stdout)
+        self.assertEqual(args, ['-i', str(self.trace)])
+        self.assertEqual(env['FUNCGRAPH_FGREPORT'], str(location / 'fgreport'))
+        self.assertEqual(env['QT_QPA_PLATFORM'], 'xcb')
+        for variable in host_paths:
+            self.assertIsNone(env[variable], variable)
+        _, env = self.launched(self.trace.name)
+        for variable in host_paths:
+            self.assertEqual(env[variable], self.env[variable], variable)
+
+    def test_native_wheel_opens_trace_without_registration(self):
+        launch, location = self.installed_launcher()
+        registration = self.data_home / 'funcgraph/kernelshark-checkout'
+        registration.parent.mkdir(parents=True)
+        registration.write_text('broken registration\n', encoding='utf-8')
+        runtime = location / 'fglib/_native/kernelshark'
+        shutil.copytree(self.source, runtime)
+        (runtime / 'bin/qt.conf').touch()
+        self.use_fake_desktop_tools()
+
+        process = launch(self.trace.name)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        args, env = json.loads(process.stdout)
+        self.assertEqual(args, ['-i', str(self.trace)])
+        self.assertEqual(env['FUNCGRAPH_FGREPORT'], str(location / 'fgreport'))
+
+        process = launch('--install-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        entry = self.data_home / 'applications' / f'{self.desktop_id}.desktop'
+        self.assertNotIn('--checkout', entry.read_text())
+        self.assertEqual(registration.read_text(), 'broken registration\n')
+
+        process = launch('--checkout', str(self.checkout), self.trace.name)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(json.loads(process.stdout)[1]['FUNCGRAPH_FGREPORT'], str(self.checkout / 'fgreport'))
+
+    def extracted_desktop(self):
+        _, package = self.installed_launcher('FuncGraph-Desktop-Preview')
+        shutil.copytree(self.checkout / 'build', package / 'build')
+        (package / 'build/kernelshark/bin/qt.conf').touch()
+        start = package / 'start'
+        integration = Path(helpers.ROOT) / 'integrations/kernelshark'
+        shutil.copyfile(integration / 'preview-start.sh', start)
+        start.chmod(0o755)
+        env = self.env.copy()
+        env.pop('FG_CONFIG', None)
+        return package, integration, env
+
+    def test_documented_archive_opens_relative_trace_from_another_directory(self):
+        from helpers import shell_blocks
+
+        package, integration, env = self.extracted_desktop()
+        package = package.rename(self.home / 'Extracted desktop with spaces')
+        recordings = self.home / 'Saved recordings'
+        recordings.mkdir()
+        stale = str(self.home / 'missing desktop archive') + '\n'
+        registration = self.data_home / 'funcgraph/kernelshark-checkout'
+        registration.parent.mkdir(parents=True)
+        registration.write_text(stale, encoding='utf-8')
+        for guide in ('preview-guide.md', 'preview-guide.en.md'):
+            recipe, = [block for block in shell_blocks(integration / guide)
+                       if block.startswith('"/path/to/FuncGraph-Desktop-Preview/start"')]
+            for name in ('trace with spaces.dat', '-trace with spaces.dat'):
+                with self.subTest(guide=guide, name=name):
+                    trace = recordings / name
+                    trace.write_bytes(self.trace.read_bytes())
+                    command = recipe.replace('/path/to/FuncGraph-Desktop-Preview', str(package))
+                    command = command.replace('trace with spaces.dat', name)
+                    result = subprocess.run(['bash', '-eu', '-c', command], cwd=recordings, env=env,
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args, launch_env = json.loads(result.stdout)
+                    self.assertEqual(args, ['-i', str(trace)])
+                    self.assertEqual(launch_env['FUNCGRAPH_FGREPORT'], str(package / 'fgreport'))
+                    self.assertEqual(launch_env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+        self.assertEqual(registration.read_text(encoding='utf-8'), stale)
+
+    def test_documented_archive_registration_recovers_after_moving_bundle(self):
+        from helpers import shell_blocks
+
+        package, integration, env = self.extracted_desktop()
+        launch, _ = self.installed_launcher()
+        register = ['./start', '--app', '--install-desktop']
+        command = ['fgreport', 'kernelshark', '/path/to/trace.dat', '--no-preset']
+        for guide in ('preview-guide.md', 'preview-guide.en.md'):
+            recipes = [shlex.split(block) for block in shell_blocks(integration / guide)
+                       if block.startswith(('fgreport kernelshark ', './start --app --install-desktop'))]
+            self.assertIn(register, recipes, guide)
+            self.assertIn(command, recipes, guide)
+
+        args = [str(self.trace), command[-1]]
+        missing = launch(*args)
+        self.assertEqual(missing.returncode, 2, missing.stderr)
+        self.assertIn('The Python wheel does not include KernelShark', missing.stderr)
+
+        def verify_registration(directory):
+            process = subprocess.run(register, cwd=directory, env=env, text=True, capture_output=True, timeout=5)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            registration = self.data_home / 'funcgraph/kernelshark-checkout'
+            self.assertEqual(registration.read_text().strip(), str(directory))
+            entry = self.data_home / 'applications' / (self.desktop_id + '.desktop')
+            shortcut = entry.read_text(encoding='utf-8')
+            self.assertIn(str(directory / 'fgreport'), shortcut)
+            self.assertIn(f'--checkout={directory}', shortcut)
+            process = launch(*args)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            launch_args, launch_env = json.loads(process.stdout)
+            self.assertEqual(launch_args, ['-i', str(self.trace)])
+            self.assertEqual(launch_env['FUNCGRAPH_FGREPORT'], str(directory / 'fgreport'))
+            self.assertEqual(launch_env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+            return registration, entry
+
+        verify_registration(package)
+        moved = package.rename(self.home / 'Moved desktop archive')
+        stale = launch(*args)
+        self.assertEqual(stale.returncode, 2, stale.stderr)
+        self.assertIn(str(package), stale.stderr)
+        registration, entry = verify_registration(moved)
+        process = launch('--uninstall-desktop')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertFalse(registration.exists())
+        self.assertFalse(entry.exists())
+        self.assertTrue((moved / 'start').exists())
+        self.assertTrue(self.trace.exists())
+
+    def test_documented_archive_checkout_overrides_registration_for_one_launch(self):
+        from helpers import shell_blocks
+
+        package, integration, _ = self.extracted_desktop()
+        package = package.rename(self.home / 'Extracted desktop with spaces')
+        launch, _ = self.installed_launcher()
+        registration = self.data_home / 'funcgraph/kernelshark-checkout'
+        registration.parent.mkdir(parents=True)
+        registered = str(self.home / 'missing desktop archive') + '\n'
+        registration.write_text(registered, encoding='utf-8')
+        for guide in ('preview-guide.md', 'preview-guide.en.md'):
+            recipe, = [block for block in shell_blocks(integration / guide)
+                       if block.startswith('fgreport kernelshark --checkout ')]
+            command = shlex.split(recipe.replace('\\\n', ''))
+            self.assertEqual(command[:2], ['fgreport', 'kernelshark'])
+            substitutions = {'/path/to/FuncGraph-Desktop-Preview': str(package),
+                             '/path/to/trace.dat': self.trace.name}
+            result = launch(*(substitutions.get(argument, argument) for argument in command[2:]))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args, launch_env = json.loads(result.stdout)
+            self.assertEqual(args, ['-i', str(self.trace)])
+            self.assertEqual(launch_env['FUNCGRAPH_FGREPORT'], str(package / 'fgreport'))
+            self.assertEqual(registration.read_text(encoding='utf-8'), registered)
+
+    def test_documented_desktop_checks_separate_launcher_from_recording(self):
+        from helpers import shell_blocks
+
+        package, integration, env = self.extracted_desktop()
+        trace = package / 'Demo/trace.dat'
+        trace.parent.mkdir()
+        recipe, = [block for block in shell_blocks(integration / 'preview-guide.md')
+                   if block.startswith('./start --app --check-launch &&\n')]
+        check, open_demo = map(shlex.split, recipe.split('&&'))
+
+        def run(command):
+            return subprocess.run(command, cwd=package, env=env, text=True, capture_output=True, timeout=5)
+
+        plugin = package / 'build/kernelshark/lib/plugin-funcgraph.so'
+        plugin.unlink()
+        result = run(['bash', '-c', recipe])
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.count('Bundled KernelShark is unavailable'), 1)
+        self.assertNotIn('Not a trace file', result.stderr)
+        plugin.touch()
+        result = run(check)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        result = run(open_demo)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('Not a trace file', result.stderr)
+        trace.write_text('Not a trace-cmd container', encoding='utf-8')
+        result = run(open_demo)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('Not a binary trace-cmd recording', result.stderr)
+        trace.write_bytes(self.trace.read_bytes())
+        result = run(['bash', '-c', recipe])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args, launch_env = json.loads(result.stdout)
+        self.assertEqual(args, ['-i', str(trace)])
+        self.assertEqual(launch_env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'mktemp', 'tee')),
+                         'needs Bash, mktemp and tee')
+    def test_documented_desktop_startup_log_keeps_the_failed_stage_and_exit_status(self):
+        from helpers import shell_blocks
+
+        package, integration, env = self.extracted_desktop()
+        output = self.home / 'startup logs'
+        output.mkdir()
+        env.update(TMPDIR=str(output), QT_DEBUG_PLUGINS='0')
+        trace = package / 'Demo/trace.dat'
+        trace.parent.mkdir()
+        trace.write_bytes(self.trace.read_bytes())
+        program = package / 'build/kernelshark/bin/kernelshark'
+        program.write_text('#!/bin/sh\n'
+                           '[ "$QT_DEBUG_PLUGINS" = 1 ] || exit 99\n'
+                           'printf "%s\\n" "simulated Qt plugin failure" >&2\nexit 23\n', encoding='utf-8')
+        plugin = package / 'build/kernelshark/lib/plugin-funcgraph.so'
+        for guide in ('preview-guide.md', 'preview-guide.en.md'):
+            recipe, = [block for block in shell_blocks(integration / guide) if 'funcgraph-startup.XXXXXX' in block]
+            for stage in ('launcher', 'runtime'):
+                with self.subTest(guide=guide, stage=stage):
+                    if stage == 'launcher':
+                        plugin.unlink()
+                    else:
+                        plugin.touch()
+                    result = subprocess.run(['bash', '-c', recipe], cwd=package, env=env, text=True,
+                                            capture_output=True, timeout=5)
+                    header, *messages = result.stdout.splitlines()
+                    self.assertTrue(header.startswith('Startup log: '), result.stdout + result.stderr)
+                    log = Path(header.partition(': ')[2])
+                    self.assertEqual(log.parent, output)
+                    self.assertEqual(log.read_text(encoding='utf-8').splitlines(), messages)
+                    self.assertEqual(messages[0], 'Checking launcher files')
+                    if stage == 'launcher':
+                        self.assertEqual(result.returncode, 2)
+                        self.assertIn('Bundled KernelShark is unavailable', '\n'.join(messages))
+                        self.assertNotIn('Starting bundled demo', messages)
+                    else:
+                        self.assertEqual(result.returncode, 23)
+                        self.assertEqual(messages[1:], ['Starting bundled demo', 'simulated Qt plugin failure'])
+        self.assertEqual(len(list(output.glob('funcgraph-startup.*'))), 4)
+
+    def test_documented_desktop_config_retry_leaves_user_config_untouched(self):
+        from helpers import shell_blocks
+
+        package, integration, env = self.extracted_desktop()
+        temp_dir = self.home / 'temporary config'
+        temp_dir.mkdir()
+        original = 'broken config contents\n'
+        self.config.write_text(original, encoding='utf-8')
+        env.update(FG_CONFIG=str(self.config), TMPDIR=str(temp_dir))
+        demo = package / 'Demo/trace.dat'
+        demo.parent.mkdir()
+        for guide in ('preview-guide.md', 'preview-guide.en.md'):
+            recipe, = [block for block in shell_blocks(integration / guide) if 'temp_config=$(mktemp)' in block]
+            demo.write_bytes(self.trace.read_bytes())
+            result = subprocess.run(['bash', '-eu', '-c', recipe], cwd=package, env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args, launch_env = json.loads(result.stdout)
+            self.assertEqual(args, ['-i', str(demo)])
+            self.assertEqual(Path(launch_env['FG_CONFIG']).parent, temp_dir)
+            self.assertEqual(launch_env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+            self.assertEqual(list(temp_dir.iterdir()), [])
+            demo.unlink()
+            result = subprocess.run(['bash', '-eu', '-c', recipe], cwd=package, env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('Not a trace file', result.stderr)
+            self.assertEqual(list(temp_dir.iterdir()), [])
+            self.assertEqual(self.config.read_text(encoding='utf-8'), original)
+
+    @unittest.skipUnless(shutil.which('gzip'), 'needs gzip')
+    def test_documented_gzip_desktop_open_does_not_replace_or_open_partial_recordings(self):
+        from helpers import shell_blocks
+
+        package, integration, env = self.extracted_desktop()
+        recipe, = [block for block in shell_blocks(integration / 'preview-guide.en.md')
+                   if block.startswith('mkdir -- unpacked-trace &&')]
+        compressed = self.home / 'recording with spaces.dat.gz'
+        payload = self.trace.read_bytes() + b'recording contents'
+        complete = gzip.compress(payload)
+        recipe = recipe.replace('"/path/to/trace.dat.gz"', shlex.quote(str(compressed)))
+        destination = package / 'unpacked-trace' / 'trace.dat'
+
+        def run():
+            return subprocess.run(['bash', '-xc', recipe], cwd=package, env=env,
+                                  text=True, capture_output=True, timeout=5)
+
+        compressed.write_bytes(complete)
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args, launch_env = json.loads(result.stdout)
+        self.assertEqual(args, ['-i', str(destination)])
+        self.assertEqual(launch_env['FUNCGRAPH_KERNELSHARK_NO_PRESET'], '1')
+        self.assertEqual(destination.read_bytes(), payload)
+        self.assertEqual(compressed.read_bytes(), complete)
+
+        compressed.write_bytes(gzip.compress(payload + b'new contents'))
+        result = run()
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('+ gzip', result.stderr)
+        self.assertEqual(destination.read_bytes(), payload)
+
+        destination.parent.rename(package / 'previous-recording')
+        compressed.write_bytes(complete[:-5])
+        result = run()
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('+ ./start', result.stderr)
+        self.assertFalse(destination.exists())
+        self.assertTrue(destination.with_suffix('.dat.part').exists())
 
     def test_registers_menu_entry_without_launching_or_capturing_shell_defaults(self):
         self.use_fake_desktop_tools()

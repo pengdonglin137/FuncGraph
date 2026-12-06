@@ -32,7 +32,7 @@ jobs:
           include-hidden-files: true
 
   pages:
-    # Publishes the site and both reports (Settings -> Pages -> Source: GitHub Actions).
+    # Publishes the site and sample reports (Settings -> Pages -> Source: GitHub Actions).
     needs: [checks, pages-artifact]
     runs-on: ubuntu-latest
     permissions:

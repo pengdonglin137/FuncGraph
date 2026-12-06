@@ -94,7 +94,8 @@ window.fgViews.compare = { el: 'compareView', data: ['cmpData'], init: function 
         pill('traced time', D.window[0], D.window[1], true) +
         pill('calls', D.calls[0], D.calls[1], false) +
         pill('error chains', D.errors[0], D.errors[1], false) +
-        (D.modes[0] !== D.modes[1] ? `<span class="cmp-pill warn">time modes differ: ${D.modes[0]} vs ${D.modes[1]}</span>` : '');
+        (D.modes[0] !== D.modes[1] ? `<span class="cmp-pill warn">time modes differ: ${D.modes[0]} vs ${D.modes[1]}</span>` : '') +
+        (D.modes.includes('count') ? '<span class="cmp-pill warn">Call-order data: compare calls, not durations</span>' : '');
 
     const thead = root.querySelector('thead'), tbody = root.querySelector('tbody');
     const wrap = root.querySelector('.cmp-wrap');

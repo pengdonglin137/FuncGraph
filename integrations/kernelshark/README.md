@@ -1,8 +1,8 @@
 # Analyze with FuncGraph from KernelShark / 从 KernelShark 打开 FuncGraph
 
-Open a `trace.dat` in the bundled KernelShark to inspect function calls and jump to source beside its CPU/task plots and event list. Use the separate browser report for wait-chain analysis and portable HTML.
+Open a trace-cmd `trace.dat` in KernelShark to inspect function calls and jump to source alongside the CPU/task plots and event list. Use the [browser report](../../docs/raw-input.md#quick-start) to share an offline HTML file or compare recordings.
 
-在仓库版 KernelShark 里直接看调用树、跳转源码，和 CPU／任务图、事件列表联动。需要等待链或离线分享时，再生成浏览器报告。两个入口都读同一份 `trace.dat`，不需要转换。
+在 KernelShark 里直接打开 trace-cmd 的 `trace.dat`，看调用树、跳转源码，和 CPU／任务图、事件列表联动。要分享离线 HTML 或对比两次记录，用[浏览器报告](../../docs/raw-input.cn.md#使用方法)。两个入口都读同一份 `trace.dat`，不需要转换。
 
 **First run / 第一次使用：** Start with the short [desktop walkthrough](preview-guide.en.md) or [桌面上手指南](preview-guide.md). Both are included in the archive and cover the sample, Events time range, and inline source. This document is the detailed integration reference.
 
@@ -12,24 +12,24 @@ Open a `trace.dat` in the bundled KernelShark to inspect function calls and jump
 `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz` from [Releases](https://github.com/pengdonglin137/FuncGraph/releases/latest),
 extract it, and run `./start` from `FuncGraph-Desktop-Preview`. `./start --app --check-launch`
 checks the launch files but does not start Qt; run `./start --app` to diagnose runtime errors.
-The release build targets **Ubuntu 24.04 x86_64**. See the [runtime checklist](preview-guide.en.md#before-you-start) before downloading; the archive includes the decoder but not Qt, graphics libraries, or the host runtime.
+The archive ships KernelShark, its plugins, and a raw decoder. The repository's portable build targets **Ubuntu 22.04 and 24.04 x86_64**; older downloads can have different requirements. [Check whether your copy bundles Qt](preview-guide.en.md#check-whether-your-archive-bundles-qt) and [whether its decoder is static](preview-guide.en.md#tell-the-desktop-viewer-and-static-decoder-apart).
 
 在 Linux x86_64 上，从发行页下载上面的桌面包，解压后进入 `FuncGraph-Desktop-Preview`，运行
-`./start`。`./start --app --check-launch` 只检查启动文件，不启动 Qt；运行时错误请用 `./start --app` 检查。发布包在 **Ubuntu 24.04 x86_64** 上构建和验证；下载前先看[运行依赖](preview-guide.md#启动前先核对系统)。包内有解码器，但不包含 Qt、图形库或主机运行环境。
+`./start`。`./start --app --check-launch` 只检查启动文件，不启动 Qt；运行时错误请用 `./start --app` 检查。桌面包包含 KernelShark、插件和 raw 解码器。仓库的可移植构建面向 **Ubuntu 22.04 和 24.04 x86_64**，旧版下载包的要求可能不同。可以[检查手头的包是否自带 Qt](preview-guide.md#检查手头的包是否自带-qt)、[解码器是否为静态程序](preview-guide.md#区分桌面程序和静态解码器)。
 
-**Build a runnable preview / 构建可运行的体验包：** After building the bundled desktop UI, run
-`bash integrations/kernelshark/package.sh [output-directory]`. It writes a `.tar.gz` and a SHA-256
+**Build a runnable preview / 构建可运行的体验包：** From a prepared Git checkout, run
+`bash integrations/kernelshark/package.sh --build [output-directory]`. It writes a `.tar.gz` and a SHA-256
 checksum (default: `dist/`). Unpack it and run `./start` to open the synthetic recording in the
 native Timeline, or open `离线交互报告.html` in a browser. Use `./start /path/to/trace.dat` for your
 own recording. The preview does not install anything or contain a recording from the build machine.
-It uses the same kinds of runtime libraries as the release build, but is linked against the build system's libraries. Test compatibility on the machines where it will run.
+It bundles Qt and other desktop libraries from the build machine by default. Test compatibility on the machines where it will run.
 Before distributing the archive externally, include the matching third-party source and license materials.
-Packaging checks that the bundled decoder can reject a truncated recording without crashing. If the check fails, build the private decoder with `third_party/build.sh`, then rebuild KernelShark against that prefix before packaging again.
+If the packaged decoder check fails, follow [the private decoder build and packaging steps](#package-with-the-private-decoder--使用私有解码库打包). Installing the private libraries alone does not change an existing KernelShark build.
 
-构建桌面界面后，运行 `bash integrations/kernelshark/package.sh [输出目录]`，默认在 `dist/`
+在准备好的 Git 仓库中运行 `bash integrations/kernelshark/package.sh --build [输出目录]`，默认在 `dist/`
 生成压缩包和校验文件。解压后运行 `./start` 可直接看合成记录，也可用浏览器打开
-`离线交互报告.html`。用 `./start /path/to/trace.dat` 打开自己的记录。无需安装应用，也不包含构建机的实采数据。此包链接的是构建环境的库，请在实际运行的系统上验证兼容性。
-打包时会检查包内解码库能否正常拒绝截断记录。若检查失败，用 `third_party/build.sh` 构建私有解码库，再用该库重新构建 KernelShark 后打包。
+`离线交互报告.html`。用 `./start /path/to/trace.dat` 打开自己的记录。无需安装应用，也不包含构建机的实采数据。默认打包构建环境的 Qt 等桌面库，请在目标系统上验证兼容性。
+若包内解码器自检失败，按[私有解码库构建和打包步骤](#package-with-the-private-decoder--使用私有解码库打包)操作。只安装私有库，不会改变已有 KernelShark 构建链接的库。
 
 **Inline-source demo / 内联源码演示：** Open **FuncGraph 内联演示** on the prepared desktop or run `./start --inline-demo` in the unpacked Linux x86_64 preview. It opens `read_value` and its caller source. Click **Source → Inline tracks** (under **More** in a narrow pane), then click `prepare` or `decode` to jump back to that frame's source. The trace is synthetic, but the source and inline chain are resolved from the included DWARF. It does not need a kernel image, recording permissions, or your usual presets. Building the x86_64 package uses GCC and GNU binutils to produce this fixture. Running the inline demo only needs `addr2line` (binutils) and Python `pyelftools` in addition to the regular desktop runtime.
 
@@ -41,20 +41,6 @@ To build and open the fixture from a built x86-64 checkout (requires GCC and GNU
 python3 integrations/kernelshark/demo/inline-demo.py build build/inline-demo
 python3 integrations/kernelshark/demo/inline-demo.py launch build/inline-demo --checkout "$PWD"
 ```
-
-On the development machine with the prepared demo, search the application menu for **FuncGraph Preview**. It opens a real `cat /etc/hostname` recording with `load_elf_binary` selected. Choose **Selection Details → Analyze** to rank functions within that call, or **Events → This task only** to inspect the original events within the call. Open `~/Desktop/FuncGraph 成品入口.html` for the offline interactive report, package and screenshots. These local artifacts are not part of a fresh checkout or release package.
-
-在已经准备好体验版的开发机上，从应用菜单搜索 **FuncGraph 桌面版**。它会打开 `cat /etc/hostname` 的实采记录，直接选中 `load_elf_binary`。点击 **Selection Details → Analyze** 查看这个调用区间内的函数排行，或用 **Events → This task only** 看该调用区间内的原始事件。打开桌面的 `FuncGraph 成品入口.html` 可访问离线交互报告、预览包和界面实拍。体验文件仅在本机，不随新克隆的仓库或发行包提供。
-
-In **Events**, click **All tasks…** to browse recorded task names and PIDs, or type a name or PID to narrow the list. With CPU, event type or time filters in place, the picker starts with tasks that have matching events. Uncheck **Only tasks matching current filters** to browse other tasks in the selected stream or streams; this does not clear the table filters. Choose a task and click **Filter**. When multiple streams are loaded, the list distinguishes equal PIDs by stream. Click **PID … ×** to clear just the task, or use its arrow to change tasks. If you already have the right row in view, right-click it and choose **Filter Events → This task (PID …)** instead. Unlike **This task only** in Selection Details, neither action sets a new time interval.
-
-在 **Events** 点 **All tasks…**，从列表里选任务，再点 **Filter**。不必先找到该任务的一行，也可按名称或 PID 查找。已经筛选 CPU、事件类型或时间时，列表默认只展示有匹配事件的任务；取消勾选 **Only tasks matching current filters** 可以浏览选定记录流中的其他任务，不会清除 Events 表格条件。多份记录里相同的 PID 会按记录流区分。点 **PID … ×** 只取消任务筛选，用旁边的箭头可换任务。如果目标行已经在眼前，也可右击选 **Filter Events → This task (PID …)**。与详情区的 **This task only** 不同，两种方式都不会设置新的时间区间。
-
-任务选择器上方显示符合当前筛选的任务数，不是事件数。如果 Events 已筛到少量行，选择器直接复用这些行；在相同范围里换任务或重新打开选择器，不会重新扫描已完成的列表。 The picker reports the number of matching tasks, not events. It reuses sparse Events results and keeps the completed task list when reopening or changing tasks under the same filters.
-
-选定记录流后，取消勾选 **Only tasks matching current filters** 仍只浏览该流，不扫描其他流的独立时段。
-
-任务较多时，列表和名称搜索结果都会分批显示；只要目标任务出现，就能应用筛选。搜索中会显示已找到的数量，改关键词会取消上一次搜索。输入纯数字按完整 PID 匹配，输入文字则在任务标签中查找。 With many tasks, the list and text search results appear in batches. Select a task as soon as it appears. The progress label distinguishes a search in progress from no matches. Editing the query cancels earlier matches. Digits alone match the complete PID; text searches the displayed label.
 
 ## Start KernelShark / 启动 KernelShark
 
@@ -78,13 +64,143 @@ If launch prints `Ignoring incompatible FuncGraph plugin`, KernelShark can still
 
 如果启动时提示 `Ignoring incompatible FuncGraph plugin`，仍可打开记录，但 FuncGraph 的时间轴与详情不可用。请在仓库里执行 `bash integrations/kernelshark/build.sh`，一起重建界面和插件后再打开记录，不要从其他构建目录复制插件 `.so`。
 
-**From any directory:** if `fgreport` is installed on your `PATH`, [register the checkout once](#application-menu--应用菜单), then run `fgreport kernelshark trace.dat` without `./` or `--checkout`. The trace path is relative to your current directory. To use a different build without changing the registration, pass `--checkout /path/to/FuncGraph`. You can also call the checkout's `fgreport` by its absolute path without registering.
+Use **File → Sessions → Export Session** to name a workspace. To reopen it, choose **Open Saved Session…** on the start page or under **File → Sessions**, or pass `--session FILE` at launch. A session refers to the original recordings by absolute path; it does not contain their data. See [Resume or share an analysis](preview-guide.en.md#resume-or-share-an-analysis) for recovery after a recording moves and for browser-only handoff.
 
-**从任意目录启动**：如果 `PATH` 里已有 `fgreport`，[注册一次仓库](#application-menu--应用菜单)后，直接运行 `fgreport kernelshark trace.dat`，无需 `./` 或 `--checkout`。记录的相对路径按当前目录查找。临时切换到另一份构建可传 `--checkout /path/to/FuncGraph`，不会改动注册；也可不注册，直接用仓库中 `fgreport` 的绝对路径启动。
+用 **File → Sessions → Export Session** 保存命名工作区。下次可在启动页或 **File → Sessions** 中点击 **Open Saved Session…** 重新打开，也可以启动时传入 `--session FILE`。会话引用原始记录的绝对路径，不包含记录数据。记录移动后怎么恢复、怎样发给只用浏览器的同事，见[续看分析或发给同事](preview-guide.md#续看分析或发给同事)。
 
-Use **File → Sessions → Export Session** to name a workspace. To reopen it, choose **Open Saved Session…** on the start page or under **File → Sessions**, or pass `--session FILE` at launch. A session refers to the original trace files rather than storing their data.
+### Bundled KernelShark is unavailable
 
-用 **File → Sessions → Export Session** 保存命名工作区。下次可在启动页或 **File → Sessions** 中点击 **Open Saved Session…** 重新打开，也可以启动时传入 `--session FILE`。会话引用原始记录，不包含记录数据。
+This error means `fgreport` could not find a usable desktop build. It stops before reading the recording, so don't re-record or convert the `.dat` to fix it. If you have the extracted desktop archive, try `./start` from that directory first; this does not use the `fgreport` on `PATH` or require registration.
+
+此错误表示 `fgreport` 没找到可用的桌面构建，此时还没读取记录，不用重采或转换 `.dat`。如果已经解压了桌面包，先在解压目录用 `./start` 打开示例；它不走 `PATH` 上的 `fgreport`，也不需要注册。
+
+If the error gives a more specific reason, [match its wording to the fix](preview-guide.en.md#read-the-installed-fgreport-error). 如果报错后面还写了具体原因，可[按原文选处理办法](preview-guide.md#按已安装的-fgreport-报错排查)。
+
+| What you have / 当前环境 | How to open the recording / 打开记录 |
+| --- | --- |
+| Extracted desktop archive / 已解压桌面包 | From `FuncGraph-Desktop-Preview`, run `./start --no-preset -- "/path/to/trace.dat"`. No registration needed; [registration](preview-guide.en.md#use-an-installed-fgreport-from-any-directory) is only for launching through an installed `fgreport`. / 在解压目录运行该命令，无需注册；想从已安装的 `fgreport` 启动才需要[注册](preview-guide.md#从任意目录用已安装的-fgreport-打开)。 |
+| Desktop-enabled Linux x86_64 release wheel / 含桌面程序的 Linux x86_64 发布 wheel | `fgreport kernelshark "/path/to/trace.dat"` |
+| Built checkout / 已构建的仓库 | From the checkout root, run `./fgreport kernelshark "/path/to/trace.dat"`. / 在仓库根目录运行，注意 `./`。 |
+| Installed `fgreport`, with a build in another directory / 命令已安装、构建在另一目录 | Run `fgreport kernelshark --checkout "/path/to/FuncGraph" "/path/to/trace.dat"`. / `--checkout` 指向仓库根目录，不是 `build/kernelshark/`。 |
+| Wheel without the desktop, or unsure / wheel 不带桌面，或不确定 | [Check the wheel contents](#check-which-wheel-you-have--核对-wheel-内容). If it does not bundle KernelShark, use the [standalone archive](#local-demo--本机体验版) or generate a [browser report](../../docs/raw-input.md#quick-start). / 先核对 wheel 内容。不带 KernelShark 时，可用独立桌面包或生成[浏览器报告](../../docs/raw-input.cn.md#使用方法)。 |
+
+If the message only says `Run ./fgreport kernelshark from a built checkout`, it doesn't tell you what your wheel includes. To check the installed launcher, run these from any directory:
+
+如果报错只提示 `Run ./fgreport kernelshark from a built checkout`，不能据此判断 wheel 里有什么。要检查已安装的启动器，在任意目录运行：
+
+```bash
+command -v fgreport
+fgreport kernelshark --check-launch
+```
+
+If `fgreport` is not found or reports `unrecognized arguments: --check-launch`, use the archive's `./start` instead. For an installed command, check that the path printed by `command -v` belongs to the intended environment. A silent pass may come from a registered bundle; [test the wheel alone](#check-only-the-installed-desktop--只检查当前安装自带的桌面) to tell the difference.
+
+如果找不到 `fgreport`，或提示 `unrecognized arguments: --check-launch`，直接用桌面包里的 `./start`。要使用已安装的命令，先核对 `command -v` 输出的路径是不是预期环境里的。预检无输出地通过，也可能只是找到了已注册的桌面包；可[单独检查当前安装](#check-only-the-installed-desktop--只检查当前安装自带的桌面)。
+
+Only if you already have a source checkout, run these from its root to compare with the installed command. The first uses the checkout's launcher; the second asks the installed launcher to use that checkout for one run:
+
+只有已经有源码仓库时，才在仓库根目录做以下对照。第一条用仓库自己的启动器；第二条让已安装的启动器仅在本次使用这个仓库：
+
+```bash
+./fgreport kernelshark --check-launch
+fgreport kernelshark --checkout "$PWD" --check-launch
+```
+
+| Check result | Next step |
+| --- | --- |
+| `./fgreport` passes, but the installed command does not | Use `./fgreport`; there is no need to rebuild. Use `--checkout` only if that explicit check also passes. If the wheel has no desktop runtime, you can [register the checkout](#application-menu--应用菜单) as the default. Registration won't override an incomplete runtime in the wheel. |
+| The checkout check says `Build it first` | [Build or rebuild the desktop UI](#build-the-bundled-ui--构建仓库自带的界面). |
+| The check passes silently but no window opens | `--check-launch` does not start Qt or test shared libraries, the display, plugin loading, or trace reading. Check the [runtime and display errors](preview-guide.en.md#if-something-does-not-start). |
+
+| 检查结果 | 下一步 |
+| --- | --- |
+| `./fgreport` 通过，已安装的命令失败 | 用 `./fgreport`，不用重编。只有显式指定仓库的预检也通过时，才用 `--checkout`。如果 wheel 不带桌面运行时，也可[注册此仓库](#application-menu--应用菜单)作为默认构建；注册不会覆盖 wheel 内不完整的运行时。 |
+| 仓库版检查提示 `Build it first` | [构建或重建桌面界面](#build-the-bundled-ui--构建仓库自带的界面)。 |
+| 检查通过但打不开窗口 | `--check-launch` 不启动 Qt，也不检查共享库、显示环境、插件加载或记录读取。请看[运行依赖和显示环境](preview-guide.md#启动失败时先看哪里)。 |
+
+Relative trace paths are resolved from your current directory, not from `--checkout`. 记录的相对路径以执行命令时所在的目录为准，不是 `--checkout` 指定的目录。
+
+#### Check which wheel you have / 核对 wheel 内容
+
+The `linux_x86_64.whl` suffix identifies the platform, not the contents. For example, the published v0.9.14 x86_64 wheel contains uftrace but not the KernelShark runtime. Replace `<version>` with the version in your downloaded filename to check the wheel without installing it:
+
+`linux_x86_64.whl` 后缀只表示平台，不代表包里一定有桌面程序。例如，已发布的 v0.9.14 x86_64 wheel 带 uftrace，不带 KernelShark。把 `<version>` 换成下载文件的版本号，无需安装即可检查：
+
+```bash
+wheel="./funcgraph-<version>-py3-none-linux_x86_64.whl"
+python3 - "$wheel" <<'PY'
+import sys
+from zipfile import BadZipFile, ZipFile
+
+try:
+    with ZipFile(sys.argv[1]) as wheel:
+        files = {item.filename for item in wheel.infolist() if item.file_size}
+except (OSError, BadZipFile) as error:
+    sys.exit(f"Cannot read wheel: {error}")
+for path in ("bin/kernelshark", "lib/plugin-funcgraph.so"):
+    if f"fglib/_native/kernelshark/{path}" not in files:
+        sys.exit(f"Missing desktop file: {path}")
+print("Found KernelShark and its FuncGraph plugin")
+PY
+```
+
+`Missing desktop file` means the wheel cannot launch its own desktop. Use the [standalone archive](#local-demo--本机体验版) instead. `Cannot read wheel` means the check could not inspect the file: check the path and the download's checksum before trying again. `Found KernelShark and its FuncGraph plugin` checks only those two entries; it does not test Qt, shared-library dependencies, or the display.
+
+`Missing desktop file` 表示这个 wheel 不能启动自带的桌面程序，请改用[独立桌面包](#local-demo--本机体验版)。`Cannot read wheel` 表示无法检查文件，先核对路径和下载校验和。`Found KernelShark and its FuncGraph plugin` 只确认主程序和插件这两项，不验证 Qt、共享库依赖或显示环境。
+
+Already installed in a virtual environment? Activate it and check that `fgreport` is in its `bin/` directory. `-I` keeps a checkout in your current directory or `PYTHONPATH` from shadowing the installed package:
+
+已经装在虚拟环境里？先激活它，确认 `fgreport` 位于该环境的 `bin/` 下。`-I` 避免当前目录或 `PYTHONPATH` 里的源码仓库盖过已安装的包：
+
+```bash
+command -v fgreport
+python3 -I -m pip show -f funcgraph
+```
+
+In `Files:`, look for both `bin/kernelshark` and `lib/plugin-funcgraph.so` under `fglib/_native/kernelshark/`. If either is absent from the file list, use the extracted archive's `./start`. If pip says `Package(s) not found` or cannot list the files, check the environment or inspect the downloaded wheel instead. For a `pip install --user` installation, run the check outside the checkout and omit `-I`, which also ignores the user site.
+
+在 `Files:` 清单中，检查 `fglib/_native/kernelshark/` 下是否同时有 `bin/kernelshark` 和 `lib/plugin-funcgraph.so`。缺少任意一项，就用解压后的 `./start`。如果 pip 提示 `Package(s) not found` 或读不到文件清单，先检查环境，或直接检查下载的 wheel。如果是 `pip install --user` 安装，请离开源码仓库再检查，并去掉 `-I`，因为它也会忽略用户安装目录。
+
+#### Check only the installed desktop / 只检查当前安装自带的桌面
+
+A plain `fgreport kernelshark --check-launch` can pass by finding a registered archive or checkout. To check a wheel installation without using that registration, activate its virtual environment and run this in Bash. The command uses the launcher from that environment, an empty temporary `XDG_DATA_HOME`, and ignores `FG_CONFIG` and `PYTHONPATH` for this check only. It does not unregister anything or edit your settings.
+
+直接运行 `fgreport kernelshark --check-launch`，可能因找到已注册的桌面包或仓库构建而通过。要只检查 wheel 自带的桌面，请先激活安装它的虚拟环境，再用 Bash 运行下面的命令。它直接调用该环境里的启动器，临时使用空的 `XDG_DATA_HOME` 并忽略 `FG_CONFIG` 和 `PYTHONPATH`，不会取消注册或改写配置。
+
+```bash
+(
+  set -eu
+  launcher="${VIRTUAL_ENV:?Activate the FuncGraph virtual environment first}/bin/fgreport"
+  data_home=$(mktemp -d /tmp/funcgraph-check.XXXXXX)
+  trap 'rmdir -- "$data_home"' EXIT
+  env -u FG_CONFIG -u PYTHONPATH XDG_DATA_HOME="$data_home" \
+      "$launcher" kernelshark --check-launch
+  printf '%s\n' 'Found KernelShark launch files in this installation'
+)
+```
+
+| Check result / 检查结果 | Next step / 下一步 |
+| --- | --- |
+| `bad interpreter` or `cannot execute: required file not found` even though `fgreport` exists / 启动器文件存在却报这些错 | Check the first line with `head -n 1 "$VIRTUAL_ENV/bin/fgreport"`. If its Python path no longer exists because the environment moved, or the path contains spaces and is cut off in the error, create a new virtual environment at a path without spaces and reinstall there. The archive's `./start` does not use this launcher. / 如果环境移动后第一行还指向旧的 Python，或报错中的解释器路径在空格处被截断，请在不含空格的路径新建环境并重装。也可直接用独立桌面包里的 `./start`。 |
+| `The Python wheel does not include KernelShark` | Use the archive's `./start`, or install a verified desktop wheel. If the ordinary check passed for this launcher, it found a registered build, not a desktop in the wheel. / 用桌面包的 `./start`，或安装已核对的桌面 wheel。若同一启动器的普通检查通过，用的是已注册的构建，不是 wheel 自带的桌面。 |
+| `its KernelShark runtime is incomplete` | Reinstall from a wheel that contains both desktop files, then rerun the check. / 从包含主程序和插件的 wheel 重新安装，再检查。 |
+| `Found KernelShark launch files in this installation` | The executable and plugin file were found. Test runtime loading separately: in a graphical session, run `"$VIRTUAL_ENV/bin/fgreport" kernelshark "/path/to/trace.dat"`. / 已找到可执行程序和插件文件。还需在图形会话中运行该命令打开记录，确认运行库和插件能加载。 |
+
+#### Replace a wheel with the same version / 替换同版本的 wheel
+
+If pip says `already installed with the same version`, the old files may still be in use. The version can be identical even when one wheel bundles KernelShark and another does not. After [checking that the new wheel contains KernelShark](#check-which-wheel-you-have--核对-wheel-内容), either install it in a fresh virtual environment or replace the package in your active FuncGraph virtual environment. Replace the filename below with the verified download:
+
+如果 pip 提示 `already installed with the same version`，环境中可能仍是旧包。同一版本号的两个 wheel 不一定都带 KernelShark。[确认新 wheel 包含 KernelShark](#check-which-wheel-you-have--核对-wheel-内容)后，可以新建虚拟环境安装，也可以在已激活的 FuncGraph 虚拟环境里替换旧包。把下面的路径改成已核对的文件：
+
+```bash
+wheel="./funcgraph-<version>-py3-none-linux_x86_64.whl"
+python3 -I -m pip install --no-index --no-deps --force-reinstall "$wheel" &&
+  python3 -I -m pip show -f funcgraph
+```
+
+The file listing should include both desktop entries above. This reinstalls only FuncGraph from the local file; it leaves other Python packages alone. Then [check the installed desktop without using a registered build](#check-only-the-installed-desktop--只检查当前安装自带的桌面) and open a recording.
+
+清单应包含前面提到的两个桌面文件。这个步骤只从本地文件重装 FuncGraph，不改动环境里的其他 Python 包。然后[检查当前安装自带的桌面](#check-only-the-installed-desktop--只检查当前安装自带的桌面)，再打开一份记录。
 
 ### Capture and open / 采集后直接打开
 
@@ -116,6 +232,10 @@ If you have already built the UI, register or update the menu entry without rebu
 ./fgreport kernelshark --install-desktop
 ```
 
+If your active Python environment already contains a desktop-enabled wheel, use `fgreport kernelshark --install-desktop` instead. This adds a shortcut to the installed program without changing any existing external-build registration. Neither command requires `sudo`.
+
+如果当前 Python 环境已安装带桌面程序的 wheel，改用 `fgreport kernelshark --install-desktop`。它会为已安装的程序添加快捷方式，不修改已有的外部构建注册。两条命令都不需要 `sudo`。
+
 - **Reopen a recording:** search for **KernelShark (FuncGraph)** in the application menu. The newest entry in **Recent traces** has keyboard focus. Press `Enter` to open it, use `↑` / `↓` to pick another, or double-click any recording. With no history, **Open Trace File…** has focus; `Ctrl+O` always opens the file chooser. The list shows each recording's directory below its name; hover for the full path.
 - **Resume analysis:** on the start page, use **Restore Last Session** or **Open Saved Session…**. On desktops that show app actions, right-click **KernelShark (FuncGraph)** to restore the last session directly.
 - **Open a file you already have:** in the file manager, right-click it and choose **Open With → KernelShark (FuncGraph)**. This needs `update-mime-database` and `update-desktop-database` (`shared-mime-info` and `desktop-file-utils` on Debian/Ubuntu); without them the application menu still works.
@@ -124,9 +244,9 @@ If you have already built the UI, register or update the menu entry without rebu
 - **继续分析**：在启动页点击 **Restore Last Session**，或用 **Open Saved Session…** 选择已保存的会话。如果桌面支持应用快捷操作，右键 **KernelShark (FuncGraph)** 可直接恢复上次会话。
 - **打开手头的文件**：在文件管理器右键选择 **打开方式 → KernelShark (FuncGraph)**。需要 `update-mime-database` 和 `update-desktop-database`（Debian/Ubuntu 上对应 `shared-mime-info` 和 `desktop-file-utils`）；缺少时仍可从应用菜单启动。
 
-Setup only affects your account. It recognizes trace-cmd recordings by their file signature, not by suffix, and does not change generic `.dat` associations or write default application preferences. It also makes this checkout the default for an installed `fgreport kernelshark`. Add `-p NAME` when registering to pin a preset for the shortcut only. Register again after moving the checkout. Use `fgreport kernelshark --uninstall-desktop` (or the checkout's `./fgreport`) to remove the desktop entries and forget the checkout.
+Setup only affects your account. It recognizes trace-cmd recordings by their file signature, not by suffix, and does not change generic `.dat` associations or write default application preferences. A registered checkout is the fallback for an installed `fgreport` without its own desktop runtime. Add `-p NAME` when registering to pin a preset for the shortcut only. Register again after moving the checkout. Use `fgreport kernelshark --uninstall-desktop` (or the checkout's `./fgreport`) to remove the desktop entries and forget the checkout.
 
-设置只对当前用户生效。识别依据是 trace-cmd 文件头，不是扩展名；不会接管普通 `.dat`，也不会写入默认应用设置。已安装的 `fgreport kernelshark` 也会默认使用这个仓库。注册时加 `-p NAME` 仅为桌面快捷方式固定预设。移动仓库后请重新注册。运行 `fgreport kernelshark --uninstall-desktop`（或仓库的 `./fgreport`）可移除桌面入口并清除仓库注册。
+设置只对当前用户生效。识别依据是 trace-cmd 文件头，不是扩展名；不会接管普通 `.dat`，也不会写入默认应用设置。已安装的 `fgreport` 没有自带的桌面运行时时，才会使用注册的仓库。注册时加 `-p NAME` 仅为桌面快捷方式固定预设。移动仓库后请重新注册。运行 `fgreport kernelshark --uninstall-desktop`（或仓库的 `./fgreport`）可移除桌面入口并清除仓库注册。
 
 **Restore Last Session** on the start page reopens the recordings with the saved timeline range, A/B markers and Events view. Recordings collected into a named trace buffer can be reopened even if the top-level buffer is empty. It appears when a saved session is available and does not load anything until you choose it. Closing an empty window leaves the last session intact. You can also use **File → Sessions → Restore Last Session**.
 
@@ -200,6 +320,55 @@ To build and register the application in one step, use [Application menu](#appli
 bash integrations/kernelshark/build.sh
 ```
 
+### Package with the private decoder / 使用私有解码库打包
+
+To reproduce the release layout, use an Ubuntu x86_64 Git checkout with the [pinned decoder prerequisites](../../docs/raw-input.md#building-pinned-submodules) and the desktop build dependencies above. On Ubuntu 22.04, install `linux-headers-generic-hwe-22.04` if `linux-libc-dev` lacks `struct btf_enum64`; the build script picks up the installed HWE BTF header. A build on Ubuntu 24.04 may need a newer host runtime. On the **build** machine also install `patchelf` and the static libc, zlib, and zstd development archives.
+
+要复现发布包，请在 Ubuntu x86_64 上使用 Git 仓库，安装[固定版本解码库的构建依赖](../../docs/raw-input.cn.md#使用固定版本-submodule)和上面的桌面构建依赖。Ubuntu 22.04 的 `linux-libc-dev` 若缺少 `struct btf_enum64`，安装 `linux-headers-generic-hwe-22.04` 即可，构建脚本会找到已安装的 HWE BTF 头文件。在 Ubuntu 24.04 构建的包可能需要更新的运行时。**构建机**还需安装 `patchelf` 和 libc、zlib、zstd 的静态开发库。然后在仓库根目录执行：
+
+```bash
+git submodule update --init -- third_party/libtraceevent third_party/libtracefs third_party/trace-cmd
+bash integrations/kernelshark/package.sh --build build/desktop-preview
+```
+
+`--build` builds the pinned trace libraries under `build/desktop-trace/` and statically links them, zlib, zstd, and JSON-C into `libkshark.so`. The raw decoder is a fully static executable. The GUI is not: Qt and the KernelShark and FuncGraph `.so` plugins ship alongside it. No `sudo`, `pip`, or manual library-path exports are needed for this step. To repackage an existing static-trace build without recompiling it, omit `--build`; the script uses the library paths recorded by CMake. A normal development build with shared trace libraries cannot be repackaged as a portable archive.
+
+`--build` 会把固定版本的 trace 库构建到 `build/desktop-trace/`，再连同 zlib、zstd 和 JSON-C 一起静态链接进 `libkshark.so`。raw 解码器是全静态可执行文件；GUI 不是，Qt 和 KernelShark、FuncGraph 的 `.so` 插件仍随包分发。这一步不需要 `sudo`、`pip`，也不用手动导出库路径。只想重打已有的静态 trace 构建时，省略 `--build`；脚本会读取 CMake 记录的库路径。动态链接 trace 库的普通开发构建不能直接重打为可移植包。
+
+Verify the checksum and test the extracted launcher without relying on the build shell's library paths. / 核对校验和，再在不依赖构建终端库路径的情况下检查解压包：
+
+```bash
+(
+    set -e
+    cd build/desktop-preview
+    archive="FuncGraph-Desktop-Preview-linux-$(uname -m).tar.gz"
+    sha256sum -c "$archive.sha256"
+    verify_dir=$(mktemp -d -- "$PWD/verify-desktop.XXXXXX")
+    tar -xzf "$archive" -C "$verify_dir"
+    cd -- "$verify_dir/FuncGraph-Desktop-Preview"
+    unset PKG_CONFIG_PATH LD_LIBRARY_PATH
+    ./start --app --check-launch
+    printf 'Checked: %s\n' "$PWD"
+)
+```
+
+`--check-launch` does not start Qt. On a graphical desktop, go to the directory printed after `Checked:` and run `./start Demo/events-browsing.dat --no-preset` to test actual startup. / `--check-launch` 不会启动 Qt。要验证实际开窗，请在图形桌面进入 `Checked:` 后输出的目录，运行 `./start Demo/events-browsing.dat --no-preset`。
+
+#### What is statically linked? / 哪些库使用静态链接？
+
+The portable archive and desktop-enabled wheel use the same runtime layout. **KernelShark is not a fully static executable**, but you don't need to install Qt or trace libraries separately. / 可移植桌面包和含桌面程序的 wheel 使用同样的运行时布局。**KernelShark 主程序不是全静态的**，但目标机不用另装 Qt 或 trace 库。
+
+| Component / 组件 | How it is delivered / 如何交付 |
+| --- | --- |
+| KernelShark core / KernelShark 核心 | `libtracecmd`, `libtraceevent`, `libtracefs`, zlib, zstd, and JSON-C are statically linked into `libkshark.so`. KernelShark and its plugins share this copy of the trace and JSON APIs. Qt can still use the compression libraries bundled alongside it. / 这些库静态链接进 `libkshark.so`，主程序和插件共用其中的 trace 和 JSON API。Qt 仍可使用随包分发的压缩共享库。 |
+| Desktop plugins and Qt / 桌面插件与 Qt | KernelShark and FuncGraph plugins stay as separately loaded `.so` files. Qt 5 and its X11/GLX plugins also ship in the package. Keep them with the matching build. / KernelShark 和 FuncGraph 插件继续以 `.so` 文件加载；Qt 5 及其 X11/GLX 插件也随包提供。不要混用不同构建的文件。 |
+| Headless `.dat` to HTML / 不开窗口把 `.dat` 转成 HTML | `funcgraph-raw-decode` is a fully static executable and does not load trace-event plugins. The HTML converter still uses Python 3, but needs neither Qt nor a compiler. / `funcgraph-raw-decode` 是全静态程序，不加载 trace-event 插件；生成 HTML 仍需 Python 3，但不用 Qt 或编译器。 |
+| Host runtime / 主机运行环境 | Opening a window still needs a compatible glibc/C++ runtime and working X11 or XWayland with OpenGL. / 开窗仍需兼容的 glibc/C++ 运行时及支持 OpenGL 的 X11 或 XWayland。 |
+
+The desktop launchers clear inherited `LD_LIBRARY_PATH`, `QT_PLUGIN_PATH`, and `QT_QPA_PLATFORM_PLUGIN_PATH` to avoid mixing Qt installations. License notices and Ubuntu source package versions are under `Desktop-Runtime-LICENSES/`. To make a **local-only** slim archive that uses system Qt, package to a separate output directory with `FG_BUNDLE_DESKTOP_RUNTIME=0`.
+
+桌面启动器会清除继承的 `LD_LIBRARY_PATH`、`QT_PLUGIN_PATH` 和 `QT_QPA_PLATFORM_PLUGIN_PATH`，避免混用 Qt。许可声明和 Ubuntu 源包版本在 `Desktop-Runtime-LICENSES/`。如果**只在本机使用**，可用 `FG_BUNDLE_DESKTOP_RUNTIME=0` 将依赖系统 Qt 的精简包打到另一个目录。
+
 ## Native Timeline / 原生时间轴
 
 **Pointer**, **Marker A**, and **Marker B** show trace seconds with nine fractional digits. **A,B Delta** is the signed difference `B − A`. The readouts reserve space for the recording's timestamps, so long values stay readable without shifting the controls as you move the pointer. You can select and copy the numbers.
@@ -258,9 +427,9 @@ Inspecting a wait from a slice, group menu, or group table keeps the time window
 
 If the selected event belongs to the group, reopening it marks that entry on the right menu page or scrolls the table to its row. Opening, paging, or dismissing the list does not change the selected event. 当前选中的事件属于该组时，重新打开会标出对应菜单项并定位到所在页，或将表格滚动到对应行。打开、翻页和关闭列表都不会切换原始事件。
 
-函数名优先显示在切片内；窄切片可以借用同一轨道的空白，不会遮盖相邻切片或灰色聚合块。空间不够时显示缩略名；再不够则只保留切片，选中时仍有描边。可以点击空白处的标签来选中对应调用，或悬停在切片上查看全名和耗时。
+函数名只显示在切片内，不会挤到相邻空白。空间不够时截短；切片太窄时不显示文字，但仍可点击选中。悬停可看完整名称和耗时，放大后有更多空间显示名称。
 
-Names go inside slices when they fit. Narrow slices can use nearby space on the same track without covering other slices or gray groups. When space runs out, names are abbreviated or hidden, while the selection outline remains. Click a label in free space to select the call, or hover over the slice to see its full name and duration.
+Names stay inside their slices. They are shortened when space is limited and hidden on very narrow slices, which remain selectable. Hover for the full name and duration, or zoom in to make more room for the label.
 
 切片标签不显示 `.isra.N`、`.constprop.N`、`.llvm.*` 等已知编译器后缀。悬停、复制函数名和源码解析仍使用记录中的原始符号。
 
@@ -291,6 +460,14 @@ When several recordings or buffers contain events, use **All streams** to filter
 
 选择记录流后，CPU 菜单只列出该流实际记录的 CPU。换流不会自动清除已选 CPU；如果新流没有该 CPU，Events 会提示原因，并可点 **Clear CPU filter** 只清除 CPU 条件。此列表复用打开记录时建立的索引，不会再扫描事件。 / The CPU menu lists recorded CPUs for the selected stream. A previously selected CPU stays in effect across stream switches. If the new stream has no events on that CPU, **Clear CPU filter** keeps the other filters. The menu uses the existing recording index instead of rescanning rows.
 
+**Events → All tasks…** lists recorded tasks. Search by name or enter a full PID, then select a task and click **Filter**. Equal PIDs in different streams stay separate. If the desired row is already visible, right-click it and choose **Filter Events → This task (PID …)**. Both actions filter the task without setting a new time range; **This task only** in Selection Details also sets the selection's time range. Use **PID … ×** to clear just the task filter or its arrow to change tasks.
+
+在 **Events → All tasks…** 里按名称或完整 PID 查找任务，选中后点 **Filter**。不同记录流中的相同 PID 会分开显示。若目标行已经可见，也可右击选 **Filter Events → This task (PID …)**。这两种方式只筛任务，不设新的时间范围；详情里的 **This task only** 还会设置选中区间的时间范围。点 **PID … ×** 只清除任务筛选，点旁边的箭头可换任务。
+
+The picker initially lists only tasks matching the current CPU, event type and time filters. Uncheck **Only tasks matching current filters** to widen the picker, not the table; it still respects a selected stream. The count is tasks, not events. On a large trace, results arrive in batches; you can select a task as soon as it appears.
+
+选择器默认只列出符合当前 CPU、事件类型和时间筛选的任务。取消勾选 **Only tasks matching current filters** 只扩大候选任务列表，不会清掉 Events 表格的筛选，也不会跨出选定的记录流。计数是任务数，不是事件数。大记录会分批显示结果，目标任务出现后就可以选择。
+
 Switching back to a recent filter combination can reuse its row mapping. When a compatible result is cached, adding another filter checks only its matching rows. Events rebuilds the mappings when native visibility or the trace rows change. 切回最近用过的筛选组合时可复用行映射；已有可复用结果时，叠加筛选只检查其中的候选行。原生筛选或记录行发生变化后会重新计算。
 
 **All events** 也会复用最多六组已完成的类型计数。切回相同来源、CPU、任务和时间范围时，菜单直接显示准确条数。选择某个类型本身不会影响计数；重载、追加、时间校正或原生过滤变化后会重新统计。
@@ -303,13 +480,15 @@ The event-type dropdown disables types with no matches under the other filters. 
 
 When no event is selected, changing a filter keeps the top event in view or starts at the next matching event. 没有选中事件时，切换筛选保留表格顶部的阅读位置；若该行被隐藏，则从下一条可见事件开始显示。
 
-Use **Clear filters** in Events to clear the stream, CPU, event type and time filters together. It keeps native filters, the timeline and A/B unchanged. Hover the button to see how many recorded events are visible. If native filters alone hide all events, the empty table points you to the **Filter** menu instead.
+Use **Clear filters** in Events to clear the stream, CPU, event type, time, and task filters together. It keeps native filters, the timeline and A/B unchanged. Hover the button to see how many recorded events are visible. If native filters alone hide all events, the empty table points you to the **Filter** menu instead.
 
 **Events → Clear filters** 一次清除来源、CPU、事件类型、时间和任务筛选，不改变原生过滤器、时间轴或 A/B。空间足够时，筛选栏显示 **N shown**；悬停可查看筛选前的记录总数。空间不足时，悬停 **Clear filters** 或 **Undo scope** 也可查看计数；时间筛选的精确区间仍可从时间按钮的提示读取。如果原生过滤器隐藏了全部事件，表格会提示到 **Filter** 菜单检查。
 
 To narrow Events without finding a dropdown entry, right-click a row and choose **Filter Events → This event type** or **This CPU**. The clicked event stays selected; the other filter, timeline and A/B stay put. Use **All events** or **All CPUs** to clear a filter. 不用在下拉框中逐项查找：右击事件，选择 **Filter Events → This event type** 或 **This CPU**，保留所点事件、另一个筛选、时间窗及 A/B。用 **All events** 或 **All CPUs** 清除对应筛选。
 
-当两项都可以缩小范围时，右击后选 **Filter Events → This CPU and event type**，一次应用 CPU 和类型，不改变记录流、任务或时间筛选。点 **Undo scope** 恢复之前的条件和阅读位置。 When both facets can narrow the list, choose **This CPU and event type** to apply them together. **Undo scope** restores the previous filters and reading position.
+当两项都可以缩小范围时，右击后选 **Filter Events → This CPU and event type**，一次应用 CPU 和类型，不改变记录流、任务或时间筛选。点 **Undo filter** 恢复之前的条件和阅读位置。见[筛选和复制练习](preview-guide.md#筛选并复制一条事件)。 When both facets can narrow the list, choose **This CPU and event type** to apply them together. **Undo filter** restores the previous filters and reading position. See the [filter and copy exercise](preview-guide.en.md#filter-and-copy-one-event).
+
+Try the [Events time-range walkthrough](preview-guide.en.md#exercise-1-make-events-follow-the-timeline) for a step-by-step check of live and fixed ranges. / 想动手对比跟随和固定范围，可先看 [Events 时间窗练习](preview-guide.md#练习一让-events-跟随时间轴)。
 
 新打开的记录默认使用 **Visible time**：**Events** 只显示时间轴当前可见范围内的事件（含两端），并随缩放和平移更新。时间菜单中的 **All time** 仅清除时间筛选，CPU、事件类型和任务筛选继续生效；选择 **Follow visible timeline** 可重新跟随。工具栏的 **Move timeline** 则控制选中事件时是否移动时间轴和活动标记。悬停用淡色底和左侧细线标出当前行；选中行和 A/B 标记行改用左侧和底部细线，保留原底色。事件在当前时间窗内时，时间轴也会显示标线。悬停不改变选中项或 A/B。
 
@@ -721,7 +900,9 @@ When debug info resolves an inline chain, **Call Site** lists the frames from th
 
 内联帧只把所在分支及其子调用下移；不经过内联帧的同级调用留在原位，可以和内联切片共用一行。 / Inline frames shift only their own branch and its descendants. Direct siblings stay at their recorded depth and can share a row with inline slices.
 
-对于尾调用链中共享同一记录返回地址的嵌套调用，同一份 Inline 源码上下文只显示一次；实测调用和原始事件仍分别保留。 / Nested calls that inherit a recorded return site share one displayed inline context. This does not merge recorded calls or prove a tail jump.
+嵌套调用沿用同一记录返回地址时，符合共享条件的 Inline 源码上下文只显示一次。实测调用和原始事件仍分别保留；源码共享本身不能证明执行了尾跳转。[在桌面端核对原始入口](preview-guide.md#看起来有重复调用时怎么核对)，或[在 HTML 的堆栈 CSV 中核对共享来源](../../docs/examples.cn.md#导出带内联上下文的调用栈)。
+
+Nested calls that inherit a recorded return site can share one displayed inline context. This does not merge recorded calls or prove a tail jump. [Check the original entries in the desktop UI](preview-guide.en.md#check-apparent-duplicates-against-the-recorded-calls) or [verify the shared source in the HTML stack CSV](../../docs/examples.md#export-a-stack-with-inline-context).
 
 桌面端在后台分批查询当前视野的内联位置，不用先选中调用，也不读取源码正文。密集总览会抽样；放大后可查看更多切片。切换预设会清除旧结果。旧版元数据助手仍可通过选中调用并打开 **Source** 解析。 / The desktop discovers inline locations in the visible time range without selecting a call or reading source text. Dense overviews sample call sites; zoom in to see more. Switching presets discards old locations. Older metadata helpers still resolve frames when you select a call and open **Source**.
 

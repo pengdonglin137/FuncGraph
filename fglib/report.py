@@ -82,7 +82,7 @@ class HtmlGenerator:
                  enable_filter=False, parse_time=0, total_time=0,
                  func_links=False, entry_offset=0, enable_fold=False,
                  timeline_json=None, compare_json=None, source_provider=None, omit_text=False, user_src=None,
-                 module_index=None, missing_selection=None):
+                 module_index=None, missing_selection=None, include_environment=True):
         # Store all parameters as instance attributes
         self.parsed_lines = parsed_lines
         self.address_spaces = bool(parsed_lines and parsed_lines[0].get('record_type') == 'metadata')
@@ -115,6 +115,7 @@ class HtmlGenerator:
         self.module_src = module_src
         self.module_srcs = module_srcs
         self.script_args = script_args
+        self.include_environment = include_environment
         self.enable_filter = enable_filter
         self.parse_time = parse_time
         self.total_time = total_time
@@ -175,7 +176,7 @@ class HtmlGenerator:
 
         # 生成信息面板内容
         info_items = format_args_info(self.script_args)
-        env_items = get_environment_info()
+        env_items = get_environment_info() if self.include_environment else []
 
         info_content_html = ""
 

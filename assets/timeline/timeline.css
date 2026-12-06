@@ -315,6 +315,8 @@ body.tl-max.tl-active { padding: 2px; }
 .tl-range-band, .tl-range-line { position: absolute; }
 .tl-range-line { inset: 0 auto 0 0; width: 1px; background: currentColor; }
 .tl-range-anchor { position: absolute; inset: 0 auto 0 0; border-left: 2px dashed currentColor; }
+.tl-wait-playhead { position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--link-color); box-shadow: 0 0 0 1px var(--container-bg); }
+.tl-wait-playhead::before { content: ''; display: block; width: 8px; height: 6px; margin-left: -3px; border-radius: 0 0 3px 3px; background: inherit; }
 .tl-hover-cursor {
     position: absolute;
     inset: 0 auto 0 0;
@@ -332,6 +334,7 @@ body.tl-max.tl-active { padding: 2px; }
 .tl-hover-cursor[data-side="left"] .tl-hover-time { transform: translateX(calc(-100% - 10px)); }
 .tl-call-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; position: sticky; left: 0; border-bottom: 1px solid var(--border-color); }
 .tl-call-nav .tl-btn:focus-visible { outline: 2px solid var(--link-color); outline-offset: 2px; }
+.tl-call-nav .tl-focus-slice { color: var(--link-color); }
 .tl-nav-short { display: none; }
 
 /* tooltip */
@@ -913,6 +916,24 @@ table.tl-sum td.err { color: #c62828; }
 .an-wait-head .tl-detail-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 100%; }
 .an-wait-head .tl-pill { box-sizing: border-box; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .an-wait-context { display: contents; }
+.an-wait-replay { position: sticky; left: 0; padding: 6px 12px; }
+.an-replay-open { color: var(--link-color); }
+#tlWaitReplay { margin-top: 6px; padding: 8px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--container-bg); }
+.an-replay-facts, .an-replay-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.an-replay-facts { margin-bottom: 6px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.an-replay-facts span { padding: 2px 6px; border: 1px solid var(--border-color); border-radius: 4px; }
+.an-replay-facts span:last-child { color: var(--text-color); }
+.an-replay-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.an-replay-steps .tl-btn { display: grid; gap: 2px; align-content: center; min-width: 0; padding: 4px 7px; text-align: left; white-space: normal; }
+.an-replay-steps .tl-btn[aria-current=step] { box-shadow: inset 0 0 0 1px var(--link-color); border-color: var(--link-color); color: var(--link-color); }
+.an-replay-steps small, .an-replay-clock { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.an-replay-status { margin-block: 6px; overflow-wrap: anywhere; font-size: 12px; }
+.an-replay-seek { width: clamp(72px, 12vw, 130px); accent-color: var(--link-color); }
+.an-wait-replay .tl-btn:focus-visible { outline: 2px solid var(--link-color); outline-offset: 1px; }
+.tl-compact .an-wait-replay .tl-btn { min-height: 44px; }
+@container tl-wait-detail (max-width: 27rem) {
+    .an-replay-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .an-wait-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
 .an-wait-csv-status { flex-basis: 100%; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .an-wait-hint { position: sticky; left: 0; }

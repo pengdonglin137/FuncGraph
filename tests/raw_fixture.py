@@ -21,7 +21,10 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               distinct_child_sites=False, repeated_block_reasons=False, stack_depth_step=1,
               switch_state_format='default', child_return_address=0x1008, warmup_pid=7, task_name=b'worker',
               adjacent_calls=False, waking_flags=None, record_wakeup=True, shared_inline_site=False,
-              mixed_inline_branches=False, inline_tail=None):
+              mixed_inline_branches=False, inline_tail=None, sched_in_instance=False,
+              blocked_reason_only=False):
+    assert not sched_in_instance or (instance and sched and not (empty_top or kvm_only or sched_only))
+    assert not blocked_reason_only or (sched and blocked_reason and sched_only and not migrate_wait)
     assert switch_state_format in ('default', 'flags', 'priority')
     assert switch_state_format != 'priority' or (sched and sched_only and wait_search and not dense_wait_pages)
 
@@ -149,7 +152,7 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                 b'header_page\0' + sized(header) + b'header_event\0' + sized(b'') +
                 packed('I', 2) + sized(entry) + sized(exiting) + systems +
                 sized(kallsyms, 'I') + sized(b'', 'I') + sized(b'42 ' + task_name + b'\n') + packed('I', cpu_count) +
-                b'options\0\0\0' + packed('HI', 4, len(clock_text)) + clock_text + uname_option + buffer_option + packed('H', 0) +
+                b'options  \0' + packed('HI', 4, len(clock_text)) + clock_text + uname_option + buffer_option + packed('H', 0) +
                 b'flyrecord\0')
     base = timestamp_base
     def entry_data(address, depth, pid=42, return_address=0x1008):
@@ -310,7 +313,11 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         if waking_flags is not None:
             scheduled.append((222 * sched_scale, packed('HBBi', 18, waking_flags, 1, 43) +
                               b'worker\0'.ljust(16, b'\0') + packed('iii', 42, 120, int(migrate_wait))))
-        if switch_out_before_return:
+        if blocked_reason_only:
+            scheduled = [(220 * sched_scale, blocked_data(0x1100))]
+        if sched_in_instance:
+            scheduled.sort(key=lambda item: item[0])
+        elif switch_out_before_return:
             records[:0] = scheduled
         else:
             records.extend(scheduled)
@@ -539,6 +546,6 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
         result = result[:marker] + packed('Q', suboffset) + result[marker + 8:]
         result += b'flyrecord\0' + packed('QQ', suboffset + 4096, 4096)
         result += sized(clock_text)
-        instance_page = packed('Q', base + 4096) + page[8:]
+        instance_page = packed('Q', base + 4096) + (make_page(scheduled) if sched_in_instance else page)[8:]
         result = result.ljust(suboffset + 4096, b'\0') + instance_page.ljust(4096, b'\0')
     return result

@@ -1,5 +1,7 @@
 # 实战：追踪 pigz 和 zlib 压缩订单 CSV
 
+[English](pigz.md) · [采集模式](capture.cn.md#选择安装包与采集模式)
+
 用 pigz v2.8 压缩一份合成的订单 CSV，同时跟踪它依赖的 zlib v1.3.2。第一部分不需要
 root、`vmlinux` 或 tracefs，支持 x86-64 / ARM64 Linux。准备 Git、GCC、Make、binutils、
 Python 和[内含采集程序的 FuncGraph 平台 wheel](uftrace.cn.md#安装和选择采集程序)，

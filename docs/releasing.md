@@ -10,10 +10,10 @@
 - [ ] Refresh both sample HTML files, version badges and screenshots without losing recorded data or matching source/kernel revisions.
 - [ ] Check dependency pins and patches; pass local tests, builds and isolated installations, recording every skip reason.
 - [ ] Stage explicit paths and write a detailed commit message; push `master` first and record its release commit SHA.
-- [ ] Wait for all CI checks and the `pages` job for that SHA, then compare every deployed Pages file.
+- [ ] Wait for all CI checks and the `pages` job for that SHA, then verify the desktop artifact and compare every deployed Pages file.
 - [ ] Create an annotated tag for that verified commit only, and push the tag separately.
 - [ ] Wait for the complete tag workflow; verify version, draft/prerelease/latest state and all seven attachments.
-- [ ] Download the published attachments; check SHA-256, both native payload manifests and corresponding source, then install in isolation.
+- [ ] Download the published attachments; check SHA-256, both native payload manifests and corresponding source, then test the wheel installations and desktop archive in isolation.
 - [ ] Record time, tag, commit, run IDs, tests/skips, attachments and Pages verification before declaring completion.
 
 **Default order: prepare → local validation → push master → accept CI / Pages → push tag → accept Release → record evidence.**
@@ -118,6 +118,11 @@ Review `sample.html`, `sample_mixed.html`, `sample.png`, `sample_mixed.png`,
 does not deliver a new viewer; never trim the recording or discard arguments,
 caller sites or source evidence just to update a demo.
 
+`site/build.sh` generates `sample_compare.html` from `sample_io.txt` (Base) and
+`sample_io_slow.txt` (Current). It needs Python 3 but no installed FuncGraph,
+kernel image, or decoder. The generated sample omits build-host diagnostics so
+the staged file can be compared byte-for-byte; do not check it in separately.
+
 ### 2. Validate locally
 
 Before packaging, verify the dependency lock with
@@ -159,6 +164,13 @@ include uftrace and all five libmcount variants, not just a download link. They
 use `py3-none-linux_ARCH`, not manylinux tags; glibc and OS libraries remain
 system dependencies. The dependency lock freezes repository commits, not apt
 package versions.
+
+The x86_64 wheel adds the runtime from the checksummed desktop archive produced
+by the same CI run (`FG_DESKTOP_PACKAGE` points to the extracted bundle at build
+time). The aarch64 and universal wheels do not include the desktop. Both the
+wheel and the standalone archive keep the plugins as shared libraries and bundle
+Qt. The trace libraries, zlib, zstd, and JSON-C are statically linked into
+`libkshark.so`; the GUI still uses the host's glibc, C++ runtime, and graphics stack.
 
 To reproduce the native build on a supported Linux host, after the Python-only
 checks above (the build script refuses existing native output directories):
@@ -223,7 +235,7 @@ not just "update". Do not include unrelated untracked files.
 Select the branch CI whose `head_sha` equals `release_commit` in Actions. With `gh`:
 
 ```bash
-gh run list --workflow ci.yml --branch master --limit 5
+gh run list --workflow ci.yml --branch master --event push --commit "$release_commit"
 ```
 
 Use `gh run watch RUN_ID --exit-status` with the actual ID, or wait in the browser.
@@ -231,10 +243,32 @@ Python 3.8 / 3.12, raw, both native architectures, both Python package jobs,
 `pages-artifact` and `pages` must all succeed. A manual CI run does not deploy
 Pages, and another commit's successful run cannot satisfy this gate.
 
+#### Accept the desktop artifact before tagging
+
+Check both launch paths in that `master` CI run; neither is covered by `--check-launch`, which only finds the launcher files.
+
+| Artifact | Required live check |
+| --- | --- |
+| Standalone archive (`desktop-linux_x86_64-dist`) | In `raw`, **Open the portable desktop archive without system Qt** opens a recording from a relocated archive, verifies its `.so` plugins load, and generates HTML with the static decoder. It also checks that an installed **universal wheel** explains how to register the archive, then opens a recording from outside it after `./start --app --install-desktop`. |
+| Desktop-enabled wheel (`native-linux_x86_64-dist`) | **Open a recording directly from the installed wheel without system Qt** verifies `fgreport kernelshark` opens a recording without registration or `--checkout`, using the wheel's own Qt and `.so` plugins. It also generates HTML without a compiler. |
+
+Both checks run without system Qt or shared trace libraries installed. Confirm both artifacts are present before tagging.
+
+Replace `RUN_ID` with the accepted branch CI run ID. Keep the artifact for a byte-for-byte comparison after publication. If you download the artifact in the browser, unzip it into the new `desktop_ci_dir` and run the last line instead.
+
+```bash
+ci_run_id=RUN_ID
+desktop_ci_dir="$(mktemp -d)"
+gh run download "$ci_run_id" --name desktop-linux_x86_64-dist --dir "$desktop_ci_dir" &&
+    (cd "$desktop_ci_dir" && sha256sum --check --strict SHA256SUMS-desktop-linux_x86_64)
+```
+
+Expect `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz: OK`. Stop if the artifact is missing or expired, or if verification fails. Do not substitute a local build or an artifact from a different run. The release includes the desktop hash in `SHA256SUMS`, not a separate `SHA256SUMS-desktop-linux_x86_64` asset.
+
 #### Accept the deployed Pages files
 
-Stage the site from this commit and compare all seven online files. This needs
-`curl` and SHA-256 tools. Online `sample_text.png` is at the site root, not the
+Stage the site from this commit and compare all eight online files. Run this in
+Bash with Python 3, `curl` and SHA-256 tools. Online `sample_text.png` is at the site root, not the
 repository's `samples/sample_text.png` path.
 
 ```bash
@@ -245,18 +279,19 @@ site_dir="$(mktemp -d)"
 site_url="https://pengdonglin137.github.io/FuncGraph"
 bash site/build.sh "$site_dir/expected"
 mkdir -p "$site_dir/online"
-for page_file in index.html sample.html sample_mixed.html sample.png sample_mixed.png sample_text.png .nojekyll; do
+page_files=(index.html sample.html sample_mixed.html sample_compare.html sample.png sample_mixed.png sample_text.png .nojekyll)
+for page_file in "${page_files[@]}"; do
     curl --fail --show-error --silent --location --retry 3 -H 'Cache-Control: no-cache' \
         "$site_url/$page_file" --output "$site_dir/online/$page_file"
     cmp "$site_dir/expected/$page_file" "$site_dir/online/$page_file"
 done
-(cd "$site_dir/online" && sha256sum -- index.html sample.html sample_mixed.html sample.png sample_mixed.png sample_text.png .nojekyll)
+(cd "$site_dir/online" && sha256sum -- "${page_files[@]}")
 )
 ```
 
 On a mismatch, check the deployment commit and caching, wait for propagation and
 verify again. Do not move tags or trim samples to bypass this gate. Retain the
-comparison results and hashes. Only then tag the commit just verified:
+comparison results and hashes. Tag the verified commit only after the desktop artifact and Pages have both passed:
 
 ```bash
 test "$(git rev-parse HEAD)" = "$release_commit"
@@ -291,7 +326,7 @@ with the actual ID). Inspect `gh run view RUN_ID --log-failed` on failure.
 Then confirm the Release is published, not a draft, has the intended stable or
 prerelease status, and contains all seven intended attachments:
 
-- `funcgraph-VERSION-py3-none-linux_x86_64.whl`: bundled recorder for Linux x86_64.
+- `funcgraph-VERSION-py3-none-linux_x86_64.whl`: patched uftrace, KernelShark with shared plugins and bundled Qt, and a static raw decoder. Confirm the installed-wheel GUI smoke check passes without registration or system Qt.
 - `funcgraph-VERSION-py3-none-linux_aarch64.whl`: bundled recorder for Linux ARM64.
 - `funcgraph-VERSION-py3-none-any.whl`: Python-only wheel.
 - `funcgraph-VERSION.tar.gz`: Python source distribution.
@@ -343,6 +378,24 @@ endpoints `actions/runs?head_sha=COMMIT`, `actions/runs/RUN_ID/jobs`,
 a PAT. On 403 / 429 rate limits, respect `X-RateLimit-Reset` / `Retry-After` or use
 the browser; do not poll aggressively or mistake a rate limit for a failed build.
 
+#### Retest the downloaded desktop archive
+
+Use the Release archive that passed `SHA256SUMS` verification. This uses `workspace`, `download_dir`, and the saved pre-tag `desktop_ci_dir` from the same shell session. It compares the bytes before extracting into a new location. Run the final check as a regular user on a compatible Ubuntu 24.04 x86_64 host with Python 3, `xvfb-run`, `xauth`, and a working OpenGL runtime. If the test host has system Qt, don't record this as the no-system-Qt check; that evidence comes from CI.
+
+```bash
+(
+    set -eu
+    archive=FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
+    cmp -- "$desktop_ci_dir/$archive" "$download_dir/$archive"
+    desktop_verify="$(mktemp -d)"
+    tar -xzf "$download_dir/$archive" -C "$desktop_verify"
+    xvfb-run -a python3 "$workspace/tests/smoke_desktop_archive.py" \
+        "$desktop_verify/FuncGraph-Desktop-Preview" "$workspace/trace-cat-hostname-all-options.dat"
+)
+```
+
+A silent, successful `cmp` means the download matches the CI artifact. The final `PASS:` means both launchers opened the recording, the plugins loaded and headless conversion worked. If you don't have a compatible graphics environment, record the byte comparison and leave the downloaded-package launch check unverified. For launch errors, see [desktop troubleshooting](../integrations/kernelshark/preview-guide.en.md#if-something-does-not-start).
+
 ## Install a release package
 
 Download the wheel or source distribution and install it by local path, as in the
@@ -374,7 +427,7 @@ for an application and instrumented dependency.
 
 ## Troubleshooting
 
-Sample updates follow branch CI, not the release-tag workflow. Pages deploys only after **all** shared checks pass, including the native raw build and package jobs; successful Python test jobs alone do not prove deployment. If a raw build fails, Pages is skipped and keeps serving the last successfully deployed sample and screenshots. Inspect the failed job, push a fix when source changes are required, and verify the new push's `pages` job and online files. Re-running an old failed commit cannot pick up a later fix; a manual `workflow_dispatch` CI run does not deploy Pages. Compare the online `sample.html`, `sample.png`, `sample_text.png`, `sample_mixed.html`, and `sample_mixed.png` with the files at the deployed commit, rather than treating a browser refresh as deployment verification.
+Sample updates follow branch CI, not the release-tag workflow. Pages deploys only after **all** shared checks pass, including the native raw build and package jobs; successful Python test jobs alone do not prove deployment. If a raw build fails, Pages is skipped and keeps serving the last successfully deployed sample and screenshots. Inspect the failed job, push a fix when source changes are required, and verify the new push's `pages` job and online files. Re-running an old failed commit cannot pick up a later fix; a manual `workflow_dispatch` CI run does not deploy Pages. Compare the online files with the site staged from the deployed commit, including the generated `sample_compare.html`, rather than treating a browser refresh as deployment verification.
 
 | Symptom | Check / action |
 | --- | --- |
@@ -382,7 +435,7 @@ Sample updates follow branch CI, not the release-tag workflow. Pages deploys onl
 | `master` CI passed, but no Release | Branch pushes do not release. Check that the matching tag exists on `origin` and inspect its `release` run. |
 | `check-tag` rejects a version | Compare the tag with `APP_VERSION` in the **tagged commit**, not the current branch. |
 | Test, packaging, or resource smoke test failed | Inspect the failed job; repository imports working locally do not prove installed resources are included. |
-| Artifact/checksum failure or publication permission denied | Inspect `build`/`publish` logs, `python-dist` and both `native-linux_ARCH-dist` artifacts, and repository/organization Actions policies; the publish job needs `contents: write`. |
+| Artifact/checksum failure or publication permission denied | Check which CI run `check-tag` selected, then inspect the `publish` log and its `python-dist`, both `native-linux_ARCH-dist`, and `desktop-linux_x86_64-dist` artifacts. For permission errors, check repository or organization Actions policies; `publish` needs `contents: write`. |
 | Recorder cannot load a shared library, or a wheel is not supported | Install the documented OS runtime libraries; choose the correct architecture and a compatible Linux/glibc host. Do not rename a platform wheel as universal or manylinux. |
 | Temporary runner, network, or service failure | After confirming that no Release was created, use Actions → Re-run failed jobs (or Re-run all jobs). |
 | A source/workflow fix is needed | A rerun still uses the original tagged commit. Commit the fix, choose a new version/tag, and repeat; a push to `master` alone does not fix the old tag. |

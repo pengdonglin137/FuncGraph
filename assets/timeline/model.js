@@ -772,6 +772,11 @@ for (const track of TRACKS) {
 const WAKES = D.wakeups || [];
 const OFF_IDX = new Map(D.offcpu.map((r, i) => [r, i]));
 const WAKE_OF_OFF = new Map();
+const WAIT_EVIDENCE = new Map();
+for (const [index, ...lines] of D.wait_evidence || []) {
+    if (WAIT_EVIDENCE.size && WAIT_EVIDENCE.size % PREPARE_BATCH === 0) yield 'Indexing wait evidence…';
+    WAIT_EVIDENCE.set(index, lines);
+}
 const READY_OF_OFF = new Map();
 const READY_BY_TRACK = new Map();
 const READY = D.wake_ready || [];
@@ -1318,6 +1323,7 @@ ${N ? '' : '<div class="tl-event-only" role="note">No recorded function calls. S
   <div class="tl-hover-layer" aria-hidden="true">
     <div class="tl-range-overlay" hidden><div class="tl-range-band"></div><div class="tl-range-line"></div><div class="tl-range-line"></div></div>
     <div class="tl-range-anchor" hidden></div>
+    <div class="tl-wait-playhead" hidden></div>
     <div class="tl-hover-cursor" hidden><canvas class="tl-hover-time"></canvas></div>
   </div>
   <div class="tl-help" id="timelineHelp" role="dialog" aria-label="Timeline help"></div>
@@ -1353,6 +1359,7 @@ const elRangePick = tlRoot.querySelector('.tl-range-pick');
 const elRangePickHint = elRangePick.firstElementChild;
 const elRangeScope = elRangePick.querySelector('select');
 const elRangeAnchor = tlRoot.querySelector('.tl-range-anchor');
+const elWaitPlayhead = tlRoot.querySelector('.tl-wait-playhead');
 const elHoverCursor = tlRoot.querySelector('.tl-hover-cursor');
 const elHoverTime = elHoverCursor.firstElementChild;
 const elSpacer = tlRoot.querySelector('.tl-spacer');

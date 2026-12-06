@@ -7,6 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import subprocess
+import sys
 import unittest
 from urllib.parse import unquote, urlsplit
 
@@ -14,6 +17,7 @@ import helpers
 from fglib.parser import parse_ftrace_file
 from fglib.report import write_html
 from fglib.timeline import F_LEAF
+from test_capture_examples import shell_blocks
 
 try:
     from playwright.sync_api import sync_playwright
@@ -58,6 +62,233 @@ class BrowserSmokeTest(unittest.TestCase):
 
     def ev(self, js, arg=None):
         return self.page.evaluate(js, arg)
+
+    def test_scheduling_only_report_can_open_wait_and_find_switch_events(self):
+        workspace = Path(self.k.dir)
+        trace = workspace / 'scheduling-only.txt'
+        trace.write_text(
+            '1.000010000 |  0) worker-42 | /* sched_switch: prev_comm=worker prev_pid=42 prev_prio=120 '
+            'prev_state=S ==> next_comm=waker next_pid=43 next_prio=120 */\n'
+            ' 0) worker-42 => waker-43\n'
+            '1.000020000 |  0) waker-43 | /* sched_waking: comm=worker pid=42 prio=120 target_cpu=000 */\n'
+            '1.000035000 |  0) waker-43 | /* sched_wakeup: comm=worker pid=42 prio=120 target_cpu=000 */\n'
+            '1.000060000 |  0) waker-43 | /* sched_switch: prev_comm=waker prev_pid=43 prev_prio=120 '
+            'prev_state=R ==> next_comm=worker next_pid=42 next_prio=120 */\n'
+            ' 0) waker-43 => worker-42\n'
+            '1.000065000 |  0) worker-42 | /* tracing_mark_write: resumed */\n', encoding='utf-8')
+        report = workspace / 'scheduling-only.html'
+        result = subprocess.run([sys.executable, os.path.join(helpers.ROOT, 'funcgraph.py'), '--no-config',
+                                 '--timeline', '--filter', '--output', str(report), str(trace)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Timeline: 0 slices', result.stdout)
+        self.assertNotIn('timeline tab omitted', result.stderr)
+        self.page.goto(report.as_uri(), wait_until='load')
+        self.open_timeline()
+        self.page.get_by_role('button', name='Fit trace', exact=True).click()
+        helpers.open_timeline_tools(self.page)
+        overlay = self.page.get_by_role('button', name='Off-CPU', exact=True)
+        overlay.click()
+        self.assertIn('off', overlay.get_attribute('class').split())
+        overlay.click()
+        self.assertNotIn('off', overlay.get_attribute('class').split())
+        self.page.locator('[data-act=options]').click()
+        point = self.ev('''() => {
+            const probe = fgView('timeline').probe();
+            const wait = probe.TRACKS.flatMap(track => track.off).find(wait => wait[2] != null);
+            return probe.offXY(wait);
+        }''')
+        self.page.mouse.click(*point)
+        self.page.get_by_text('Wait chain · worker', exact=False).wait_for()
+        wait = self.download_csv('[data-act=wait-csv]')[0]
+        self.assertEqual(wait['wake_latency_ns'], '30000')
+
+        self.page.get_by_role('button', name='Replay wait').click()
+        self.page.get_by_role('button', name='Seen running').click()
+        self.assertIn('exact switch-in not established', self.page.locator('.an-replay-status').inner_text())
+        self.page.get_by_role('button', name='Open line 7 in Text').click()
+        self.page.locator('#L7.keyboard-selected').wait_for()
+
+        self.page.locator('.view-tab[data-view=text]').click()
+        self.page.get_by_role('button', name='Events: shown', exact=True).click()
+        self.assertTrue(self.page.get_by_role('button', name='Events: hidden', exact=True).is_visible())
+        self.page.get_by_role('button', name='Event type', exact=True).click()
+        picker = self.page.locator('.field-dropdown')
+        switches = picker.get_by_text('sched_switch', exact=True)
+        switches.click()
+        picker.get_by_role('button', name='Apply', exact=True).click()
+        self.assertTrue(self.page.get_by_role('button', name='Events: shown', exact=True).is_visible())
+        shown = self.page.locator('.line-container[data-event="sched_switch"]:visible')
+        self.assertEqual(shown.count(), 2)
+        self.assertEqual(self.page.locator('.line-container[data-event="sched_wakeup"]:visible').count(), 0)
+
+    def test_pages_routes_trace_cmd_readers_to_the_right_workflow(self):
+        published = Path(self.k.dir) / 'published-site'
+        subprocess.run(['bash', 'site/build.sh', str(published)], cwd=helpers.ROOT, check=True, timeout=20)
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.page.goto((published / 'index.html').as_uri(), wait_until='load')
+        self.ev('setLang("en")')
+
+        for language, texts, destinations in (
+            ('en', ('Open an existing file', 'open it in KernelShark', 'convert it to HTML without opening a window',
+                    'convert it with your installed wheel and decoder', 'verify and extract the download',
+                    'Use the bundled converter to produce one HTML file', 'match the rest of the error to the fix'),
+             ('preview-guide.en.md#generate-html-without-starting-the-desktop', 'raw-input.md#quick-start',
+              'preview-guide.en.md#verify-the-desktop-download', 'preview-guide.en.md#read-the-installed-fgreport-error')),
+            ('zh', ('打开已有文件', '用 KernelShark 打开', '用桌面包转换，不开窗口', '用已安装的 wheel 和解码器转成 HTML',
+                    '校验并解压', '用包内转换器生成一个 HTML 文件', '按报错后面的原因选择处理办法'),
+             ('preview-guide.md#不用启动桌面也能生成-html', 'raw-input.cn.md#使用方法',
+              'preview-guide.md#校验桌面包下载', 'preview-guide.md#按已安装的-fgreport-报错排查')),
+        ):
+            with self.subTest(language=language):
+                if language == 'zh':
+                    self.page.get_by_role('link', name='中文', exact=True).click()
+                existing, native, bundled, wheel, extract, headless, troubleshoot = texts
+                bundled_doc, wheel_doc, extract_doc, error_doc = destinations
+                self.page.get_by_role('link', name=existing, exact=True).click()
+                self.assertEqual(urlsplit(self.page.url).fragment, 'existing-file')
+                file_choices = self.page.locator('#existing-file')
+                for label, destination in ((bundled, bundled_doc), (wheel, wheel_doc)):
+                    link = file_choices.get_by_role('link', name=label, exact=True)
+                    self.assertTrue(link.is_visible())
+                    self.assertTrue(unquote(link.get_attribute('href')).endswith(destination))
+
+                file_choices.get_by_role('link', name=native, exact=True).click()
+                self.assertEqual(urlsplit(self.page.url).fragment, 'desktop')
+                desktop = self.page.locator('#desktop')
+                self.assertEqual(shlex.split(desktop.locator('pre').inner_text()),
+                                 ['./start', '--no-preset', '--', '/path/to/trace.dat'])
+                for label, destination in ((extract, extract_doc), (headless, bundled_doc)):
+                    link = desktop.get_by_role('link', name=label, exact=True)
+                    self.assertTrue(link.is_visible())
+                    self.assertTrue(unquote(link.get_attribute('href')).endswith(destination))
+                error = desktop.locator('p:visible').filter(has_text='Bundled KernelShark is unavailable')
+                self.assertIn('./start', error.inner_text())
+                link = error.get_by_role('link', name=troubleshoot, exact=True)
+                self.assertTrue(link.is_visible())
+                self.assertTrue(unquote(link.get_attribute('href')).endswith(error_doc))
+
+    def test_pages_troubleshooting_indexes_find_the_right_guide_in_both_languages(self):
+        published = Path(self.k.dir) / 'troubleshooting-site'
+        subprocess.run(['bash', 'site/build.sh', str(published)], cwd=helpers.ROOT, check=True, timeout=20)
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.page.goto((published / 'index.html').as_uri(), wait_until='load')
+        self.ev('setLang("en")')
+        section = self.page.locator('#troubleshooting')
+        for language, label, title, destinations in (
+            ('en', 'Troubleshoot', 'Start with the symptom', (
+                'docs/guide.en.md#check-which-command-is-running',
+                'integrations/kernelshark/preview-guide.en.md#read-the-installed-fgreport-error',
+                'docs/capture.md#check-what-was-saved-after-a-capture-error',
+                'docs/guide.en.md#a-report-tab-is-missing',
+                'docs/viewer.md#recover-missing-or-damaged-sidecar-resources',
+                'docs/viewer.md#when-the-browser-cannot-store-saved-views',
+                'docs/viewer.md#recover-saved-views-after-restarting-the-viewer',
+                'docs/guide.en.md#10-faq',
+            )),
+            ('zh-CN', '按症状排查', '看到什么，先查什么', (
+                'docs/guide.cn.md#核对实际运行的命令',
+                'integrations/kernelshark/preview-guide.md#按已安装的-fgreport-报错排查',
+                'docs/capture.cn.md#采集报错后核对保存了什么',
+                'docs/guide.cn.md#报告缺少标签页',
+                'docs/viewer.cn.md#恢复缺失或损坏的-sidecar-资源',
+                'docs/viewer.cn.md#浏览器无法保存书签时',
+                'docs/viewer.cn.md#重启后找不到已保存的视图',
+                'docs/guide.cn.md#10-常见问题',
+            )),
+        ):
+            with self.subTest(language=language):
+                if language == 'zh-CN':
+                    self.page.get_by_role('link', name='中文', exact=True).click()
+                self.assertEqual(self.page.locator('html').get_attribute('lang'), language)
+                self.page.get_by_role('link', name=label, exact=True).press('Enter')
+                self.assertEqual(urlsplit(self.page.url).fragment, 'troubleshooting')
+                self.assertTrue(section.get_by_role('heading', name=title, exact=True).is_visible())
+                self.assertTrue(self.ev('document.activeElement.id === "troubleshooting"'))
+                links = [unquote(link.get_attribute('href')).split('/blob/master/', 1)[-1]
+                         for link in section.get_by_role('link').all()]
+                self.assertEqual(links, list(destinations))
+                self.assertTrue(self.ev('document.documentElement.scrollWidth === document.documentElement.clientWidth'))
+
+    def test_pages_existing_recording_command_opens_text_and_jsonl(self):
+        root = Path(helpers.ROOT)
+        work = Path(self.k.dir) / 'homepage-inputs'
+        published = work / 'site'
+        subprocess.run(['bash', 'site/build.sh', str(published)], cwd=root, check=True, timeout=20)
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.page.goto((published / 'index.html').as_uri(), wait_until='load')
+        self.ev('setLang("en")')
+        existing = self.page.locator('#existing-file')
+        recipes = []
+        for language, button, headings, report_links in (
+            ('en', 'Open an existing file', ('A report: HTML, directory, or archive', 'ftrace function_graph text',
+                  'A binary trace-cmd .dat', 'uftrace: a directory or FuncGraph JSONL'), (
+                ('fgview capture.report --open', 'docs/viewer.md#usage'),
+                ('Verify and extract the trusted archive', 'docs/examples.md#share-and-reopen-a-sidecar'),
+                ('Check the HTML entry point', 'docs/viewer.md#identify-the-format-without-the-generation-log'),
+                ('ask for the complete report', 'docs/viewer.md#recover-missing-or-damaged-sidecar-resources'),
+            )),
+            ('zh-CN', '打开已有文件', ('已生成的报告：HTML、目录或压缩包', 'ftrace function_graph 文本',
+                      'trace-cmd 二进制 .dat', 'uftrace：记录目录或 FuncGraph JSONL'), (
+                ('fgview capture.report --open', 'docs/viewer.cn.md#使用'),
+                ('校验并解压可信压缩包', 'docs/examples.cn.md#分享并重新打开-sidecar'),
+                ('检查 HTML 入口', 'docs/viewer.cn.md#没有生成日志怎么判断报告格式'),
+                ('索取完整报告', 'docs/viewer.cn.md#恢复缺失或损坏的-sidecar-资源'),
+            )),
+        ):
+            with self.subTest(language=language):
+                if language == 'zh-CN':
+                    self.page.get_by_role('link', name='中文', exact=True).click()
+                self.assertEqual(self.page.locator('html').get_attribute('lang'), language)
+                self.page.get_by_role('link', name=button, exact=True).click()
+                self.assertEqual(urlsplit(self.page.url).fragment, 'existing-file')
+                self.assertEqual(existing.locator('h3:visible').all_text_contents(), list(headings))
+                for label, destination in report_links:
+                    link = existing.get_by_role('link', name=label, exact=True)
+                    self.assertTrue(link.is_visible())
+                    self.assertTrue(unquote(link.get_attribute('href')).endswith(destination))
+                self.assertTrue(self.ev('document.documentElement.scrollWidth === document.documentElement.clientWidth'))
+                recipes.append([shlex.split(recipe) for recipe in existing.locator('pre:visible').all_text_contents()])
+        self.assertEqual(len(recipes), 2)
+        self.assertEqual(recipes[0], recipes[1])
+        text_recipe, jsonl_recipe = recipes[0]
+        config = work / 'broken.ini'
+        config.write_text('broken = outside INI section\n', encoding='utf-8')
+
+        def convert(recipe, filename):
+            launcher, *arguments = recipe
+            self.assertEqual(launcher, 'funcgraph')
+            return subprocess.run([sys.executable, str(root / 'funcgraph.py'), *arguments[:-1], filename], cwd=work,
+                                  env={**os.environ, 'FG_CONFIG': str(config)},
+                                  capture_output=True, text=True, timeout=20)
+
+        for recipe, sample, example, filename, output, function in (
+                (text_recipe, 'sample_io.txt', 'trace.txt', 'ftrace recording.txt', 'trace.html', '__x64_sys_recvfrom'),
+                (jsonl_recipe, 'sample_mixed.jsonl', 'capture.jsonl', 'uftrace recording.jsonl', 'capture.html', 'receive_frame')):
+            with self.subTest(sample=sample):
+                self.assertEqual(recipe[-1], example)
+                (work / filename).write_bytes((root / 'samples' / sample).read_bytes())
+                result = convert(recipe, filename)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.page.goto((work / output).as_uri(), wait_until='load')
+                self.page.get_by_role('button', name='Timeline', exact=True).click()
+                search = self.page.get_by_role('textbox', name='Search traced function names (regular expression)')
+                search.fill(f'^{function}$')
+                search.press('Enter')
+                self.page.locator('#tlSearchStatus').get_by_text('1 / 2 calls', exact=True).wait_for()
+
+        report = work / 'capture.html'
+        previous = report.read_bytes()
+        complete = (work / 'uftrace recording.jsonl').read_bytes().splitlines(keepends=True)
+        rejected = work / 'invalid export.jsonl'
+        for invalid, reason in ((b'{"type":"entry"}\n', 'expected a funcgraph.uftrace.v1 stream header'),
+                                (b''.join(complete[:-1]), 'missing complete uftrace export footer')):
+            with self.subTest(reason=reason):
+                rejected.write_bytes(invalid)
+                result = convert(jsonl_recipe, rejected.name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(report.read_bytes(), previous)
 
     def test_report_opens_with_handoff_color_and_allows_changing_it(self):
         self.k.run(helpers.fixture('pi4_sched'), '--timeline', '--initial-timeline-color=cpu', out='initial-color.html')
@@ -142,6 +373,8 @@ class BrowserSmokeTest(unittest.TestCase):
         state = "() => { const probe = fgView('timeline').probe(); return [probe.view(), probe.sel(), probe.N]; }"
         before = self.ev(state)
         self.assertEqual(before[1:], [0, 2])
+        self.page.locator('.tl-toast').get_by_text('The selected call is hidden by the Timeline display settings.',
+                                                  exact=True).wait_for(state='visible')
         tip = self.page.locator('.tl-tip')
 
         def hover(kind, index, visible):
@@ -480,6 +713,270 @@ class BrowserSmokeTest(unittest.TestCase):
                 self.assertGreater(self.ev('startupFacts.textFocus'), 0)
                 self.assertEqual(self.ev('startupFacts.themeChanges'), 0)
                 self.assertTrue(self.ev("typeof fgInitialView === 'undefined'"))
+
+    def test_documented_missing_exit_is_independent_of_loss_warning(self):
+        root = Path(helpers.ROOT)
+        recipe, = (block for block in shell_blocks(root / 'docs/examples.md')
+                   if 'without-loss-note.html' in block)
+        subprocess.run(['bash', '-e', '-c', recipe], cwd=self.k.dir, check=True,
+                       env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ.get('PATH', '')),
+                       capture_output=True, text=True, timeout=30)
+        for report, marker_expected in (('missing-return.html', True), ('without-loss-note.html', False)):
+            with self.subTest(report=report):
+                self.page.goto((Path(self.k.dir) / report).as_uri(), wait_until='load')
+                self.page.locator('[data-view=timeline]').click()
+                query = self.page.locator('.tl-search')
+                query.fill('^no_return_record$')
+                query.press('Enter')
+                details = self.page.locator('.tl-detail')
+                details.get_by_text('no exit', exact=True).wait_for(timeout=5000)
+                self.assertEqual(details.locator('button[data-line]').all_text_contents(), ['line 3'])
+
+                notes_button = self.page.get_by_role('button', name=re.compile(r'^Notes \d+$'))
+                if notes_button.get_attribute('aria-pressed', timeout=5000) != 'true':
+                    notes_button.click(timeout=5000)
+                notes = self.page.locator('.tl-notes')
+                notes.wait_for(timeout=5000)
+                self.assertIn('1 call(s) without exit', notes.inner_text())
+                self.assertEqual('1 "LOST EVENTS" record(s)' in notes.inner_text(), marker_expected)
+
+                query.fill('^finished$')
+                query.press('Enter')
+                details.get_by_role('button', name='line 2', exact=True).click(timeout=5000)
+                original = self.page.locator('#L2')
+                original.wait_for(timeout=5000)
+                self.assertIn('20.000 us', original.inner_text())
+                self.assertIn('finished();', original.inner_text())
+                self.assertEqual('CPU:0 [LOST 7 EVENTS]' in self.page.locator('#content').inner_text(),
+                                 marker_expected)
+
+    def test_documented_stack_csv_line_numbers_do_not_prove_complete_calls(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / f'docs/{name}')
+                    if 'stack-boundaries.html' in block] for name in ('examples.cn.md', 'examples.md')]
+        self.assertEqual(recipes[0], recipes[1])
+        recipe, = recipes[0]
+        subprocess.run(['bash', '-e', '-c', recipe], cwd=self.k.dir, check=True,
+                       env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ.get('PATH', '')),
+                       capture_output=True, text=True, timeout=30)
+        report = (Path(self.k.dir) / 'stack-boundaries.html').as_uri()
+        self.page.goto(report, wait_until='load')
+        self.page.locator('[data-view=timeline]').click()
+        query = self.page.locator('.tl-search')
+        detail = self.page.locator('#tlDetail')
+        receiver = self.browser.new_page()
+        self.addCleanup(receiver.close)
+
+        for function, pid, line, exit_line, retval, badge, original in (
+            ('finished', '42', '2', '', '0', '', 'finished(); /* ret=0 */'),
+            ('no_return_record', '42', '3', '', '', 'no exit', 'no_return_record() {'),
+            ('only_return', '43', '4', '4', '0', 'no entry', '} /* only_return ret=0 */'),
+        ):
+            with self.subTest(function=function):
+                query.fill(f'^{function}$')
+                query.press('Enter')
+                detail.locator('.tl-detail-title').get_by_text(function, exact=True).wait_for(timeout=5000)
+                for label in ('no entry', 'no exit'):
+                    self.assertEqual(detail.get_by_text(label, exact=True).count(), int(badge == label))
+                with self.page.expect_download(timeout=5000) as downloaded:
+                    detail.get_by_role('button', name='Export stack CSV', exact=True).click(timeout=5000)
+                with downloaded.value.path().open(encoding='utf-8-sig', newline='') as exported:
+                    row, = (row for row in csv.DictReader(exported) if row['function'] == function)
+                self.assertEqual((row['kind'], row['pid'], row['trace_line'], row['exit_trace_line'], row['return']),
+                                 ('traced', pid, line, exit_line, retval))
+                receiver.goto(report + f'#L{line}', wait_until='load')
+                highlighted = receiver.locator(f'#L{line}.keyboard-selected')
+                highlighted.wait_for(state='visible', timeout=5000)
+                raw = highlighted.inner_text()
+                self.assertIn(original, raw)
+                self.assertRegex(raw, rf'\b{pid}\b')
+
+    def test_documented_initial_range_zoom_does_not_trim_calls(self):
+        root = Path(helpers.ROOT)
+        recipe, = [block for block in shell_blocks(root / 'docs/examples.md')
+                   if 'sendto-focused.html' in block]
+        launcher, *arguments = shlex.split(recipe)
+        work = Path(self.k.dir) / 'focus-example'
+        (work / 'samples').mkdir(parents=True)
+        sample = 'samples/sample_io.txt'
+        (work / sample).write_bytes((root / sample).read_bytes())
+        result = subprocess.run([str(root / launcher), *arguments], cwd=work,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.page.goto((work / 'sendto-focused.html').as_uri(), wait_until='load')
+        self.page.wait_for_function("fgCurrentView() === 'timeline' && !!fgView('timeline')")
+        viewport = "fgView('timeline').probe().view()"
+        self.assertEqual(self.ev(viewport), [840000, 860000])
+        self.assertEqual(self.ev("fgView('timeline').probe().N"), 485)
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
+
+        self.page.get_by_role('button', name='Fit trace', exact=True).click()
+        start, end = self.ev(viewport)
+        self.assertLess(start, 840000)
+        self.assertGreater(end, 860000)
+        query = self.page.locator('.tl-search')
+        query.fill('^__x64_sys_recvfrom$')
+        query.press('Enter')
+        self.page.locator('.tl-count').filter(has_text='1 / 2 calls').wait_for()
+        self.page.locator('[data-view=text]').click()
+        self.assertIn('218.283057', self.page.locator('#L644').inner_text())
+
+    def test_documented_timeline_only_handoff_matches_a_call_without_opening_text(self):
+        root = Path(helpers.ROOT)
+        recipe, = [block for block in shell_blocks(root / 'docs/examples.md') if 'timeline-handoff.html' in block]
+        launcher, *arguments = shlex.split(recipe)
+        work = Path(self.k.dir) / 'timeline-handoff'
+        (work / 'samples').mkdir(parents=True)
+        sample = 'samples/sample_io.txt'
+        (work / sample).write_bytes((root / sample).read_bytes())
+        result = subprocess.run([str(root / launcher), *arguments], cwd=work,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.page.goto((work / 'timeline-handoff.html').as_uri(), wait_until='load')
+        if self.ev('fgCurrentView()') != 'timeline':
+            self.page.locator('[data-view=timeline]').click()
+        self.page.get_by_text('Text omitted', exact=True).wait_for(state='visible')
+        query = self.page.locator('.tl-search')
+        query.fill('^__x64_sys_recvfrom$')
+        facts = self.page.locator('.tl-call-facts')
+        for match, timestamp, retval in ((1, '218.283057 s', '512'), (2, '218.283067 s', '-11 EAGAIN')):
+            query.press('Enter')
+            self.page.locator('.tl-count').get_by_text(f'{match} / 2 calls', exact=True).wait_for()
+            self.assertEqual(facts.locator('.tl-absolute-time').inner_text(), timestamp)
+            self.assertRegex(facts.inner_text(), r'demo_io 613\s+on CPU 6')
+            self.assertIn(retval, facts.locator('[data-recorded-field=return]').inner_text())
+        self.page.get_by_role('button', name='line 731', exact=True).click()
+        self.assertEqual(self.ev('fgCurrentView()'), 'timeline')
+        self.assertEqual(self.page.locator('#L731').count(), 0)
+
+    def test_documented_error_return_filter_hides_the_entry_not_the_call(self):
+        sample = Path(helpers.ROOT) / 'sample.html'
+        self.page.goto(sample.as_uri(), wait_until='load')
+        if self.ev('fgCurrentView()') != 'timeline':
+            self.page.locator('[data-view=timeline]').click()
+        helpers.open_timeline_tools(self.page)
+        self.page.locator('.tl-ftext').fill('ret:all AND func:^__x64_sys_recvfrom$')
+        helpers.click_timeline_tool(self.page, '[data-act=fapply]')
+        self.page.locator('#tlFilterCount').filter(has_text='1 of 485 calls').wait_for(state='attached')
+
+        query = self.page.locator('.tl-search')
+        query.fill('^__x64_sys_recvfrom$')
+        query.press('Enter')
+        count = self.page.locator('.tl-count')
+        count.get_by_text('1 / 1 calls', exact=True).wait_for()
+
+        return_link = self.page.get_by_role('button', name='line 731', exact=True)
+        entry_link = self.page.get_by_role('button', name='line 705', exact=True)
+        back = self.page.get_by_role('button', name='Return to Timeline', exact=True)
+        entry = self.page.locator('#L705')
+        return_link.click()
+        self.page.locator('#L731').get_by_text('ret=-11', exact=False).wait_for()
+        back.click()
+        entry_link.click()
+        self.page.get_by_text('Line 705 is hidden by the current filter', exact=True).wait_for()
+        self.assertFalse(entry.is_visible())
+
+        back.click()
+        helpers.click_timeline_tool(self.page, '[data-act=fclear]')
+        count.get_by_text('2 / 2 calls', exact=True).wait_for()
+        entry_link.click()
+        entry.wait_for(state='visible')
+        self.assertIn('__x64_sys_recvfrom', entry.inner_text())
+        self.assertEqual(self.ev('fgCurrentView()'), 'text')
+
+    def test_documented_task_lookup_finds_a_switch_in_without_calls(self):
+        sample = Path(helpers.ROOT) / 'sample.html'
+        self.page.goto(sample.as_uri(), wait_until='load')
+        if self.ev('fgCurrentView()') != 'timeline':
+            self.page.locator('[data-view=timeline]').click()
+        helpers.click_timeline_tool(self.page, '[data-act=an-tasks]')
+        self.page.get_by_role('button', name='Reset', exact=True).click()
+        query = self.page.locator('[data-task-query]')
+        query.fill('bash')
+        rows = self.page.locator('.an-task-table tbody tr')
+        self.assertEqual(rows.count(), 2)
+        worker = rows.filter(has_text='demo_io 613')
+        shell = rows.filter(has_text='bash 552')
+        worker.wait_for(state='visible')
+        shell.wait_for(state='visible')
+        matching = self.page.get_by_label('Matching calls only')
+        matching.check()
+        shell.wait_for(state='detached')
+        worker.wait_for(state='visible')
+        matching.uncheck()
+        query.fill('552')
+        self.assertEqual(rows.count(), 1)
+        cells = shell.get_by_role('cell')
+        self.assertEqual(cells.nth(3).inner_text(), '0')
+        self.assertEqual(cells.nth(6).inner_text(), '1')
+        shell.get_by_role('button', name='Show bash 552', exact=True).click()
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
+
+        self.page.locator('[data-view=text]').click()
+        self.page.goto(sample.as_uri() + '#L738')
+        switch = self.page.locator('#L738')
+        switch.wait_for(state='visible')
+        self.assertEqual(self.ev('fgCurrentView()'), 'text')
+        self.assertRegex(switch.inner_text(), r'218\.283234 \|\s*1\)\s+idle\s*-0')
+        self.assertIn('next_comm=bash next_pid=552', switch.inner_text())
+
+    def test_documented_text_excerpt_copies_the_return_not_the_report(self):
+        sample = Path(helpers.ROOT) / 'sample.html'
+        self.page.add_init_script('''Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: async text => { window.copiedTraceRows = text; }}
+        });''')
+        self.page.goto(sample.as_uri() + '#L731', wait_until='load')
+        query = self.page.get_by_role('textbox', name='Filter trace lines')
+        if not query.is_visible():
+            self.page.get_by_role('button', name='Filter', exact=True).click()
+        query.fill('ret:all AND func:^__x64_sys_recvfrom$')
+        query.press('Enter')
+        entry = self.page.locator('#L705')
+        entry.wait_for(state='hidden')
+        copy = self.page.locator('.text-copy-btn')
+        copy.click()
+        self.page.get_by_text('Copied 1 lines', exact=True).wait_for()
+        excerpt = self.ev('window.copiedTraceRows')
+        self.assertEqual(len(excerpt.splitlines()), 1)
+        self.assertRegex(excerpt, r'^\s*218\.283070\s+\|.*demo_io-613.*__x64_sys_recvfrom ret=-11')
+        self.assertNotIn('#L731', excerpt)
+        self.page.get_by_role('button', name='Clear', exact=True).click()
+        entry.wait_for(state='visible')
+
+    def test_documented_sendto_trace_line_round_trip_and_share(self):
+        report = Path(self.k.dir) / 'share-line.html'
+        self.k.run(str(Path(helpers.ROOT) / 'samples/sample_io.txt'), '--no-config', '--timeline',
+                   '--enable-fold', '--filter', out=report.name)
+        self.page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: async (text) => { window.copiedLineLink = text; }}
+        });""")
+        self.page.goto(report.as_uri(), wait_until='load')
+        self.page.locator('[data-view=timeline]').click()
+        query = self.page.locator('.tl-search')
+        query.fill('^__x64_sys_sendto$')
+        query.press('Enter')
+        self.page.get_by_role('button', name='line 644', exact=True).click()
+        row = self.page.locator('#L644')
+        row.locator('.line-number').wait_for(state='visible')
+        text = row.inner_text()
+        self.assertIn('218.283057', text)
+        self.assertIn('512', text)
+        row.locator('.line-number').click()
+        url = report.as_uri() + '#L644'
+        self.page.wait_for_function('url => window.copiedLineLink === url', arg=url)
+        self.page.get_by_role('button', name='Return to Timeline', exact=True).click()
+        self.page.get_by_role('button', name='line 644', exact=True).wait_for()
+
+        recipient = self.browser.new_page()
+        try:
+            recipient.goto(url, wait_until='load')
+            restored = recipient.locator('#L644.highlighted')
+            restored.wait_for()
+            self.assertEqual(restored.inner_text(), text)
+        finally:
+            recipient.close()
 
     def test_timeline_only_default_precedes_saved_view_and_anchor(self):
         self.k.run(helpers.fixture('pi4_sched'), '--timeline', '--no-text-view',
@@ -3682,7 +4179,7 @@ class BrowserSmokeTest(unittest.TestCase):
         wakes = wakeups if wakeups is not None else [
             [(index + 1) % len(tasks), record[2] - 100, record[0], 0, -1, index]
             for index, record in enumerate(records[:-1])]
-        extra = dict(tasks=tasks, offcpu=records, wakeups=wakes, wake_ready=wake_ready or [])
+        extra = dict(tasks=tasks, offcpu=records, wakeups=wakes, wake_ready=wake_ready or [], wait_evidence=[])
         if caps is not None:
             extra['caps'] = caps
         self.open_range_data(['waiting_function'] * len(tasks), mode=mode,
@@ -3737,6 +4234,71 @@ class BrowserSmokeTest(unittest.TestCase):
                         self.assertEqual(phase.inner_text(timeout=1500), label + ' · ' + duration)
                     else:
                         self.assertEqual(phase.count(), 0)
+
+    def test_wait_chain_distinguishes_zero_latency_from_missing_readiness(self):
+        records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1]]
+        requests = [[1, 130000, 0, 0, -1, 0]]
+        for readiness, displayed, exported in (([[300000, 0, 0]], '0 ns', '0'),
+                                                ([], 'not recorded', '')):
+            with self.subTest(readiness=readiness):
+                self.open_wait_data(offcpu=records, wakeups=requests, wake_ready=readiness)
+                latency = self.page.locator('tr[data-wait="0"] td').nth(5)
+                self.assertEqual(latency.inner_text(), displayed)
+                row = self.download_csv('[data-act=wait-csv]')[0]
+                self.assertEqual(row['link_kind'], 'selected')
+                self.assertEqual(row['end_status'], 'recorded_resume')
+                self.assertEqual(row['wait_end_ns'], '300000')
+                self.assertEqual(row['wake_time_ns'], '130000')
+                self.assertEqual(row['ready_time_ns'], '300000' if readiness else '')
+                self.assertEqual(row['wake_latency_ns'], exported)
+
+    def test_wait_replay_keeps_missing_and_open_boundaries_out_of_playback(self):
+        self.page.emulate_media(reduced_motion='reduce')
+        self.open_wait_data(offcpu=[[0, 100000, None, 1, 0, -1, 0, -1, 0, 1]],
+                            wakeups=[[1, 130000, 0, 0, -1, 0]])
+        self.page.get_by_role('button', name='Replay wait').click()
+        current = self.page.locator('.an-replay-steps [aria-current=step]')
+        self.assertIn('Off-CPU begins', current.inner_text())
+        self.assertIn('Runnable wait: unknown', self.page.locator('.an-replay-facts').inner_text())
+        self.assertTrue(self.page.get_by_role('button', name='Runnable Not recorded').is_disabled())
+        self.assertTrue(self.page.get_by_role('button', name='Seen running Not recorded').is_disabled())
+        seek = self.page.get_by_role('slider', name='Seek between recorded wait events')
+        self.assertEqual(seek.get_attribute('max'), '1')
+        seek.press('End')
+        self.assertIn('Wake request', current.inner_text())
+        self.assertIn('not the runnable boundary', self.page.locator('.an-replay-status').inner_text())
+        self.page.get_by_role('button', name='Play steps', exact=True).click()
+        self.page.get_by_role('button', name='Pause', exact=True).click()
+        self.assertIn('Off-CPU begins', current.inner_text())
+        self.page.get_by_role('button', name='Play steps', exact=True).click()
+        self.page.get_by_role('button', name='Wake request', exact=False).and_(current).wait_for(timeout=5000)
+        self.assertTrue(self.page.get_by_role('button', name='Play steps', exact=True).is_visible())
+        self.page.get_by_role('button', name='Hide replay').click()
+        self.page.locator('.tl-wait-playhead').wait_for(state='hidden')
+
+    def test_search_selection_preserves_context_and_zoom_is_explicit(self):
+        self.open_range_data(['outer_call', 'target_call', 'child_call', 'unrelated_call'],
+                             starts=[0, 2000, 2100, 5000], durations=[4000, 1500, 1000, 5000],
+                             parents=[-1, 0, 1, -1], columns={'depth': [0, 1, 2, 0]})
+        self.ev('''() => {
+            window.sliceOpacity = new Map();
+            const ctx = document.querySelector('.tl-canvas').getContext('2d');
+            const original = ctx.fillText;
+            ctx.fillText = function (label, ...args) {
+                sliceOpacity.set(label, this.globalAlpha);
+                return original.call(this, label, ...args);
+            };
+        }''')
+        before = self.ev("fgView('timeline').probe().view()")
+        search = self.page.locator('input.tl-search')
+        search.fill('^target_call$')
+        search.press('Enter')
+        zoom = self.page.get_by_role('button', name='Zoom to the selected slice')
+        zoom.wait_for()
+        self.page.wait_for_function("sliceOpacity.get('child_call') > sliceOpacity.get('unrelated_call')")
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), before)
+        zoom.click()
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), [1880, 3620])
 
     def test_open_wait_shows_a_runnable_lower_bound_without_claiming_resume(self):
         self.open_wait_data(offcpu=[[0, 100000, None, 1, 0, -1, 0, -1, 0, -1]],
@@ -4553,6 +5115,40 @@ class BrowserSmokeTest(unittest.TestCase):
             self.page.click('[data-act=dist-next]')
         self.assertEqual(self.page.locator('.an-list tr').count(), 20)
 
+    def test_documented_duration_bucket_exports_the_slow_call_without_changing_statistics(self):
+        sample = Path(helpers.ROOT) / 'sample.html'
+        self.page.goto(sample.as_uri(), wait_until='load')
+        if self.ev('fgCurrentView()') != 'timeline':
+            self.page.locator('[data-view=timeline]').click()
+        query = self.page.locator('.tl-search')
+        query.fill('^__x64_sys_recvfrom$')
+        query.press('Enter')
+        self.page.locator('.tl-detail').get_by_role('button', name='Actions').click()
+        self.page.get_by_role('menuitem', name='Duration distribution').click()
+
+        statistics = self.page.locator('.an-dist .tl-kv')
+        expected = statistics.inner_text()
+        self.assertIn('p99\n9.129 us', expected)
+        self.assertIn('min\n3.005 us', expected)
+        count = self.page.locator('.an-dist-heading').get_by_text('2 calls', exact=True)
+        self.assertTrue(count.is_visible())
+        rows = self.page.locator('.an-list tr')
+        self.assertEqual(rows.count(), 2)
+
+        bucket = self.page.get_by_role('combobox', name='Duration bucket')
+        bucket.select_option(label='7.945 us – < 9.129 us (1 calls)')
+        self.assertEqual(rows.count(), 1)
+        self.assertTrue(count.is_visible())
+        self.assertEqual(statistics.inner_text(), expected)
+        call, = self.download_csv('[data-act=dist-csv]')
+        self.assertEqual((call['duration_ns'], call['trace_line'], call['duration_basis']), ('9129', '645', 'measured'))
+        self.assertLessEqual(float(call['bucket_lower_ns']), 9129)
+        self.assertLess(9129, float(call['bucket_upper_ns']))
+
+        bucket.select_option(label='All durations')
+        restored = self.download_csv('[data-act=dist-csv]')
+        self.assertEqual([(row['duration_ns'], row['trace_line']) for row in restored], [('9129', '645'), ('3005', '705')])
+
     def test_distribution_histogram_bucket_filters_list_and_export_then_resets(self):
         self.open_range_data(['target'] * 240, durations=[10 ** (index // 60 + 1) for index in range(240)])
         self.open_distribution()
@@ -4669,9 +5265,57 @@ class BrowserSmokeTest(unittest.TestCase):
         self.assertEqual(len(rows), len(names))
         expected = ["'" + name if name in names[:5] else name for name in sorted(names)]
         self.assertEqual([row['function'] for row in rows], expected)
+        self.assertEqual({row['scope'] for row in rows}, {'all tracks'})
         self.assertEqual(rows[0]['duration_basis'], 'measured')
         self.assertEqual(rows[0]['range_end_ns'], '656000')
         self.assertEqual(rows[0]['time_mode'], 'abs')
+
+    def test_documented_range_csv_uses_applied_filter_not_display_scope(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / name) if 'range-scope.html' in block]
+                   for name in ('examples.md', 'examples.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        work = Path(self.k.dir) / 'range-scope-example'
+        work.mkdir()
+        launcher = shlex.join([sys.executable, str(root / 'fgreport')])
+        launch = f'fgreport() {{ {launcher} "$@"; }}\n'
+        subprocess.run(['bash', '-eu', '-c', launch + recipe], cwd=work,
+                       env=dict(os.environ, FG_CONFIG=str(work / 'unused.ini')),
+                       check=True, capture_output=True, text=True, timeout=30)
+        self.page.goto((work / 'range-scope.html').as_uri(), wait_until='load')
+        helpers.click_timeline_tool(self.page, '[data-act=pick-range]')
+        scope = self.page.get_by_label('Range scope', exact=True)
+        self.assertEqual(scope.input_value(), 'all')
+        chart = self.page.locator('.tl-canvas')
+        bounds = chart.bounding_box()
+        for fraction in (0.1, 0.9):
+            chart.click(position={'x': bounds['width'] * fraction, 'y': bounds['height'] / 2})
+
+        unfiltered = self.download_range_csv()
+        self.assertEqual({row['function'] for row in unfiltered}, {'root_cpu0', 'nested_cpu0', 'peer_cpu1'})
+        self.assertEqual({(row['scope'], row['filter']) for row in unfiltered}, {('all tracks', '')})
+        self.assertEqual({row['calls'] for row in unfiltered}, {'1'})
+
+        helpers.open_timeline_tools(self.page)
+        self.page.get_by_label('Show calls and waits on', exact=True).select_option(label='CPU 0')
+        self.page.get_by_label('Call depth', exact=True).select_option(label='Through depth 0')
+        self.page.locator('[data-act=options]').click()
+        self.assertEqual(self.download_range_csv(), unfiltered)
+
+        for expression, expected in (('cpu:="0"', {'root_cpu0', 'nested_cpu0'}),
+                                     ('func:^root_cpu0$', {'root_cpu0'})):
+            with self.subTest(filter=expression):
+                helpers.open_timeline_tools(self.page)
+                self.page.locator('.tl-ftext').fill(expression)
+                helpers.click_timeline_tool(self.page, '[data-act=fapply]')
+                rows = self.page.locator('.tl-range-table tbody tr')
+                for removed in {'peer_cpu1', 'nested_cpu0'} - expected:
+                    rows.get_by_text(removed, exact=True).wait_for(state='hidden')
+                filtered = self.download_range_csv()
+                self.assertEqual({row['function'] for row in filtered}, expected)
+                self.assertEqual(filtered, [dict(row, filter=expression) for row in unfiltered
+                                            if row['function'] in expected])
 
     def test_range_csv_statistics_adjustment_filter_and_count_units(self):
         self.open_range_data(['parent', 'child', 'zero-start', 'zero-end'],
@@ -4680,6 +5324,8 @@ class BrowserSmokeTest(unittest.TestCase):
         self.ev("fgView('timeline').probe().range(4000, 6000, 0)")
         rows = {row['function']: row for row in self.download_range_csv()}
         self.assertEqual(set(rows), {'parent', 'child', 'zero-start'})
+        self.assertEqual({row['scope'] for row in rows.values()}, {'range-test  1'})
+        self.assertNotIn('p99', rows['parent'])
         self.assertEqual(float(rows['parent']['self_estimate_ns']), 1200)
         self.assertEqual(float(rows['parent']['inclusive_estimate_ns']), 2000)
         self.assertEqual(float(rows['child']['inclusive_estimate_ns']), 2000)
@@ -4934,6 +5580,245 @@ class BrowserSmokeTest(unittest.TestCase):
         self.assertEqual(self.page.locator('.cmp-page-status').inner_text(), 'Rows 1–400 of 605')
         self.assertEqual(self.page.locator('.cmp-count').inner_text(), '605 of 606 functions')
 
+    def test_documented_compare_csv_distinguishes_same_named_user_and_kernel_functions(self):
+        samples = Path(helpers.ROOT) / 'samples'
+        report = Path(self.k.dir) / 'compare-same-symbol.html'
+        self.k.run(str(samples / 'sample_same_symbol_after.jsonl'), '--no-config', '--timeline', '--compare',
+                   str(samples / 'sample_same_symbol_before.jsonl'), out=report.name)
+        self.page.goto(report.as_uri(), wait_until='load')
+        self.page.locator('[data-view=compare]').click()
+        query = self.page.locator('.cmp-q')
+        query.fill('^process_request$')
+        query.press('Enter')
+        badges = self.page.locator('.cmp-table tbody .cmp-tag')
+        self.assertEqual(sorted(badges.all_text_contents()), ['kernel', 'user'])
+        with self.page.expect_download() as pending:
+            self.page.get_by_role('button', name='Export CSV', exact=True).click()
+        with open(pending.value.path(), encoding='utf-8-sig', newline='') as exported:
+            rows = list(csv.DictReader(exported))
+        self.assertEqual(sorted((row['space'], row['function'], row['base_incl_ns'], row['current_incl_ns'],
+                                 row['delta_incl_ns'], row['base_self_ns'], row['current_self_ns']) for row in rows),
+                         [('kernel', 'process_request', '3000', '6000', '3000', '3000', '6000'),
+                          ('user', 'process_request', '10000', '10000', '0', '7000', '4000')])
+
+    def test_documented_compare_separates_opposite_changes_by_caller(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / name) if 'all-callers.html' in block]
+                   for name in ('examples.md', 'examples.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        work = Path(self.k.dir) / 'compare-callers-example'
+        work.mkdir()
+        launcher = shlex.join([sys.executable, str(root / 'fgreport')])
+        launch = f'fgreport() {{ {launcher} "$@"; }}\n'
+        subprocess.run(['bash', '-eu', '-c', launch + recipe], cwd=work,
+                       check=True, capture_output=True, text=True, timeout=30)
+        reports = work / 'build/examples/compare-callers'
+        for filename in ('base-stack.html', 'all-callers.html'):
+            with self.subTest(stack_report=filename):
+                self.page.goto((reports / filename).as_uri(), wait_until='load')
+                self.page.get_by_role('button', name='Timeline', exact=True).click()
+                search = self.page.get_by_role('textbox', name='Search traced function names (regular expression)')
+                search.fill('^shared_step$')
+                stack = self.page.locator('[data-context-list=stack] [data-context-kind=traced] .tl-context-text')
+                for position, ancestor in enumerate(('serve_request', 'warm_cache'), start=1):
+                    search.press('Enter')
+                    self.page.get_by_text(f'{position} / 2 calls', exact=True).wait_for()
+                    self.assertEqual(stack.all_text_contents(), [ancestor, 'dispatch_step', 'shared_step'])
+        for filename, calls, base_ns, current_ns in (
+            ('all-callers.html', 2, 8000, 8000),
+            ('dispatch-only.html', 2, 8000, 8000),
+            ('request-only.html', 1, 2000, 6000),
+            ('warmup-only.html', 1, 6000, 2000),
+        ):
+            with self.subTest(report=filename):
+                self.page.goto((reports / filename).as_uri(), wait_until='load')
+                self.page.get_by_role('button', name='Compare', exact=True).click()
+                query = self.page.locator('.cmp-q')
+                query.fill('^shared_step$')
+                query.press('Enter')
+                if base_ns == current_ns:
+                    self.page.get_by_text('No functions match the current filters.', exact=True).wait_for()
+                    self.page.get_by_role('checkbox', name='changed only').uncheck()
+                self.page.locator('.cmp-table tbody').get_by_text('shared_step', exact=True).wait_for()
+                comparison, = self.download_csv('.cmp-export')
+                self.assertEqual(comparison['function'], 'shared_step')
+                self.assertEqual((comparison['base_calls'], comparison['current_calls']), (str(calls), str(calls)))
+                self.assertEqual((comparison['base_incl_ns'], comparison['current_incl_ns'], comparison['delta_incl_ns']),
+                                 (str(base_ns), str(current_ns), str(current_ns - base_ns)))
+
+    def test_documented_compare_can_hide_a_change_in_the_median(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / name) if 'compare-median.html' in block]
+                   for name in ('examples.md', 'examples.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        work = Path(self.k.dir) / 'compare-median-example'
+        work.mkdir()
+        launcher = shlex.join([sys.executable, str(root / 'fgreport')])
+        launch = f'fgreport() {{ {launcher} "$@"; }}\n'
+        env = dict(os.environ, FG_CONFIG=str(work / 'unused.ini'))
+        subprocess.run(['bash', '-eu', '-c', launch + recipe], cwd=work, env=env,
+                       check=True, capture_output=True, text=True, timeout=30)
+        report = work / 'compare-median.html'
+        self.page.goto(report.as_uri(), wait_until='load')
+        self.page.locator('[data-view=compare]').click()
+        self.page.get_by_text('No functions match the current filters.', exact=True).wait_for()
+        self.assertTrue(self.page.locator('.cmp-export').is_disabled())
+        self.page.get_by_role('checkbox', name='changed only').uncheck()
+        self.page.locator('.cmp-table tbody').get_by_text('work', exact=True).wait_for()
+        comparison, = self.download_csv('.cmp-export')
+        self.assertEqual(comparison['function'], 'work')
+        for metric, value in (('calls', '5'), ('incl_ns', '20000'), ('max_ns', '10000')):
+            self.assertEqual((comparison[f'base_{metric}'], comparison[f'current_{metric}']), (value, value))
+        self.assertEqual(len([key for key in comparison if key.startswith('delta_')]), 6)
+        self.assertTrue(all(value == '0' for key, value in comparison.items() if key.startswith('delta_')))
+        self.assertFalse(any(percentile in key for key in comparison for percentile in ('p50', 'p90', 'p99')))
+
+        summaries = []
+        for name in ('base.csv', 'current.csv'):
+            with (work / name).open(encoding='utf-8', newline='') as stream:
+                summary, = csv.DictReader(stream)
+            self.assertEqual(summary['name'], 'work')
+            summaries.append(summary)
+        self.assertEqual([summary.pop('p50') for summary in summaries], ['4000', '2000'])
+        self.assertEqual(*summaries)
+
+    def test_documented_compare_warns_when_both_inputs_only_have_call_order(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / name) if '--output call-order-compare.html' in block]
+                   for name in ('examples.md', 'examples.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        work = Path(self.k.dir) / 'call-order-example'
+        work.mkdir()
+        converter = shlex.join([sys.executable, str(root / 'funcgraph.py')])
+        launch = f'funcgraph() {{ {converter} "$@"; }}\n'
+        subprocess.run(['bash', '-eu', '-c', launch + recipe], cwd=work,
+                       check=True, capture_output=True, text=True, timeout=30)
+        report = work / 'build/compare-call-order/call-order-compare.html'
+        self.page.goto(report.as_uri(), wait_until='load')
+        self.page.locator('[data-view=compare]').click()
+        summary = self.page.locator('.cmp-sum')
+        self.assertIn('Call-order data: compare calls, not durations', summary.inner_text())
+        self.assertNotIn('time modes differ', summary.inner_text())
+        result, = self.download_csv('.cmp-export')
+        self.assertEqual(result['function'], 'work')
+        self.assertEqual((result['base_calls'], result['current_calls'], result['delta_calls']), ('1', '2', '1'))
+        self.assertEqual(result['delta_incl_ns'], '1000')
+
+    def test_documented_compare_can_match_inclusive_time_without_timing_evidence(self):
+        root = Path(helpers.ROOT)
+        recipe, = [block for block in shell_blocks(root / 'docs/examples.md')
+                   if '--output compare-timing.html' in block]
+        work = Path(self.k.dir) / 'compare-timing-evidence'
+        work.mkdir()
+        converter = shlex.join([sys.executable, str(root / 'funcgraph.py')])
+        launch = f'funcgraph() {{ {converter} "$@"; }}\n'
+        subprocess.run(['bash', '-eu', '-c', launch + recipe], cwd=work,
+                       check=True, capture_output=True, text=True, timeout=30)
+        output = work / 'build/export-timing'
+
+        self.page.goto((output / 'compare-timing.html').as_uri(), wait_until='load')
+        self.page.locator('[data-view=compare]').click()
+        summary = self.page.locator('.cmp-sum').inner_text()
+        self.assertNotIn('time modes differ', summary)
+        self.assertNotIn('Call-order data', summary)
+        row = self.page.locator('.cmp-table tbody tr').filter(has_text='work')
+        self.assertEqual(row.count(), 0)
+        self.page.get_by_role('checkbox', name='changed only').uncheck()
+        self.assertEqual(row.locator('td').all_inner_texts()[7:10], ['1.00 us', '1.00 us', ''])
+        result, = self.download_csv('.cmp-export')
+        self.assertEqual(result['function'], 'work')
+        self.assertEqual((result['base_calls'], result['current_calls']), ('1', '1'))
+        self.assertEqual((result['base_incl_ns'], result['current_incl_ns'], result['delta_incl_ns']),
+                         ('1000', '1000', '0'))
+
+        for name, estimated in (('timed', False), ('estimated', True)):
+            with self.subTest(report=name):
+                self.page.goto((output / f'{name}.html').as_uri(), wait_until='load')
+                self.page.locator('.view-tab[data-view=timeline]').click()
+                search = self.page.locator('.tl-search')
+                search.fill('^work$')
+                search.press('Enter')
+                details = self.page.locator('.tl-detail')
+                source_line = details.locator('.tl-detail-link[data-line="2"]')
+                source_line.wait_for()
+                self.assertEqual(details.get_by_text('estimated', exact=True).count(), int(estimated))
+                source_line.click()
+                original = self.page.locator('.line-container.tl-flash').inner_text()
+                self.assertIn('work();', original)
+                self.assertEqual('1.000 us' in original, not estimated)
+
+    def test_documented_compare_includes_incomplete_call_without_time_mode_warning(self):
+        root = Path(helpers.ROOT)
+        blocks = shell_blocks(root / 'docs/examples.md')
+        setup, = [block for block in blocks if 'without-loss-note.html' in block]
+        comparison, = [block for block in blocks if 'compare-missing-exit.html' in block]
+        work = Path(self.k.dir) / 'compare-missing-return'
+        work.mkdir()
+        env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ.get('PATH', ''),
+                   FG_CONFIG=str(work / 'unused.ini'))
+        converter = shlex.join([sys.executable, str(root / 'funcgraph.py')])
+        launch = f'funcgraph() {{ {converter} "$@"; }}\n'
+        subprocess.run(['bash', '-eu', '-c', launch + setup + '\n' + comparison], cwd=work, env=env,
+                       check=True, capture_output=True, text=True, timeout=30)
+
+        self.page.goto((work / 'compare-missing-exit.html').as_uri(), wait_until='load')
+        self.page.locator('[data-view=compare]').click()
+        query = self.page.locator('.cmp-q')
+        query.fill('^no_return_record$')
+        query.press('Enter')
+        row = self.page.locator('.cmp-table tbody tr')
+        self.assertIn('+40.0 us', row.inner_text())
+        self.assertNotIn('time modes differ', self.page.locator('.cmp-sum').inner_text())
+        self.assertNotIn('Call-order data', self.page.locator('.cmp-sum').inner_text())
+        with self.page.expect_download() as pending:
+            self.page.get_by_role('button', name='Export CSV', exact=True).click()
+        with open(pending.value.path(), encoding='utf-8-sig', newline='') as stream:
+            result, = csv.DictReader(stream)
+        self.assertEqual(result['function'], 'no_return_record')
+        self.assertEqual((result['base_calls'], result['current_calls']), ('1', '1'))
+        self.assertEqual((result['base_incl_ns'], result['current_incl_ns'], result['delta_incl_ns']),
+                         ('30000', '70000', '40000'))
+
+        self.page.locator('[data-view=timeline]').click()
+        search = self.page.locator('.tl-search')
+        search.fill('^no_return_record$')
+        search.press('Enter')
+        self.page.locator('.tl-detail').get_by_text('no exit', exact=True).wait_for()
+
+    def test_documented_compare_overhead_changes_delta_but_not_summary(self):
+        samples = Path(helpers.ROOT) / 'samples'
+        report = Path(self.k.dir) / 'compare-overhead-example.html'
+        self.k.run(str(samples / 'sample_io_slow.txt'), '--no-config', '--timeline', '--compare',
+                   str(samples / 'sample_io.txt'), out=report.name)
+        self.page.goto(report.as_uri(), wait_until='load')
+        self.page.locator('[data-view=compare]').click()
+        totals = self.page.locator('.cmp-sum')
+        measured_summary = totals.inner_text()
+        self.assertIn('traced time', measured_summary)
+        query = self.page.locator('.cmp-q')
+        query.fill('^__x64_sys_write$')
+        query.press('Enter')
+        overhead = self.page.get_by_role('checkbox', name='subtract tracing overhead')
+        cases = (('raw', ('39103', '44999', '5896')),
+                 ('adjusted', ('18148', '17258', '-890')))
+        for kind, expected in cases:
+            with self.subTest(kind=kind):
+                overhead.set_checked(kind == 'adjusted')
+                with self.page.expect_download() as pending:
+                    self.page.get_by_role('button', name='Export CSV', exact=True).click()
+                download = pending.value
+                self.assertEqual(download.suggested_filename, f'funcgraph-compare-{kind}.csv')
+                with open(download.path(), encoding='utf-8-sig', newline='') as stream:
+                    result, = csv.DictReader(stream)
+                self.assertEqual(result['function'], '__x64_sys_write')
+                self.assertEqual((result['base_calls'], result['current_calls']), ('1', '1'))
+                self.assertEqual(tuple(result[field] for field in ('base_incl_ns', 'current_incl_ns', 'delta_incl_ns')),
+                                 expected)
+                self.assertEqual(totals.inner_text(), measured_summary)
+
     def test_compare_csv_adjusted_values_and_escaping(self):
         names = ['worker,"quoted"\nnext_line', '=SUM(1,2)', '处理函数']
         rows = [[name, 2, 100, 50, 70, 0, 2, 150, 80, 90, 1] for name in names]
@@ -5065,6 +5950,47 @@ class BrowserSmokeTest(unittest.TestCase):
         total = self.ev('fgView("timeline").probe().N')
         self.assertEqual(self.ev("document.querySelector('.tl-fcount').textContent"), 'All ' + str(total) + ' calls')
         self.assertIsNone(self.ev('fgFilterState.lines'))
+
+    def test_documented_user_source_version_changes_excerpt_not_recorded_calls(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / name)
+                    if 'fg-user-source-version.XXXXXX' in block] for name in ('uftrace.cn.md', 'uftrace.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        command = shlex.join([sys.executable, str(root / 'fgreport')])
+        env = dict(os.environ, TMPDIR=self.k.dir, FG_CONFIG=str(Path(self.k.dir) / 'unused.ini'), LC_ALL='C')
+        result = subprocess.run(['bash', '-eu', '-c', f'fgreport() {{ {command} "$@"; }}\n' + recipe], cwd=root,
+                                env=env, text=True, capture_output=True, check=True, timeout=30)
+        self.assertIn('demo_mixed.c: OK', result.stdout)
+        self.assertIn('demo_mixed.c: FAILED', result.stdout)
+        output, = [Path(line[len('Reports: '):]) for line in result.stdout.splitlines()
+                   if line.startswith('Reports: ')]
+
+        reports = []
+        for version, argument in (('recorded', 'MSG_DONTWAIT'), ('edited', '0')):
+            with self.subTest(version=version):
+                path = output / f'{version}.html'
+                model = helpers.json_script(path.read_text(encoding='utf-8'), 'tlData')
+                reports.append({key: model[key] for key in ('t0', 'tasks', 'strings', 'cols')})
+                self.page.goto(path.as_uri(), wait_until='load')
+                self.page.locator('.view-tab[data-view=timeline]').click()
+                search = self.page.locator('.tl-search')
+                search.fill('^receive_frame$')
+                for count in ('1 / 2 calls', '2 / 2 calls'):
+                    search.press('Enter')
+                    self.page.locator('.tl-count').get_by_text(count, exact=True).wait_for()
+                details = self.page.locator('.tl-detail')
+                self.assertEqual(details.locator('[data-callsite-position]').inner_text(), 'demo_mixed.c:49')
+                source = details.locator('.tl-cs')
+                heading = source.get_by_text('User call site source', exact=True)
+                heading.scroll_into_view_if_needed()
+                if not source.evaluate('element => element.open'):
+                    heading.click()
+                line = source.locator('.source-line.current-line')
+                line.wait_for(state='visible')
+                highlighted = line.inner_text()
+                self.assertIn(f'receive_frame(fd, buffer, length, {argument})', highlighted)
+        self.assertEqual(*reports)
 
     def test_detail_call_site_source(self):
         # the detail panel reuses the text view's resolved source block of the call site
@@ -6303,6 +7229,39 @@ class BrowserSmokeTest(unittest.TestCase):
             self.assertEqual(preview.locator('.tl-child-preview-name').all_text_contents(), [row[0] for row in reference])
             self.assertEqual(preview.evaluate_all('nodes => nodes.map(node => +node.dataset.slice)'), [row[3] for row in reference])
             self.page.locator('.tl-canvas').press('o')
+
+    def test_documented_child_csv_distinguishes_groups_calls_and_shared_filter(self):
+        sample = Path(helpers.ROOT) / 'sample.html'
+        self.page.goto(sample.as_uri(), wait_until='load')
+        if self.ev('fgCurrentView()') != 'timeline':
+            self.page.locator('[data-view=timeline]').click()
+        query = self.page.locator('.tl-search')
+        query.fill('^vfs_write$')
+        query.press('Enter')
+        self.page.get_by_role('button', name='Explore all children', exact=True).click()
+
+        groups = self.download_csv('[data-child-csv=groups]')
+        calls = self.download_csv('[data-child-csv=calls]')
+        self.assertEqual(len(groups), 5)
+        self.assertEqual(len(calls), 7)
+        repeated, = [row for row in groups if row['function'] == 'preempt_count_add']
+        self.assertEqual(repeated['calls'], '2')
+
+        self.page.get_by_role('button', name='List calls of preempt_count_add', exact=True).click()
+        scoped = self.download_csv('[data-child-csv=calls]')
+        self.assertEqual({row['trace_line'] for row in scoped}, {'75', '271'})
+        self.assertEqual({(row['parent_function'], row['function_scope']) for row in scoped},
+                         {('vfs_write', 'preempt_count_add')})
+
+        filter_input = self.page.locator('.tl-ftext')
+        helpers.open_timeline_tools(self.page)
+        filter_input.fill('func:^vfs_write$')
+        helpers.click_timeline_tool(self.page, '[data-act=fapply]')
+        self.page.get_by_role('button', name='All functions / reset', exact=True).click()
+        self.page.get_by_text('No direct recorded children match', exact=False).wait_for()
+
+        helpers.click_timeline_tool(self.page, '.tl-filterbar [data-act=fclear]')
+        self.assertEqual(self.download_csv('[data-child-csv=calls]'), calls)
 
     def test_child_explorer_mean_sort_and_csv_follow_the_current_filter(self):
         self.open_range_data(['parent', 'alpha', 'beta', 'gamma', 'alpha', 'delta'],

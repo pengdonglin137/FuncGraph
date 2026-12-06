@@ -8,13 +8,24 @@
 
 `fgreport [选项] TRACE ...` 或 `fgreport [选项] --uftrace DIR`。默认启用 Timeline、折叠和交互筛选。设有 `vmlinux` 时还会启用源码链接，并按依赖和配置选择快速解析及源码高亮。遇到 `--` 就结束 `fgreport` 的选项解析，后面的选项直接传给 `funcgraph`，例如 `fgreport -o task.html trace.txt -- --pid 1234`。
 
+要让包装器和转换器使用同一份项目配置，在命令前加 `FG_CONFIG="$PWD/funcgraph.ini"`，不要只在 `--` 后传 `--config`（后者只指定转换器的配置）。参见[配置文件和预设](guide.cn.md#44-配置文件和预设)。
+
+**需要传多个路径时：** 记录放在包装器的 `--` 前面；`--module-dirs`、`--module-srcs`、`--path-prefix`、`--btf` 等选项的每个路径分别加引号。用 `-n` 只看生成的命令，不转换记录：
+
+```bash
+fgreport -n -P -o module-source.html "$TRACE" -- --no-config \
+  --vmlinux "$VMLINUX" --module-dirs "$MODULES" "$EXTRA_MODULES"
+```
+
+这里 `TRACE` 是记录，`VMLINUX` 是匹配的调试镜像，`MODULES` 和 `EXTRA_MODULES` 是按优先级排列的两个搜索目录。去掉 `-n` 就会生成报告。如果只传了一份记录、没用 `--uftrace`，旧版 `fgreport` 仍报 `supply trace file(s) or --uftrace DIR, not both`，可在最后一个目录之后加 `--verbose` 来结束路径列表。要核对实际选中的 `.ko`，见[模块源码排查](guide.cn.md#排查模块源码缺失)。
+
 | 参数 | 作用与默认值 |
 | --- | --- |
-| `TRACE ...` | 一个或多个原始输入文件；`-` 表示 stdin。与 `--uftrace` 二选一。 |
+| `TRACE ...` | 一个或多个记录文件；`-` 从标准输入读取未压缩的数据。见[压缩文件与管道](guide.cn.md#压缩文件与管道)。与 `--uftrace` 二选一。 |
 | `--uftrace DIR` | 读取 uftrace 采集目录。已经导出的 JSONL 当普通文件传入。 |
 | `--uftrace-bin PATH` | 指定补丁版 uftrace，覆盖自动选择。 |
 | `-p NAME` / `--preset NAME` | 选用指定预设；未指定时，包装器看 `FG_PRESET`，其次看配置中的 `[fgreport] preset`。 |
-| `-P` / `--no-preset` | 不由包装器选择预设；仍可手动传参，见 [README 示例](../README.cn.md#不用预设直接传参)。要让转换器忽略配置，再透传 `-- --no-config`。 |
+| `-P` / `--no-preset` | 跳过预设选择，但 `fgreport` 仍会读取配置。透传 `-- --no-config` 只对转换器生效；若包装器无法解析配置，[直接运行 `funcgraph --no-config`](guide.cn.md#配置文件无法解析时)。 |
 | `-o PATH` / `--output PATH` | 输出 HTML 或报告目录。默认由首个输入取名，通常在输入旁生成 `.html` 或 `.report`；stdin 默认用 `stdin` 做文件名。 |
 | `--open` | 生成后尝试打开浏览器。目录模式启动 `fgview`，用 `Ctrl+C` 停止；只生成产物时省略。 |
 | `--report-mode MODE` | 选择 `single`、`single-windowed`、`sidecar` 或 `auto`，区别见 [funcgraph](#funcgraph)。省略且无配置覆盖时优先离线 HTML。 |
@@ -22,7 +33,7 @@
 | `--sidecar-threshold BYTES` | `auto` 切换到目录资源的字节阈值；必须显式指定。 |
 | `--lite` | 不自动添加源码链接、快速解析或高亮选项。不是忽略配置或强制关闭符号解析。 |
 | `--text` | 显式 `single` 下，阻止包装器因首份文本输入超过 150,000 行而关闭 Text；不会覆盖显式 `--no-text-view`。 |
-| `-c BASE` / `--compare BASE` | 添加 Compare；位置参数是当前记录，`BASE` 是基线文件。 |
+| `-c BASE` / `--compare BASE` | 添加 Compare；`BASE` 必须是文件。当前记录用位置参数或 `--uftrace` 指定。见[对比两份 uftrace 采集目录](uftrace.cn.md#对比两份-uftrace-采集目录)。 |
 | `-n` / `--dry-run` | 打印将执行的 `funcgraph` 命令并退出，不生成报告或打开浏览器。 |
 | `-h` / `--help` | 显示帮助。 |
 
@@ -42,16 +53,18 @@
 
 `fgreport kernelshark [选项] [TRACE.dat]` 启动[可选的 KernelShark 桌面界面](../integrations/kernelshark/README.md)，不生成 HTML。不传路径时进入启动页。要直接打开当前目录的 `trace.dat`，请显式传入文件名。
 
+如果你的 Linux x86_64 wheel [包含 KernelShark](../integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容)，已安装的命令会直接使用它，无需注册。否则，可在独立桌面包解压目录运行 `./start /path/to/trace.dat`，或[注册桌面包](../integrations/kernelshark/preview-guide.md#从任意目录用已安装的-fgreport-打开)。显式传入 `--checkout` 可覆盖这两种选择，仅影响本次启动。在已构建的仓库里可直接用仓库的 `./fgreport`。见 [`Bundled KernelShark is unavailable` 排查](../integrations/kernelshark/README.md#bundled-kernelshark-is-unavailable)。
+
 | 参数 | 作用 |
 | --- | --- |
 | `-p NAME` / `--preset NAME` | 启动时选择预设，覆盖 `FG_PRESET` 或配置中的默认预设。 |
 | `-P` / `--no-preset` | 启动时不选预设；基础配置仍可生效。 |
 | `--config FILE` | 覆盖 `FG_CONFIG` 或默认配置文件。 |
-| `--checkout DIR` | 使用指定 FuncGraph 仓库中已构建的 KernelShark。省略时，仓库的 `./fgreport` 使用自身仓库，已安装的 `fgreport` 使用注册的仓库。 |
-| `--session FILE` | 打开通过 KernelShark 的 **File → Sessions → Export Session** 保存的命名工作区。不传 trace 路径，不能与 `--restore-last-session` 或桌面入口注册选项同时使用。原始记录仍须可用。 |
+| `--checkout DIR` | 指定本次启动要用的 FuncGraph 仓库或解压桌面包，覆盖 wheel 自带的桌面或已注册的构建。传入根目录，不是 `build/kernelshark/`。 |
+| `--session FILE` | 打开通过 KernelShark 的 **File → Sessions → Export Session** 保存的命名工作区。不传 trace 路径，不能与 `--restore-last-session` 或桌面入口注册选项同时使用。会话按绝对路径和修改时间引用原始记录，见[如何恢复会话引用的记录](../integrations/kernelshark/preview-guide.md#恢复会话引用的记录)。 |
 | `--restore-last-session` | 直接恢复上次工作区；没有保存过会话时进入启动页。不传 trace 路径，不能与桌面入口注册选项同时使用。 |
-| `--install-desktop` | 将已构建的仓库注册给已安装的 `fgreport kernelshark`，并添加或更新当前用户的应用菜单入口和「恢复上次会话」操作。不传 trace 路径。有 `update-mime-database` 和 `update-desktop-database` 时，还会按文件头为 trace-cmd 记录注册右键「打开方式」。显式传入的 `--config`、`--preset` 或 `--no-preset` 仅用于快捷方式，不保存 shell 环境变量。 |
-| `--uninstall-desktop` | 移除当前用户的桌面入口并清除仓库注册。无需构建，不接受 trace、配置或预设选项。 |
+| `--install-desktop` | 添加或更新当前用户的应用菜单入口和「恢复上次会话」操作。使用外部构建时，也为没有自带桌面的启动器注册其目录；使用 wheel 自带桌面时，不修改已有的外部构建注册。不传 trace 路径。有 `update-mime-database` 和 `update-desktop-database` 时，还会按文件头为 trace-cmd 记录注册右键「打开方式」。显式传入的 `--config`、`--preset` 或 `--no-preset` 仅用于快捷方式。 |
+| `--uninstall-desktop` | 移除当前用户的桌面入口并清除目录注册。无需构建，不接受 trace、配置或预设选项。 |
 | `-h` / `--help` | 显示启动选项。 |
 
 ## fgcapture
@@ -87,7 +100,11 @@
 
 `fgcapture.sh` 保留上述内核接口，也接受 `-e` / `--event`（包括 `--event=SELECTOR`），并把 `--user` / `--mixed` 委派给 `fgcapture`。内核脚本可用 `FG_TRACEFS` 指定 tracefs 路径；混合模式使用自己探测到的 tracefs。
 
+内核文本模式写完文件后可返回 `0`，即使被测程序在 `command exited with N` 中返回非零。见[采集报错后核对保存了什么](capture.cn.md#采集报错后核对保存了什么)。
+
 ### 二进制内核采集
+
+采集退出码非零时，先[核对本次是否保存了 `.dat`](capture.cn.md#核对或重试二进制采集)，不要直接重录。
 
 | 参数 | `fgcapture --raw` 下的作用 |
 | --- | --- |
@@ -110,11 +127,11 @@
 
 | 输入与配置 | 作用与默认值 |
 | --- | --- |
-| `TRACE ...` | ftrace 文本、trace-cmd 容器或 FuncGraph JSONL；支持 `.gz`、`.xz`、`.bz2` 和一次 `-`（stdin）。多个文本输入可按时间合并。 |
-| `--input-format auto/text/raw/uftrace` | 默认 `auto` 自动识别；也可明确指定解码类型。`uftrace` 文件指 FuncGraph JSONL，不是采集目录。 |
+| `TRACE ...` | ftrace 文本、trace-cmd 容器或 FuncGraph JSONL；按后缀解压 `.gz`、`.xz`、`.lzma`、`.bz2` 文件。`-` 从标准输入读取未压缩的数据。多个文本输入可按时间合并。 |
+| `--input-format auto/text/raw/uftrace` | 指定主输入格式，默认 `auto`。`uftrace` 文件指 FuncGraph JSONL，不是采集目录。`--compare` 的基线始终自动识别；如需两份都为二进制，先[分别检查](raw-input.cn.md#两边都必须是原始容器时)。 |
 | `--uftrace DIR` | 用补丁版 uftrace 解出目录记录，不能与位置输入混用。 |
 | `--uftrace-bin PATH` | 覆盖 uftrace 可执行文件。默认先找安装包内置版本，再找 PATH。 |
-| `--raw-instance NAME` | 覆盖 [trace-cmd 缓冲区自动选择](raw-input.cn.md#使用方法)；也用于读 Compare 的基线。 |
+| `--raw-instance NAME` | 选择命名的 trace-cmd 缓冲区，也用于 Compare 的基线。用 `--raw-instance=` 忽略配置中的名称，[恢复自动选择](raw-input.cn.md#选择记录缓冲区)。 |
 | `--config FILE` | 指定 INI；否则依次查当前目录的 `funcgraph.ini` 和 `~/.config/funcgraph/config.ini`。 |
 | `--preset NAME` | 加载 INI 的 `[preset NAME]`；显式命令参数优先于预设值。 |
 | `--no-config` | 不加载任何配置文件。 |
@@ -131,7 +148,7 @@
 | `--enable-fold` | 在 Text 中折叠匹配成对的调用。 |
 | `--filter` | 启用交互式筛选（包括 CPU、PID、事件类型等）；不缩小报告数据。 |
 | `--compare BASE_TRACE` | 用已有基线文件生成函数级 Compare。 |
-| `--export FILE.json/FILE.csv` | 同时导出分析；JSON 含多类指标，CSV 是每函数统计。 |
+| `--export FILE.json/FILE.csv` | 导出分析；JSON 含多类指标，CSV 是每函数统计。与 `--compare` 并用时只导出 Current，不导出差值。[使用前核对两个输出](examples.cn.md#核对对比与导出是否都成功)。 |
 | `--no-text-view` | 不生成逐行 Text；需要 Timeline 或 Compare。通常也跳过源码解析。 |
 | `--text-view` | 即使配置或预设关闭了 Text，也保留 Text；通过 `fgreport … --` 可传入。 |
 | `--keep-source` | 与 `--timeline --no-text-view` 一起保留解析出的 Timeline 源码和内联信息。 |
@@ -139,30 +156,33 @@
 
 | 生成前筛选 | 作用 |
 | --- | --- |
-| `--pid PID[,PID]` | 按 PID 留下指定任务。 |
+| `--pid PID[,PID]` | 按 PID 保留指定任务；分析 trace-cmd 调度记录时，见[按 PID 裁剪时保留等待证据](raw-input.cn.md#按-pid-裁剪时保留等待证据)。 |
 | `--comm RE[,RE]` | 按任务名 `comm` 的正则表达式选任务。 |
 | `--cpu N[,N]` | 按 CPU 选择调用树的入口；为保留完整调用树，后续迁移到其他 CPU 的子调用或退出行也可能保留。 |
-| `--time-range START:END` | 按调用起点选区间。可用绝对秒数或相对首个时间戳的偏移，如 `+2ms:+5ms`；任一端可留空。 |
-| `--initial-timeline-range START:END` / `--initial-timeline-range fit` | 打开报告时直接进入 Timeline。可指定绝对时间戳（如 `1200ns:2600ns`），或用 `fit` 查看概览。不裁剪事件，需要 `--timeline`。 |
+| `--time-range START:END` | 按调用树根的入口时间保留整棵树，不按重叠裁切。可用绝对秒数或相对输入首个时间戳的偏移，如 `+2ms:+5ms`；任一端可留空。[没有入口时间戳的根调用](examples.cn.md#没有时间戳时为什么裁不动)不因这个选项被排除。 |
+| `--graph RE[,RE]` | 保留匹配函数为根的调用树。 |
+| `--notrace RE[,RE]` | 排除匹配函数为根的调用树。 |
+
+生成前筛选适用于 ftrace 文本和解码后的 trace-cmd 输入，不支持 uftrace 目录或 JSONL；Compare 使用相同条件筛选两侧。被裁掉的记录不能通过浏览器清除筛选来恢复。先看[筛选与裁剪的对照示例](examples.cn.md#选择搜索筛选还是裁剪)，再决定是否生成一个较小的报告。
+
+| 初始视图（不裁剪报告） | 作用 |
+| --- | --- |
+| `--initial-timeline-range START:END` / `--initial-timeline-range fit` | 打开报告时直接进入 Timeline。用共同记录时钟的两个绝对时间戳（如 `1200ns:2600ns`），或用 `fit` 查看概览；无共同绝对时钟时，指定区间会提示并退回概览。不裁剪事件，需要 `--timeline`。见[初始视野示例](examples.cn.md#让报告打开时停在指定区间)。 |
 | `--initial-timeline-color context/function/cpu` | 设置 Timeline 打开时的切片配色，可在浏览器中切换，不裁剪事件。未指定，或选择 CPU 但缺少 CPU 数据时，使用 Context。需要 `--timeline`。 |
 | `--initial-timeline-cpu N` | 打开 Timeline 时只显示在 CPU N 进入的调用和在 CPU N 切出的等待。可在 Timeline 的 **Tools** 中切回 **All CPUs**。与 `--cpu` 不同，此选项不裁剪数据。需要 `--timeline`。 |
 | `--initial-timeline-depth N` | 打开 Timeline 时显示深度不超过 N 的调用（根调用深度为 0）。更深的调用仍保留，等待段继续显示。可在 Timeline 的 **Tools** 中切回 **All levels**。需要 `--timeline`。 |
 | `--initial-raw-call CPU:OFFSET` | 打开 Timeline 时选中 trace-cmd 中指定入口记录对应的调用。KernelShark 的 **Open with selected call** 会自动填写此参数。需要 `--timeline` 和一份 trace-cmd 容器；不改变初始缩放，记录不存在时也不会匹配同名调用。 |
 | `--initial-raw-wait OUT,IN,WAKE,PHASE` | KernelShark 的 **Open with selected wait phase** 会自动填写此参数。依次传入切出、切入和唤醒记录的 `CPU:OFFSET`，没有唤醒记录时用 `-`。`PHASE` 为 `off-cpu`（唤醒前；未记录唤醒时为整段等待）或 `runnable`（唤醒至重新运行）。需要 `--timeline` 和一份 trace-cmd 容器；不会用其他等待替代缺失或已过滤的记录。 |
-| `--graph RE[,RE]` | 保留匹配函数为根的调用树。 |
-| `--notrace RE[,RE]` | 排除匹配函数为根的调用树。 |
-
-生成前筛选适用于 ftrace 文本和解码后的 trace-cmd 输入，不支持 uftrace 目录或 JSONL；Compare 使用相同条件筛选两侧。被裁掉的记录不能通过浏览器清除筛选来恢复。只想看看某个 CPU 或事件时，优先用 Text 下拉筛选。
 
 | 源码、符号与类型 | 作用与默认值 |
 | --- | --- |
 | `--vmlinux FILE` | 匹配采集内核的 ELF，用于内核源码、链接和默认 BTF；普通重放可以不提供。 |
 | `--kernel-src DIR` | 本地内核源码树根目录。 |
-| `--user-src DIR` | 用户态记录对应的本地源码根目录。 |
+| `--user-src DIR` | 用户态记录对应的本地源码根目录。[按记录中的路径选择](uftrace.cn.md#选择用户态源码根目录)；它不会改写绝对路径。 |
 | `--module-dirs DIR ...` | 查找内核 `.ko` 的目录。 |
 | `--module-srcs DIR ...` | 内核模块源码根目录。 |
 | `--auto-search` | 在常见位置自动查找模块目录。 |
-| `--path-prefix PREFIX ...` | 处理编译机的路径前缀，使记录中的源码路径能对应本地文件。 |
+| `--path-prefix PREFIX ...` | 去掉内核或模块源码的编译路径前缀。不重映射 uftrace 用户态源码路径。 |
 | `--entry-offset N` | 函数入口加指定字节偏移；默认 0，用于匹配插桩后的入口地址。 |
 | `--fast` | 使用 `fastfaddr2line` 实现解析 `vmlinux`；需要 `pyelftools`。 |
 | `--use-external` | 强制用内核树的外部 `faddr2line`；和 `--fast` 同时指定时以后者为准。 |

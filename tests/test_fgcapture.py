@@ -3,7 +3,10 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -72,6 +75,8 @@ class RawCaptureTest(unittest.TestCase):
                 self.assertRegex(command[3], r'^funcgraph-[a-f0-9]{16}$')
                 Path(command[-1]).write_bytes(payload)
                 return extractor_status
+            if isinstance(workload_status, capture.CaptureInterrupted):
+                raise workload_status
             return workload_status
 
         original = Path.write_text
@@ -90,12 +95,23 @@ class RawCaptureTest(unittest.TestCase):
         return result, operations
 
     def test_success_preserves_workload_status_and_arguments(self):
-        result, operations = self.run_capture('--', '/bin/example', 'argument; not a shell', workload_status=7)
+        with contextlib.redirect_stderr(io.StringIO()) as terminal:
+            result, operations = self.run_capture('--', '/bin/example', 'argument; not a shell', workload_status=7)
         self.assertEqual(result, 7)
         self.assertEqual(operations[0], ['/bin/example', 'argument; not a shell'])
         self.assertEqual(self.output.read_bytes(), MAGIC + b'test')
+        self.assertIn('workload exited with status 7; trace saved', terminal.getvalue())
         self.assertEqual(self.run_capture('-d', '.5'), (1, []))
         self.assertEqual(self.output.read_bytes(), MAGIC + b'test')
+
+    def test_interrupted_workload_does_not_extract_or_publish_raw_recording(self):
+        interrupted = capture.CaptureInterrupted(signal.SIGINT)
+        with contextlib.redirect_stderr(io.StringIO()) as terminal:
+            result, operations = self.run_capture('-d', '.5', workload_status=interrupted)
+        self.assertEqual(result, 130)
+        self.assertEqual(operations, [['sleep', '.5']])
+        self.assertFalse(self.output.exists())
+        self.assertIn('interrupted; raw output was not published', terminal.getvalue())
 
     def test_extractor_failure_and_invalid_magic_are_not_published(self):
         for options in [{'extractor_status': 1}, {'payload': b'not a trace.dat file'}]:
@@ -104,6 +120,62 @@ class RawCaptureTest(unittest.TestCase):
                 self.assertEqual(operations[0], ['sleep', '.5'])
                 self.assertEqual(result, 1)
                 self.assertFalse(self.output.exists())
+
+    def test_documented_raw_retry_distinguishes_saved_output_from_capture_status(self):
+        root = Path(helpers.ROOT)
+        (english,), (chinese,) = [[block for block in helpers.shell_blocks(root / 'docs' / filename)
+                                  if 'fg-raw-retry.XXXXXX' in block]
+                            for filename in ('capture.md', 'capture.cn.md')]
+        self.assertEqual(english, chinese)
+        older = self.root / 'retry.dat'
+        older.write_bytes(b'older recording')
+        shim = '''
+sudo() {
+    if [[ $# != 7 || $1 != "$FG_TEST_LAUNCHER" || $2 != --raw || $3 != -o ||
+          $5 != -- || $6 != sleep || $7 != 2 || -e $4 ]]; then
+        return 99
+    fi
+    cat -- "$FG_TEST_LOG"
+    if [ -f "$FG_TEST_TRACE" ]; then
+        cp -- "$FG_TEST_TRACE" "$4"
+    fi
+    return "$FG_TEST_STATUS"
+}
+'''
+        for options, status, message, saved in (
+            ({'workload_status': 7}, 7, 'workload exited with status 7; trace saved', True),
+            ({'extractor_status': 1}, 1, 'trace-cmd exited with status 1', False),
+            ({'workload_status': capture.CaptureInterrupted(signal.SIGINT)}, 130,
+             'interrupted; raw output was not published', False),
+        ):
+            with self.subTest(status=status):
+                self.output.unlink(missing_ok=True)
+                with contextlib.redirect_stderr(io.StringIO()) as terminal:
+                    result, _ = self.run_capture('--', 'sleep', '2', **options)
+                self.assertEqual(result, status)
+                log = self.root / 'fixture.log'
+                log.write_text(terminal.getvalue())
+                environment = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                                   TMPDIR=str(self.root), FG_TEST_LAUNCHER=str(root / 'fgcapture'),
+                                   FG_TEST_LOG=str(log), FG_TEST_TRACE=str(self.output), FG_TEST_STATUS=str(result))
+                process = subprocess.run(['bash', '-eu', '-c', shim + english], cwd=self.root, env=environment,
+                                         text=True, capture_output=True, timeout=10)
+                self.assertEqual(process.returncode, status, process.stderr)
+                status_line, log_line, *messages, outcome = process.stdout.splitlines()
+                self.assertEqual(status_line, f'Capture exit status: {status}')
+                self.assertIn(message, '\n'.join(messages))
+                label, separator, path = outcome.partition(': ')
+                self.assertEqual((label, separator), ('Saved recording' if saved else 'No recording published at', ': '))
+                recording = Path(path)
+                self.assertEqual(recording.parent.parent, self.root)
+                self.assertEqual(recording.name, 'retry.dat')
+                self.assertEqual(log_line, f'Log: {recording.parent / "capture.log"}')
+                self.assertEqual((recording.parent / 'capture.log').read_text(), log.read_text())
+                if saved:
+                    self.assertEqual(recording.read_bytes(), self.output.read_bytes())
+                else:
+                    self.assertFalse(recording.exists())
+                self.assertEqual(older.read_bytes(), b'older recording')
 
 
 class RawDesktopCaptureTest(unittest.TestCase):
@@ -265,14 +337,16 @@ fi
             path.write_text(content)
             path.chmod(0o755)
 
+    def capture_environment(self):
+        return dict(os.environ, FG_TRACEFS=str(self.tracefs),
+                    FG_CAPTURE_LOCK=str(self.root / 'lock'),
+                    FG_TRACE_READS=str(self.trace_reads),
+                    PATH=str(self.binary) + os.pathsep + os.environ['PATH'])
+
     def run_capture(self, *arguments):
         self.trace_reads.write_text('')
-        environment = dict(os.environ, FG_TRACEFS=str(self.tracefs),
-                           FG_CAPTURE_LOCK=str(self.root / 'lock'),
-                           FG_TRACE_READS=str(self.trace_reads),
-                           PATH=str(self.binary) + ':' + os.environ['PATH'])
         return subprocess.run(['bash', SCRIPT, '-o', str(self.output), '-d', '0', *arguments],
-                              env=environment, text=True, capture_output=True, timeout=10)
+                              env=self.capture_environment(), text=True, capture_output=True, timeout=10)
 
     def assert_restored(self):
         for name, expected in self.values.items():
@@ -288,6 +362,61 @@ fi
         self.assertEqual(shlex.split(command), ['fgreport', str(self.output)])
         self.assertEqual(self.trace_reads.read_text().splitlines(), ['read'])
         self.assert_restored()
+
+    @unittest.skipUnless(shutil.which('grep'), 'needs grep')
+    def test_documented_loss_check_distinguishes_capture_stats_from_report_markers(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in helpers.shell_blocks(root / 'docs' / name)
+                    if block.startswith("grep -nF -- 'fgcapture: WARNING: events were lost'")]
+                   for name in ('capture.md', 'capture.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        log_check, marker_check = map(shlex.split, recipe.splitlines())
+        log = self.root / 'capture.log'
+        payload = self.root / 'retained.txt'
+        report = self.root / 'retained.html'
+        stats = self.tracefs / 'per_cpu/cpu0/stats'
+        stats.write_text('overrun: 17\n', encoding='utf-8')
+        (self.binary / 'cat').unlink()
+
+        def check(command):
+            return subprocess.run(command, cwd=self.root, capture_output=True, text=True, timeout=5)
+
+        for marker in ('', '  CPU:0 [LOST ? EVENTS]\n', 'CPU:0 [LOST 7 EVENTS]\n'):
+            with self.subTest(marker=marker):
+                payload.write_text('# tracer: function_graph\n' + marker +
+                                   '1.000000 | 0) worker-42 |  3.000 us |  work();\n', encoding='utf-8')
+                captured = self.run_capture('--', 'bash', '-c', 'cat -- "$1" > "$FG_TRACEFS/trace"',
+                                            'bash', str(payload))
+                self.assertEqual(captured.returncode, 0, captured.stdout + captured.stderr)
+                log.write_text(captured.stdout + captured.stderr, encoding='utf-8')
+                warning = check(log_check)
+                self.assertEqual(warning.returncode, 0, warning.stderr)
+                self.assertIn(f'LOST markers: {int(bool(marker))}, ring buffer overruns: 17', warning.stdout)
+
+                saved = check(marker_check)
+                self.assertEqual(saved.returncode, 0 if marker else 1, saved.stderr)
+                observed = re.fullmatch(r'(\d+):[ ]*(CPU:.*)\n', saved.stdout) if marker else None
+                if marker:
+                    self.assertIsNotNone(observed)
+                    self.assertEqual(observed[2], marker.strip())
+                else:
+                    self.assertEqual(saved.stdout, '')
+
+                generated = check([sys.executable, str(root / 'funcgraph.py'), '--no-config', '--timeline',
+                                   '--output', str(report), str(self.output)])
+                self.assertEqual(generated.returncode, 0, generated.stdout + generated.stderr)
+                model = helpers.json_script(report.read_text(encoding='utf-8'), 'tlData')
+                self.assertEqual(model['n'], 1)
+                if marker:
+                    self.assertEqual(model['lost'], [[0, None if '?' in marker else 7, int(observed[1])]])
+                else:
+                    self.assertEqual(model['lost'], [])
+
+        self.output.unlink()
+        missing = check(marker_check)
+        self.assertGreater(missing.returncode, 1)
+        self.assertTrue(missing.stderr)
 
     def test_default_and_explicit_args_need_no_scope_or_probe(self):
         for arguments in ((), ('--args',)):
@@ -399,6 +528,44 @@ fi
     def test_command_restores_existing_function_fork_option(self):
         result = self.run_capture('--no-args', '--', '/bin/true')
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_restored()
+
+    def test_documented_text_capture_reports_workload_failure_separately(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in helpers.shell_blocks(root / 'docs' / filename)
+                    if 'fg-capture-status.XXXXXX' in block] for filename in ('capture.cn.md', 'capture.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        environment = self.capture_environment()
+        environment['PATH'] = str(root) + os.pathsep + environment['PATH']
+        environment['TMPDIR'] = str(self.root)
+        shim = 'sudo() { "$@"; }\n'
+        result = subprocess.run(['bash', '-eu', '-c', shim + recipe], cwd=self.root, env=environment,
+                                text=True, capture_output=True, check=True, timeout=10)
+        status, location, *messages = result.stdout.splitlines()
+        self.assertEqual(status, 'Capture exit status: 0')
+        label, separator, path = location.partition(': ')
+        self.assertEqual((label, separator), ('Output directory', ': '))
+        output = Path(path)
+        self.assertEqual(output.parent, self.root)
+        self.assertIn('fgcapture: command exited with 7', messages)
+        self.assertIn('capture args=0', (output / 'kernel.txt').read_text())
+        self.assertEqual((output / 'capture.log').read_text().splitlines(), messages)
+        self.assert_restored()
+
+    def test_text_read_failure_can_leave_partial_output_at_existing_path(self):
+        (self.binary / 'cat').write_text('''#!/bin/bash
+if [[ $# -eq 1 && $1 == "$FG_TRACEFS/trace" ]]; then
+    printf 'partial capture\\n'
+    exit 1
+fi
+exec /bin/cat "$@"
+''')
+        self.output.write_text('older recording\n')
+        result = self.run_capture()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'cannot write {self.output}', result.stderr)
+        self.assertEqual(self.output.read_text(), 'partial capture\n')
         self.assert_restored()
 
     def test_active_capture_is_refused_without_changing_settings(self):

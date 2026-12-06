@@ -13,10 +13,10 @@
 - [ ] 更新两个样例 HTML、版本徽标和截图，保留真实 trace、参数、源码及内核版本对应关系。
 - [ ] 核对依赖 pin 和补丁；本地测试、打包、仓库外安装验证通过，记录所有 skip 的原因。
 - [ ] 明确暂存文件，写详细提交日志；先 push `master`，记录发布提交 SHA。
-- [ ] 等待该 SHA 的全部 CI 检查和 `pages` job 成功，逐文件验收线上 Pages。
+- [ ] 等待该 SHA 的全部 CI 检查和 `pages` job 成功，核对桌面包产物并逐文件验收线上 Pages。
 - [ ] 只为这个已验证的提交创建 annotated tag，再单独 push 标签。
 - [ ] 等待标签的完整 Release 流水线成功；确认版本、draft/prerelease/latest 状态及七个附件。
-- [ ] 下载实际发布的附件，核对 SHA-256、双架构内置 uftrace 清单及对应源码，再隔离试装。
+- [ ] 下载实际发布的附件，核对 SHA-256、双架构内置 uftrace 清单及对应源码，再隔离试装并复验桌面包。
 - [ ] 记录时间、标签、提交、Actions 运行 ID、测试与跳过项、附件和 Pages 验收结果，再宣布完成。
 
 **默认顺序：准备 → 本地验证 → push master → CI / Pages 验收 → push tag → Release 验收 → 留档。**
@@ -148,6 +148,10 @@ Python 3.12 的包和校验文件保存为 Actions artifact：`python-dist`。
 libmcount 库**，不是仅附一个下载链接。标签为 `py3-none-linux_ARCH`，不是 manylinux；
 glibc 和其他操作系统共享库仍由系统提供。依赖锁固定的是仓库提交，不是 apt 软件包版本。
 
+x86_64 wheel 加入同一次 CI 生成并校验过的桌面运行时（构建时通过 `FG_DESKTOP_PACKAGE`
+指定解压目录）。aarch64 和通用 wheel 不含桌面程序。x86_64 wheel 和独立桌面包仍以共享库
+分发插件，Qt 随包提供。trace 库、zlib、zstd 和 JSON-C 静态链接进 `libkshark.so`；开窗仍使用主机的 glibc、C++ 运行时和图形栈。
+
 在支持的 Linux 主机上，完成上述 Python-only 验证后，可复现本机原生包构建。
 构建脚本不会覆盖已存在的原生输出目录：
 复用缓存前还应核对上游 pin 和补丁清单；旧前缀失配时重新构建，不绕过一致性检查。
@@ -205,17 +209,40 @@ git push origin master
 在 Actions 网页选中 `head_sha` 等于 `release_commit` 的分支 CI；使用 `gh` 时可先列出运行：
 
 ```bash
-gh run list --workflow ci.yml --branch master --limit 5
+gh run list --workflow ci.yml --branch master --event push --commit "$release_commit"
 ```
 
 找到实际运行 ID，执行 `gh run watch RUN_ID --exit-status`，或在网页等待。
 必须包括 Python 3.8 / 3.12、raw、双架构 uftrace、两种 Python 的安装包检查、`pages-artifact` 和 `pages`，
 全部成功才继续。手动触发 CI 不会部署 Pages；也不能借用其他 SHA 的绿色记录。
 
+### 打标签前验收桌面包
+
+在这次 `master` CI 中，两种安装方式都要实际开窗验收。`--check-launch` 只检查启动文件，不能代替开窗测试。
+
+| 产物 | 要通过的实际检查 |
+| --- | --- |
+| 独立桌面包（`desktop-linux_x86_64-dist`） | `raw` job 的 **Open the portable desktop archive without system Qt** 会从解压到新路径的包打开录制，验证 `.so` 插件加载，并用静态解码器生成 HTML。还会检查安装**通用 wheel** 后，`fgreport` 未注册时提示如何注册；运行 `./start --app --install-desktop` 后，可从包外打开录制。 |
+| 含桌面程序的 wheel（`native-linux_x86_64-dist`） | **Open a recording directly from the installed wheel without system Qt** 验证无需注册或 `--checkout`，直接运行 `fgreport kernelshark` 就能用 wheel 自带的 Qt 和 `.so` 插件打开录制，也能不借助编译器生成 HTML。 |
+
+两项检查都在未安装系统 Qt 和共享 trace 库的环境中运行。确认两项产物都存在，再打标签。
+
+把 `RUN_ID` 换成本次已验收的分支 CI 运行 ID。保存该产物，发布后还要逐字节比对。如果用网页下载 Artifacts，将外层 ZIP 解压到新的 `desktop_ci_dir`，再执行最后一行。
+
+```bash
+ci_run_id=RUN_ID
+desktop_ci_dir="$(mktemp -d)"
+gh run download "$ci_run_id" --name desktop-linux_x86_64-dist --dir "$desktop_ci_dir" &&
+    (cd "$desktop_ci_dir" && sha256sum --check --strict SHA256SUMS-desktop-linux_x86_64)
+```
+
+预期看到 `FuncGraph-Desktop-Preview-linux-x86_64.tar.gz: OK`。找不到产物、已过期或校验失败时先停，不要拿本地包或另一条 CI 的包替代。Release 会把桌面包校验值合并到 `SHA256SUMS`，不会单独发布 `SHA256SUMS-desktop-linux_x86_64`。
+
 ### 验收实际部署的 Pages
 
-以下从该提交暂存站点，并下载线上全部七个文件比较。需要 `curl` 和 SHA-256 工具；
+以下从该提交暂存站点，并下载线上全部八个文件比较。请在 Bash 中执行，需要 Python 3、`curl` 和 SHA-256 工具；
 `sample_text.png` 在线上是根目录文件，不是仓库内的 `samples/sample_text.png` 路径。
+`site/build.sh` 会用 `sample_io.txt`（Base）和 `sample_io_slow.txt`（Current）生成 `sample_compare.html`，不需要已安装的 FuncGraph、内核镜像或解码器。对比样例不写入构建机信息，以便逐字节核对；不需要单独提交生成文件。
 
 ```bash
 (
@@ -225,17 +252,18 @@ site_dir="$(mktemp -d)"
 site_url="https://pengdonglin137.github.io/FuncGraph"
 bash site/build.sh "$site_dir/expected"
 mkdir -p "$site_dir/online"
-for page_file in index.html sample.html sample_mixed.html sample.png sample_mixed.png sample_text.png .nojekyll; do
+page_files=(index.html sample.html sample_mixed.html sample_compare.html sample.png sample_mixed.png sample_text.png .nojekyll)
+for page_file in "${page_files[@]}"; do
     curl --fail --show-error --silent --location --retry 3 -H 'Cache-Control: no-cache' \
         "$site_url/$page_file" --output "$site_dir/online/$page_file"
     cmp "$site_dir/expected/$page_file" "$site_dir/online/$page_file"
 done
-(cd "$site_dir/online" && sha256sum -- index.html sample.html sample_mixed.html sample.png sample_mixed.png sample_text.png .nojekyll)
+(cd "$site_dir/online" && sha256sum -- "${page_files[@]}")
 )
 ```
 
 不一致时先核对部署提交与缓存，等待传播后重新验证，不通过移动标签或删减样例绕过。
-保留比较结果和哈希清单。确认全部通过后，只给刚验证的提交打标签：
+保留比较结果和哈希清单。确认桌面包和 Pages 都通过后，只给刚验证的提交打标签：
 
 ```bash
 test "$(git rev-parse HEAD)" = "$release_commit"
@@ -269,7 +297,7 @@ gh run list --workflow release.yml --limit 5
 再检查 Releases 页面：标签正确、已发布而非 draft、正式版/预发布状态正确，
 并且有以下七个附件：
 
-- `funcgraph-<版本>-py3-none-linux_x86_64.whl`：内含采集程序的 Linux x86_64 包。
+- `funcgraph-<版本>-py3-none-linux_x86_64.whl`：内含补丁版 uftrace、KernelShark、共享插件、Qt 和静态 raw 解码器。确认 wheel 在未注册桌面包、未安装系统 Qt 时能通过开窗测试。
 - `funcgraph-<版本>-py3-none-linux_aarch64.whl`：内含采集程序的 Linux ARM64 包。
 - `funcgraph-<版本>-py3-none-any.whl`：不含原生程序的 Python wheel。
 - `funcgraph-<版本>.tar.gz`：源码发布包，不是 GitHub 自动附加的源码快照。
@@ -316,6 +344,24 @@ env -u FG_UFTRACE -u FG_UFTRACE_PREFIX "$download_dir/venv/bin/fguftrace" --vers
 `releases/latest` 也可核对对应状态，无需为了读公开结果配置 PAT。遇到 403 / 429 限流应
 按 `X-RateLimit-Reset` / `Retry-After` 等待或查网页；不要高频轮询，也不要把限流误报成构建失败。
 
+### 复验下载的桌面包
+
+使用已通过 `SHA256SUMS` 校验的 Release 附件。以下命令使用同一个会话里的 `workspace`、`download_dir` 和标签前保存的 `desktop_ci_dir`。先比对文件，再解压到新位置。最后一步请在兼容的 Ubuntu 24.04 x86_64 环境中以普通用户运行，需要 Python 3、`xvfb-run`、`xauth` 和可用的 OpenGL 运行时。不要在装了系统 Qt 的机器上把这次复验记成「无系统 Qt」测试；该证据来自前面的 CI 步骤。
+
+```bash
+(
+    set -eu
+    archive=FuncGraph-Desktop-Preview-linux-x86_64.tar.gz
+    cmp -- "$desktop_ci_dir/$archive" "$download_dir/$archive"
+    desktop_verify="$(mktemp -d)"
+    tar -xzf "$download_dir/$archive" -C "$desktop_verify"
+    xvfb-run -a python3 "$workspace/tests/smoke_desktop_archive.py" \
+        "$desktop_verify/FuncGraph-Desktop-Preview" "$workspace/trace-cat-hostname-all-options.dat"
+)
+```
+
+`cmp` 无输出且成功退出表示附件与该 CI 产物一致；测试最后打印 `PASS:` 表示两个入口都能打开记录、插件已加载且无界面转换成功。没有合适的图形运行环境时，记录实际完成的字节比对，不把下载包的启动复验标为通过。可把测试首个报错对照[桌面启动排查](../integrations/kernelshark/preview-guide.md#启动失败时先看哪里)。
+
 ### 用户安装与使用
 
 安装方式是下载 Release 附件后通过本地路径执行 `pip install`，如上述命令；
@@ -343,7 +389,7 @@ env -u FG_UFTRACE -u FG_UFTRACE_PREFIX "$download_dir/venv/bin/fguftrace" --vers
 
 ## 6. 常见问题与处理
 
-sample 更新走分支 CI，不依赖版本标签。只有共享检查**全部通过**（包括 native raw 构建和打包），Pages 才会部署；不能仅凭 Python 测试通过判断更新成功。raw 构建失败时，Pages 会跳过，继续提供上一次成功部署的 sample 和截图。应检查失败 job，源码问题需要提交并推送修复，再核实新 push 对应的 `pages` job 和线上文件。重跑旧提交不会包含后续修复；手动 `workflow_dispatch` 运行 CI 也不会部署 Pages。请将线上 `sample.html`、`sample.png`、`sample_text.png`、`sample_mixed.html`、`sample_mixed.png` 与实际部署提交里的文件比较，不要把刷新浏览器当作部署验收。
+sample 更新走分支 CI，不依赖版本标签。只有共享检查**全部通过**（包括 native raw 构建和打包），Pages 才会部署；不能仅凭 Python 测试通过判断更新成功。raw 构建失败时，Pages 会跳过，继续提供上一次成功部署的 sample 和截图。应检查失败 job，源码问题需要提交并推送修复，再核实新 push 对应的 `pages` job 和线上文件。重跑旧提交不会包含后续修复；手动 `workflow_dispatch` 运行 CI 也不会部署 Pages。请从实际部署的提交暂存站点，再与线上文件比较，包括构建生成的 `sample_compare.html`；不要把刷新浏览器当作部署验收。
 
 | 现象 | 原因与处理 |
 | --- | --- |
@@ -351,7 +397,7 @@ sample 更新走分支 CI，不依赖版本标签。只有共享检查**全部�
 | `master` CI 通过，但没有 Release | 普通分支 push 不发布；检查匹配标签是否已推送到 `origin`，以及标签的 `release` 运行状态。 |
 | `check-tag` 失败 | 检查标签提交里的 `APP_VERSION` 是否与标签严格一致，以及版本格式是否支持。 |
 | 测试、构建或资源检查失败 | 查看具体 job 日志；源码目录能运行不代表安装包包含了所有文件。 |
-| artifact、校验或发布权限出错 | 检查 `build`/`publish` 日志、`python-dist` 和两份 `native-linux_ARCH-dist` artifact 及仓库/组织 Actions 策略；发布 job 需要 `contents: write`。 |
+| artifact、校验或发布权限出错 | 确认 `check-tag` 选中了正确的 CI 运行；检查 `publish` 日志、`python-dist`、两份 `native-linux_ARCH-dist` 和 `desktop-linux_x86_64-dist`。权限问题再查仓库或组织 Actions 策略；`publish` 需要 `contents: write`。 |
 | 原生程序缺少共享库，或 wheel 不受支持 | 安装文档列出的系统运行库，选择正确架构和兼容的 Linux/glibc 主机；不能将平台 wheel 改名为通用包或 manylinux。 |
 | runner、网络或服务临时失败 | 确认尚未创建 Release 后，在 Actions 选择 Re-run failed jobs 或 Re-run all jobs。 |
 | 必须修改源码或工作流才能修复 | 重跑仍使用原标签提交，不会使用后来修改的 `master`；提交修复、选择新版本和标签，重新发布。 |

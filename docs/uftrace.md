@@ -1,5 +1,168 @@
 # User / kernel tracing with uftrace
 
+中文：[uftrace.cn.md](uftrace.cn.md)。
+
+## Open a recording you already have
+
+Neither route needs root, the original workload executable, or a matching `vmlinux` to show the recorded calls and timings. If you have not recorded anything yet, start with the [capture guide](capture.md#quick-start).
+
+**I have a recording directory (`capture.data`).** Keep the entire directory, not just its `task.txt` or one task's `.dat` file. Install a [patched uftrace exporter](#install-and-select-the-recorder) on the analysis machine, then run:
+
+```bash
+funcgraph --no-config --timeline --filter --output capture.html --uftrace "capture.data"
+```
+
+**I have a FuncGraph JSONL export (`capture.jsonl`).** Pass it as a file, without `--uftrace`. No uftrace executable is required on the analysis machine. You can try this with the [included export](../samples/sample_mixed.jsonl) by replacing `capture.jsonl` with its path:
+
+```bash
+funcgraph --no-config --timeline --filter --input-format uftrace --output capture.html "capture.jsonl"
+```
+
+If `capture.html` already exists, choose a new output name. After the command succeeds, open the new report, select **Timeline**, and click a call to inspect its duration and any recorded arguments or return value. A user-only recording has no kernel call tree. Both commands ignore local configuration. Once the input opens, see how to [add source code](#generate-a-report).
+
+### If import fails
+
+If collection was interrupted or you only found `<output>.fgcapture/`, first [check whether the recording directory was saved](capture.md#recover-what-remains-after-a-uftrace-interruption).
+
+- **`uftrace is unavailable`:** Install the wheel for the analysis machine's architecture or add `--uftrace-bin /path/to/uftrace` to the directory command. The universal wheel does not bundle the exporter.
+- **The directory export fails or uftrace rejects `--fgraph`:** Check that you passed the full recording directory and are using FuncGraph's patched build. The usual upstream dump output is not the FuncGraph JSONL format. If the analysis machine cannot run the exporter, [export and transfer the JSONL](#move-a-recording-to-a-machine-without-uftrace) instead.
+- **`expected a funcgraph.uftrace.v1 stream header` or `missing complete uftrace export footer`:** A `.jsonl` extension alone does not make an input compatible. For a wrong format, use the FuncGraph exporter; for an incomplete file, re-export from the original directory or copy the complete file again.
+
+## Move a recording to a machine without uftrace
+
+**1. Export on a machine that has FuncGraph's patched uftrace.** Run this from the directory containing `capture.data`. If the output filenames already exist, replace `capture.jsonl` with a fresh name throughout both steps:
+
+```bash
+fguftrace dump --fgraph --srcline -d capture.data > capture.jsonl.part &&
+    mv -- capture.jsonl.part capture.jsonl &&
+    sha256sum -- capture.jsonl > capture.jsonl.sha256
+```
+
+Only transfer files if the command succeeds. Keep the original `capture.data` so you can export again; do not copy the `.part` file.
+
+**2. Verify and import on the analysis machine.** Copy **both** `capture.jsonl` and `capture.jsonl.sha256` into a fresh directory, keeping their names. The universal FuncGraph wheel is enough; no uftrace is needed. Run this in Bash from that directory:
+
+```bash
+(
+  set -o pipefail
+  if ! sha256sum -- capture.jsonl | cmp -s -- - capture.jsonl.sha256; then
+    printf '%s\n' 'Checksum does not match capture.jsonl' >&2
+    exit 1
+  fi
+  printf '%s\n' 'capture.jsonl: OK'
+  fgreport -P -o capture.html capture.jsonl -- --no-config --input-format uftrace
+)
+```
+
+- **Checksum fails:** Check that you kept the original filenames, then recopy both files from the same successful export. Do not regenerate the checksum on the analysis machine to make the check pass.
+- **Checksum passes, but import reports `missing complete uftrace export footer`:** The bytes match, but the JSONL stream is incomplete. Re-export from `capture.data` and transfer the new pair.
+- **Import succeeds:** Open the new `capture.html` and confirm an expected task and call in **Timeline**. A matching checksum does not tell you whether the recording captured the events you need.
+
+JSONL may include recorded arguments, return values, addresses and paths. Review it before sharing. It carries available file and line positions, not the source files themselves. For source excerpts, bring the matching source tree and [choose the user-source root](#choose-the-user-source-root).
+
+## Compare two uftrace recording directories
+
+Suppose `before.data` is the **Base** and `after.data` is the **Current** recording. `-c` accepts one baseline **file**; passing `before.data` can report `--compare file 'before.data' does not exist` even when the directory exists. From the parent of both recording directories, export the baseline on a machine with patched uftrace. Use fresh output filenames if these already exist:
+
+```bash
+fguftrace dump --fgraph --srcline -d before.data > before.jsonl.part &&
+    mv -- before.jsonl.part before.jsonl
+```
+
+After the export succeeds, you can read the Current directory directly if you're analyzing on that machine:
+
+```bash
+fgreport -P -c before.jsonl --uftrace after.data -o compare-local.html -- --no-config
+```
+
+If the analysis machine doesn't have uftrace, export `after.data` to `after.jsonl` the same way, then [verify and transfer both JSONL files](#move-a-recording-to-a-machine-without-uftrace). On the analysis machine with just the universal wheel, pass the Current file as a positional argument, not with `--uftrace`:
+
+```bash
+fgreport -P -c before.jsonl after.jsonl -o compare-offline.html -- --no-config
+```
+
+In **Compare**, confirm the **Base → Current** order, then search for a function you expect in both runs and check **Calls**. Compare summarizes the entire recording by function; search only filters table rows. When either input is an uftrace directory or JSONL, generation-time filters such as `--pid`, `--graph`, and `--time-range` can't narrow Compare's scope. To compare just one operation, capture that same operation separately in each run instead of treating a filtered table as a recalculation.
+
+## Choose the user-source root
+
+In **Timeline**, select the call and read its **Call stack**. Use the caller's `file:line` to look for source around the call site; the callee's location may show only its entry. If the stack already shows a file and line but no excerpt, use the path **as recorded**, without the `:line` suffix, to choose `--user-src`:
+
+| Path in the report | Where FuncGraph looks |
+| --- | --- |
+| `demo_mixed.c` | `<user-src>/demo_mixed.c`. For the shipped JSONL, use `--user-src samples` from the checkout root. |
+| `samples/demo_mixed.c` | `<user-src>/samples/demo_mixed.c`. If your checkout contains `samples/`, point `--user-src` at the checkout root, not at `samples/`. |
+| `/build/work/samples/demo_mixed.c` | At that absolute path. The file must exist there and resolve inside `--user-src`. Pointing `--user-src` at a relocated tree won't replace `/build/work`. `--path-prefix` does not remap recorded user paths, and symlinks to files outside the source root are not followed for excerpts. |
+
+Use the source revision from the capture. `--user-src` finds a file; it does not verify its revision. If the absolute path isn't available on the analysis machine, generate the report with source on a machine that has the matching tree at that path, then [transfer the report](viewer.md#share-a-report). If you only need recorded timings, omit `--user-src`. If there's no source position at all, changing directories won't help; [check what was recorded](guide.en.md#check-source-and-types) first.
+
+### Verify the user source version
+
+**A correct line number doesn't prove the excerpt came from the recorded build.** `--user-src` reads the supplied file at the recorded position even if that file has since changed. Try this from the checkout root with the shipped JSONL. It edits line 49 only in a temporary copy. You don't need uftrace, a rebuild, or a new recording.
+
+```bash
+(
+  set -eu
+  work=$(mktemp -d "${TMPDIR:-/tmp}/fg-user-source-version.XXXXXX")
+  mkdir -- "$work/recorded" "$work/edited"
+  cp -- samples/demo_mixed.c "$work/recorded/"
+  sed '49s/MSG_DONTWAIT/0/' "$work/recorded/demo_mixed.c" > "$work/edited/demo_mixed.c"
+  (cd "$work/recorded" && sha256sum -- demo_mixed.c) > "$work/source.sha256"
+  (cd "$work/recorded" && sha256sum -c "$work/source.sha256")
+  if (cd "$work/edited" && sha256sum -c "$work/source.sha256"); then
+    printf 'Expected the edited source to fail verification\n' >&2
+    exit 1
+  fi
+  for version in recorded edited; do
+    fgreport -P -o "$work/$version.html" samples/sample_mixed.jsonl -- \
+      --no-config --user-src "$work/$version"
+  done
+  printf 'Reports: %s\n' "$work"
+)
+```
+
+The original sample reports `OK`; the edited copy reports `FAILED` and is used only for the comparison.
+
+1. Open `recorded.html` and `edited.html` from the directory printed after `Reports:`.
+2. In both reports, enter `^receive_frame$` in **Timeline → Find function** and press Enter twice to reach `2 / 2 calls`. Both show `demo_mixed.c:49`.
+3. Scroll within the call details panel to **User call site source** and expand it if collapsed. The highlighted line uses `MSG_DONTWAIT` in the original and `0` in the edited copy.
+
+Swapping the source changes the excerpt, not the recorded calls, arguments, or durations.
+
+For real analysis, ask for the **source snapshot and checksum list from the build**. Keep the recorded relative paths and verify the snapshot before using `--user-src`. A checksum proves the copy matches the list; hashing your current checkout after the fact doesn't link it to the recorded executable. If you can't verify the source version, omit `--user-src` and analyze the recorded calls rather than using mismatched code to explain arguments or branches.
+
+### Make source paths portable before recording
+
+If the source tree will move, record paths relative to its root. This is a build-time choice, not a way to rewrite an existing JSONL export. The following x86_64 Linux example uses GCC and the installed patched `fguftrace`. Run it from the checkout root; it builds outside the source tree and prints the path to the completed export:
+
+```bash
+(
+    set -eu
+    source_root=$(pwd -P)
+    capture_dir=$(mktemp -d)
+    recorder=$(command -v fguftrace)
+    cd "$capture_dir"
+    gcc -pg -g -O0 -fno-omit-frame-pointer \
+        "-fdebug-prefix-map=$source_root=." \
+        -o demo_mixed "$source_root/samples/demo_mixed.c"
+    printf 'FuncGraph demo\n' > demo-input.txt
+    : > demo-output.txt
+    fgcapture --user --uftrace-bin "$recorder" -o capture.data -- \
+        ./demo_mixed demo-input.txt demo-output.txt
+    cmp demo-input.txt demo-output.txt
+    "$recorder" dump --fgraph --srcline -d capture.data > capture.jsonl.part
+    mv -- capture.jsonl.part capture.jsonl
+    printf 'Export: %s/capture.jsonl\n' "$capture_dir"
+)
+```
+
+On the analysis machine, put `capture.jsonl` and the matching `samples/demo_mixed.c` under a new directory, keeping `samples/` in the path. From that directory, generate the report without uftrace or a compiler:
+
+```bash
+fgreport -P -o capture.html capture.jsonl -- --no-config --user-src "$PWD"
+```
+
+In **Timeline**, search for `^receive_frame$` and press Enter twice. The second call should show a caller position ending in `samples/demo_mixed.c:49`, with `MSG_DONTWAIT` in **User call site source**. A leading `./` is fine. If your export still contains an absolute path, use the [absolute-path rule above](#choose-the-user-source-root); changing `--user-src` alone does not remap it. The compiler option does not redact trace payloads or verify that the source revision matches.
+
 ## Implementation status (2026-11-12)
 
 The optional native capture/export foundation is implemented and validated on
@@ -97,7 +260,7 @@ The release's Linux x86_64 / aarch64 wheels include the patched recorder and
 its five libmcount recording libraries. Install the wheel matching your machine;
 `py3-none-any` and the Python source distribution do not contain native binaries.
 The platform wheels are built on Ubuntu 22.04, not tagged as manylinux. On Ubuntu,
-install the runtime prerequisites before using the recorder:
+install the system libraries, [create and activate a virtual environment](../README.md#install), and then install the wheel from the download directory:
 
 ```bash
 sudo apt-get install libtraceevent1 libelf1 libdw1 liblzma5 libstdc++6
@@ -171,10 +334,9 @@ filters and argument/return specifications. There is no need to add a uftrace
 not the raw uftrace option. Kernel recording requires appropriate
 tracefs access and an idle, state-protected experimental environment.
 
-Verify actual saved events, not only an `enable=1` readback:
+After [exporting `capture.jsonl`](#move-a-recording-to-a-machine-without-uftrace), verify actual saved events, not only an `enable=1` readback:
 
 ```bash
-fguftrace dump --fgraph --srcline -d CAPTURE > capture.jsonl
 rg -c '"name"\s*:\s*"sched:sched_(switch|waking|wakeup)"' capture.jsonl
 ```
 
@@ -192,18 +354,13 @@ replacement for the function's entry timestamp. See [CPU coverage](cpu-coverage.
 
 ## Generate a report
 
+Use the [two import commands](#open-a-recording-you-already-have) for the recorded calls alone. Add `--user-src` to resolve user source against the matching checkout, for example:
+
 ```bash
-funcgraph --uftrace CAPTURE \
-    --timeline --enable-fold --filter --user-src "$PWD" --output mixed.html
-fgreport -P --uftrace CAPTURE -- --user-src "$PWD"
-# Or import a saved export, with no uftrace executable needed:
-funcgraph capture.jsonl --timeline --enable-fold --filter --output mixed.html
+fgreport -P -o capture.html --uftrace capture.data -- --no-config --user-src "$PWD"
 ```
 
-The user root above matches fresh checkout-built recordings whose exported path
-is `samples/demo_mixed.c`. The published sample instead stores `demo_mixed.c`
-and still needs `--user-src samples`. Check exported paths before choosing the
-root; see the [complete capture cases](capture.md).
+The example assumes the recorded path is `samples/demo_mixed.c` and you're in the checkout root. For other layouts, [choose `--user-src` from the recorded path](#choose-the-user-source-root).
 
 The directory reader runs the selected patched executable with
 `dump --fgraph --srcline`. For a development build, optionally add
@@ -211,7 +368,8 @@ The directory reader runs the selected patched executable with
 header; `--input-format uftrace` selects it explicitly, including for stdin
 and compressed input. Use one recording or JSONL per report. `--compare BASE`
 accepts JSONL or a legacy trace file; Compare and `--export` group user and
-kernel names separately, even when their symbols have identical spelling.
+kernel names separately, even when their symbols have identical spelling. See the
+[worked comparison and export](examples.md#distinguish-same-named-user-and-kernel-functions).
 
 - **Lifecycle milestones:** when `sched_process_exec` / `sched_process_exit` records exist,
   Timeline's **Exec / exit** panel lists every recorded event in pages of at most 100 rows.
@@ -464,10 +622,7 @@ User CALLSITE events may contain `user_callsite.symbol` with a runtime hexadecim
 contradictions. The event's `name` identifies that caller symbol. This optional
 extension keeps old v1 streams readable and never replaces the original return PC.
 
-```bash
-fguftrace dump --fgraph --srcline -d CAPTURE > capture.jsonl
-# Development equivalent: build/uftrace-x86_64/bin/uftrace dump --fgraph --srcline -d CAPTURE
-```
+[Export the recording with `fguftrace`](#move-a-recording-to-a-machine-without-uftrace). In a source checkout, use the path to your built `uftrace` (for example `build/uftrace-x86_64/bin/uftrace` from the checkout root) in place of `fguftrace`.
 
 This exports JSONL, **not ftrace text**. The first record identifies
 `schema=funcgraph.uftrace.v1`, integer nanosecond timestamps,

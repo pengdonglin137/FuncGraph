@@ -14,6 +14,9 @@ function(BUILD_PLUGIN)
     add_library(${ADD_PLUGIN_NAME} SHARED ${ADD_PLUGIN_SOURCE})
     set_target_properties(${ADD_PLUGIN_NAME} PROPERTIES PREFIX "plugin-")
     target_link_libraries(${ADD_PLUGIN_NAME} kshark)
+    if (FG_KERNELSHARK_STATIC_TRACE)
+        target_link_options(${ADD_PLUGIN_NAME} PRIVATE "LINKER:-z,defs")
+    endif()
 
 endfunction()
 
@@ -33,6 +36,9 @@ function(BUILD_GUI_PLUGIN)
     add_library(${ADD_PLUGIN_NAME} SHARED ${plugin_moc} ${ADD_PLUGIN_SOURCE})
     set_target_properties(${ADD_PLUGIN_NAME} PROPERTIES PREFIX "plugin-")
     target_link_libraries(${ADD_PLUGIN_NAME} kshark kshark-gui)
+    if (FG_KERNELSHARK_STATIC_TRACE)
+        target_link_options(${ADD_PLUGIN_NAME} PRIVATE "LINKER:-z,defs")
+    endif()
 
 endfunction()
 

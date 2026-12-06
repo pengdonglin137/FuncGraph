@@ -250,6 +250,7 @@ cols      按 (task, start, depth) 排序的列：
 errs[]    [slice, errno, role(0 源头/1 传播), fate, verified, chain]
 chains[]  [origin, top, errno, fate, length, verified]
 offcpu[]  [task, start, end|null, depth, reason, state, cpu_out, cpu_in, preempted, waker]
+wait_evidence[] [offcpu_index, switch_out_line, request_line, runnable_line, resume_line]（0=无行号；负 resume_line=首次再次观测到运行的行，不是换入事件）
 resched[] [task, start, end, max_preempt, irqoff, closed_by]
 irqoff[]  [task, start, end]
 lost[]    [cpu, count, line]

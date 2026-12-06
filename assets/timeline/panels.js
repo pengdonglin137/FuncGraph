@@ -725,7 +725,7 @@ function callNavigationHtml(index, targets = callNavigationTargets(index)) {
             '<span class="tl-nav-long">' + label + '</span><span class="tl-nav-short">' + shortLabel + '</span>';
         return '<button class="tl-btn" data-call-nav="' + action + '" title="' + esc(description) + '" aria-label="' + esc(description) + '"' +
             (target === null || target < 0 ? ' disabled' : '') + '>' + face + '</button>';
-    }).join('') + '</div>';
+    }).join('') + '<button type="button" class="tl-btn tl-focus-slice" data-focus-slice title="Zoom to the selected slice" aria-label="Zoom to the selected slice">Zoom to slice</button></div>';
 }
 function syncCallNavigationControl(control, description, disabled) {
     if (control.disabled !== disabled) control.disabled = disabled;
@@ -2858,6 +2858,10 @@ elDetail.addEventListener('click', ev => {
     if (ev.target.closest('[data-process-export]') && AN.kind === 'process') { exportProcessEvents(); return; }
     const navigation = ev.target.closest('[data-call-nav]');
     if (navigation) { navigateCall(navigation.dataset.callNav, true); return; }
+    if (ev.target.closest('[data-focus-slice]') && sel >= 0) {
+        zoomTo(sStart[sel], sEnd[sel], sel);
+        return;
+    }
     const children = ev.target.closest('[data-child-open]');
     if (children) {
         if (children.getAttribute('aria-disabled') !== 'true') showChildren(+children.dataset.childOpen);
@@ -4132,4 +4136,4 @@ return { resize: () => {
     }
     queueDetailWork();
 }, revealLine: revealLine, draw: draw, probe: probe, traceJumpFullscreen, restoreTraceJumpFullscreen,
-    suspend: () => { cancelTimelineGestures(); stopDetailDrag?.(); closeTimelineHelp(false); suspendSearch(); closeSavedViews(); closeCallActions(); cancelRangePick(false, false); if (elPosition.open) elPosition.close(); if (tlRoot.classList.contains('tl-fullscreen') || document.fullscreenElement === tlRoot) leaveFullscreen(false); setToolbarOptions(false); if (clearTimelineHover()) tracksDirty = true; }, showHelp: showTimelineHelp };
+    suspend: () => { cancelTimelineGestures(); pauseWaitReplay(); stopDetailDrag?.(); closeTimelineHelp(false); suspendSearch(); closeSavedViews(); closeCallActions(); cancelRangePick(false, false); if (elPosition.open) elPosition.close(); if (tlRoot.classList.contains('tl-fullscreen') || document.fullscreenElement === tlRoot) leaveFullscreen(false); setToolbarOptions(false); if (clearTimelineHover()) tracksDirty = true; }, showHelp: showTimelineHelp };

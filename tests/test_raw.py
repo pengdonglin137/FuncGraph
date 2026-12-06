@@ -19,6 +19,7 @@ from fglib.cli import build_parser
 from fglib.util import format_args_info
 from raw_fixture import container
 from latency_reference import DEPTH_BYTES, linux_latency
+from test_capture_examples import shell_blocks
 
 
 @unittest.skipUnless(shutil.which('bash'), 'bash not installed')
@@ -162,6 +163,38 @@ class RawInputTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix='fg-raw-test-')
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / 'trace.dat'
+
+    @unittest.skipUnless(shutil.which('bash') and shutil.which('pkg-config'), 'bash or pkg-config not installed')
+    def test_documented_decoder_check_rejects_missing_or_old_metadata(self):
+        guide = Path(helpers.ROOT) / 'docs/raw-input.md'
+        recipe, = [block for block in shell_blocks(guide) if 'pkg-config --print-errors' in block]
+        environment = dict(os.environ, PKG_CONFIG_PATH='', PKG_CONFIG_LIBDIR=str(self.path.parent))
+
+        def metadata(library, version):
+            self.path.with_name(f'{library}.pc').write_text(
+                f'Name: {library}\nDescription: Test library\nVersion: {version}\n', encoding='utf-8')
+
+        def run():
+            return subprocess.run(['bash', '-eu', '-c', recipe], env=environment,
+                                  capture_output=True, text=True, timeout=10)
+
+        metadata('libtracecmd', '1.4.0')
+        metadata('libtraceevent', '1.9.0')
+        metadata('libtracefs', '1.8.3')
+        result = run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('libtracecmd', result.stderr)
+
+        metadata('libtracecmd', '1.5.0')
+        self.path.with_name('libtracefs.pc').unlink()
+        result = run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('libtracefs', result.stderr)
+
+        metadata('libtracefs', '1.8.3')
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['1.5.0', '1.9.0', '1.8.3'])
 
     def test_detection_by_magic_not_extension(self):
         self.path.write_bytes(raw.MAGIC + b'\0payload')
@@ -750,7 +783,8 @@ class NativeRawTest(unittest.TestCase):
     def test_scheduling_uses_exact_switch_and_wakeup_times(self):
         for endian in ('<', '>'):
             with self.subTest(endian=endian):
-                data = timeline.build_timeline(self.decode(sched=True, endian=endian)).to_data()
+                lines = self.decode(sched=True, endian=endian)
+                data = timeline.build_timeline(lines).to_data()
                 self.assertTrue(data['caps']['sched_events'])
                 self.assertEqual(data['n'], 2)
                 self.assertTrue(any(record[1:3] == [200, 250] for record in data['offcpu']))
@@ -758,6 +792,12 @@ class NativeRawTest(unittest.TestCase):
                 self.assertEqual(len(data['wake_ready']), 1)
                 self.assertEqual(data['wake_ready'][0][0], 225)
                 self.assertIn('D', data['strings'])
+                wait = next(index for index, record in enumerate(data['offcpu']) if record[1:3] == [200, 250])
+                _, switch_out, request, ready, resume = next(row for row in data['wait_evidence'] if row[0] == wait)
+                self.assertEqual(request, 0)
+                self.assertIn('prev_pid=42', lines[switch_out - 1])
+                self.assertIn('sched_wakeup:', lines[ready - 1])
+                self.assertIn('next_pid=42', lines[resume - 1])
 
     def test_kvm_only_and_mixed_raw_keep_exact_events_and_separate_windows(self):
         for endian in ('<', '>'):
@@ -828,6 +868,37 @@ class NativeRawTest(unittest.TestCase):
         with self.assertRaisesRegex(raw.RawInputError, 'raw instance not found: absent'):
             inputs.read_lines([str(self.path)], raw_instance='absent')
 
+    def test_context_event_alone_is_not_an_empty_recording_or_a_report(self):
+        self.path.write_bytes(container(sched=True, blocked_reason=True, sched_only=True,
+                                        blocked_reason_only=True))
+        result = subprocess.run([raw._helper(), str(self.path)], capture_output=True, text=True, timeout=5)
+        self.assertIn('sched_blocked_reason: pid=42', result.stdout)
+        self.assertNotIn('sched_switch:', result.stdout)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('no function_graph or scheduling events or KVM events in selected buffer', result.stderr)
+
+    def test_documented_clock_check_preserves_saved_clock_or_reports_rejection(self):
+        root = Path(helpers.ROOT)
+        recipe, = [block for block in shell_blocks(root / 'docs/raw-input.md') if '--output clock-check.html' in block]
+        command, *args = shlex.split(recipe.replace('\\\n', ''))
+        self.assertEqual(command, 'funcgraph')
+        output = self.path.with_name('clock-check.html')
+        for clock in ('mono', 'local', 'x86-tsc'):
+            with self.subTest(clock=clock):
+                self.path.write_bytes(container(clock=clock))
+                result = subprocess.run([sys.executable, str(root / 'funcgraph.py'), *args], cwd=self.path.parent,
+                                        capture_output=True, text=True, timeout=20)
+                if clock == 'x86-tsc':
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('unsupported raw trace clock: x86-tsc', result.stderr)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    html = output.read_text(encoding='utf-8')
+                    self.assertIn(f'clock={clock}</span>', html)
+                    self.assertEqual(helpers.json_script(html, 'tlData')['n'], 2)
+                    output.unlink()
+
     def test_only_recognized_instance_is_selected_automatically_when_top_is_empty(self):
         name = 'funcgraph-0123456789abcdef'
         baseline = self.decode()
@@ -840,19 +911,453 @@ class NativeRawTest(unittest.TestCase):
             raw.read_lines(str(self.path))
         self.assertEqual(raw.read_lines(str(self.path), instance='other'), instance_lines)
 
+    def test_documented_raw_recipes_open_a_recording_and_retry_a_named_buffer(self):
+        root = Path(helpers.ROOT)
+        recipes = [shlex.split(block) for block in shell_blocks(root / 'docs/raw-input.md')
+                   if block.startswith('funcgraph ') and '--input-format raw' in block]
+        convert, = [arguments[1:] for arguments in recipes if 'trace.html' in arguments]
+        select, = [arguments[1:] for arguments in recipes if 'workload.html' in arguments]
+        config = self.path.with_name('broken.ini')
+        config.write_text('invalid INI\n', encoding='utf-8')
+        env = dict(os.environ, FG_CONFIG=str(config), FG_PRESET='missing-target')
+
+        def run(arguments):
+            return subprocess.run([sys.executable, str(root / 'funcgraph.py'), *arguments],
+                                  cwd=self.path.parent, env=env, capture_output=True, text=True, timeout=20)
+
+        self.path.write_bytes(container(sched=True))
+        result = run(convert)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.path.with_suffix('.html')
+        alternate_report = self.path.with_name('workload.html')
+        data = helpers.json_script(report.read_text(encoding='utf-8'), 'tlData')
+        self.assertEqual(data['n'], 2)
+        self.assertTrue(data['offcpu'])
+
+        self.path.write_bytes(container(sched=True, sched_only=True, instance='workload', empty_top=True))
+        report.unlink()
+        result = run(convert)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no function_graph or scheduling events or KVM events in selected buffer', result.stderr)
+        self.assertIn('available --raw-instance workload', result.stderr)
+        self.assertFalse(report.exists())
+
+        result = run(select[:-1] + ['absent'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('raw instance not found: absent', result.stderr)
+        self.assertNotIn('available --raw-instance', result.stderr)
+        self.assertFalse(alternate_report.exists())
+
+        result = run(select)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = helpers.json_script(alternate_report.read_text(encoding='utf-8'), 'tlData')
+        self.assertEqual(data['n'], 0)
+        self.assertTrue(data['offcpu'])
+
+        self.path.write_bytes(container(sched=True, sched_in_instance=True, instance='workload'))
+        result = run(convert)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        original = report.read_text(encoding='utf-8')
+        data = helpers.json_script(original, 'tlData')
+        self.assertEqual(data['n'], 2)
+        self.assertFalse(data['offcpu'])
+        self.assertNotIn('sched_switch:', original)
+        result = run(select)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        selected = alternate_report.read_text(encoding='utf-8')
+        self.assertEqual(report.read_text(encoding='utf-8'), original)
+        self.assertIn('sched_switch:', selected)
+        self.assertTrue(helpers.json_script(selected, 'tlData')['offcpu'])
+
+    def test_documented_raw_auto_selection_overrides_only_the_configured_buffer(self):
+        root = Path(helpers.ROOT)
+        recipes = [[shlex.split(block) for block in shell_blocks(root / 'docs' / name)
+                    if block.startswith('fgreport -o auto-buffer.html ')]
+                   for name in ('raw-input.md', 'raw-input.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        self.path.write_bytes(container(sched=True, sched_in_instance=True, instance='workload'))
+        config = self.path.with_name('config.ini')
+        config.write_text('[fgreport]\npreset = same-trace\n[preset same-trace]\n'
+                          'raw-instance = workload\ninitial-timeline-color = cpu\n', encoding='utf-8')
+        env = dict(os.environ, FG_CONFIG=str(config), FG_PRESET='same-trace')
+        for args, slices, sched in ((recipe[:-1], 0, True), (recipe, 2, False)):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, str(root / args[0]), *args[1:]], cwd=self.path.parent,
+                                        env=env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                model = helpers.json_script(self.path.with_name('auto-buffer.html').read_text(encoding='utf-8'), 'tlData')
+                self.assertEqual(model['n'], slices)
+                self.assertEqual(bool(model['offcpu']), sched)
+                self.assertEqual(model['initial_color'], 'cpu')
+
+    def test_documented_raw_check_ignores_broken_config_and_retains_selected_events(self):
+        root = Path(helpers.ROOT)
+        reports = ('raw-check.html', 'raw-workload-check.html')
+        recipes = [[shlex.split(block.replace('\\\n', '')) for block in shell_blocks(root / 'docs' / name)
+                    if any(f'--output {report}' in block for report in reports)]
+                   for name in ('raw-input.md', 'raw-input.cn.md')]
+        self.assertEqual(*recipes)
+        default, explicit = recipes[0]
+        self.path.write_bytes(container(sched=True, sched_in_instance=True, instance='workload'))
+        config = self.path.with_name('broken.ini')
+        config.write_text('broken config contents\n', encoding='utf-8')
+        env = dict(os.environ, FG_CONFIG=str(config))
+
+        def generate(recipe, output, expected_slices):
+            self.assertEqual(recipe[0], 'funcgraph')
+            result = subprocess.run([sys.executable, str(root / 'funcgraph.py'), *recipe[1:]],
+                                    cwd=self.path.parent, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f'Timeline: {expected_slices} slices', result.stdout)
+            return self.path.with_name(output).read_text(encoding='utf-8')
+
+        top = generate(default, reports[0], expected_slices=2)
+        self.assertNotIn('data-event="sched_switch"', top)
+        top_model = helpers.json_script(top, 'tlData')
+        self.assertEqual(top_model['n'], 2)
+        self.assertFalse(top_model['offcpu'])
+        named = generate(explicit, reports[1], expected_slices=0)
+        self.assertIn('data-event="sched_switch"', named)
+        named_model = helpers.json_script(named, 'tlData')
+        self.assertEqual(named_model['n'], 0)
+        self.assertTrue(named_model['offcpu'])
+        self.assertEqual(self.path.with_name('raw-check.html').read_text(encoding='utf-8'), top)
+        self.assertEqual(config.read_text(encoding='utf-8'), 'broken config contents\n')
+
+        self.assertNotIn('data-event="sched_wakeup"', top)
+        self.assertIn('data-event="sched_wakeup"', named)
+        without_wakeup = container(sched=True, sched_in_instance=True, instance='workload', record_wakeup=False)
+        self.assertIn(b'name: sched_wakeup\n', without_wakeup)
+        self.path.write_bytes(without_wakeup)
+        top = generate(default, reports[0], expected_slices=2)
+        named = generate(explicit, reports[1], expected_slices=0)
+        self.assertIn('data-event="sched_switch"', named)
+        self.assertNotIn('data-event="sched_wakeup"', top)
+        self.assertNotIn('data-event="sched_wakeup"', named)
+        self.assertEqual(self.path.read_bytes(), without_wakeup)
+
+    def test_documented_raw_compare_selects_a_buffer_in_each_input(self):
+        root = Path(helpers.ROOT)
+        recipes = [[shlex.split(block.replace('\\\n', '')) for block in shell_blocks(root / 'docs' / name)
+                    if block.startswith('funcgraph ') and '--compare before.dat' in block]
+                   for name in ('raw-input.md', 'raw-input.cn.md')]
+        self.assertEqual(*recipes)
+        automatic, explicit = recipes[0]
+        directory = self.path.parent
+        baseline = directory / 'before.dat'
+        current = directory / 'after.dat'
+        config = directory / 'funcgraph.ini'
+        config.write_text('not a valid INI file\n', encoding='utf-8')
+        env = dict(os.environ, FG_CONFIG=str(config))
+
+        def run(recipe):
+            self.assertEqual(recipe[0], 'funcgraph')
+            return subprocess.run([sys.executable, str(root / 'funcgraph.py'), *recipe[1:]], cwd=directory,
+                                  env=env, capture_output=True, text=True, timeout=20)
+
+        def report_path(recipe):
+            return directory / recipe[recipe.index('--output') + 1]
+
+        for recipe, base_name, current_name in (
+            (automatic, 'funcgraph-0123456789abcdef', 'funcgraph-abcdef0123456789'),
+            (explicit, 'workload', 'workload'),
+        ):
+            with self.subTest(base_name=base_name, current_name=current_name):
+                baseline.write_bytes(container(instance=base_name, empty_top=True, child_duration=209))
+                current.write_bytes(container(instance=current_name, empty_top=True, child_duration=339))
+                result = run(recipe)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = report_path(recipe).read_text(encoding='utf-8')
+                compare = helpers.json_script(report, 'cmpData')
+                self.assertEqual(compare['names'], ['before.dat', 'after.dat'])
+                self.assertEqual(helpers.json_script(report, 'tlData')['n'], 2)
+                child, = [row for row in compare['rows'] if row[0] == 'child']
+                self.assertEqual((child[1], child[2], child[6], child[7]), (1, 209, 1, 339))
+
+        previous = report_path(explicit).read_bytes()
+        baseline.write_bytes(container(instance='other-workload'))
+        result = run(explicit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot read comparison input', result.stderr)
+        self.assertIn('raw instance not found: workload', result.stderr)
+        self.assertEqual(report_path(explicit).read_bytes(), previous)
+
+        for recording in (baseline, current):
+            recording.write_bytes(container(sched=True, sched_only=True))
+        result = run(automatic)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = report_path(automatic).read_text(encoding='utf-8')
+        self.assertTrue(helpers.json_script(report, 'tlData')['offcpu'])
+        self.assertEqual(helpers.json_script(report, 'cmpData')['rows'], [])
+
+    @unittest.skipUnless(shutil.which('bash') and shutil.which('mktemp'), 'needs Bash and mktemp')
+    def test_documented_compare_checks_each_container_as_a_primary_input(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / name) if 'Checking Base:' in block]
+                   for name in ('raw-input.md', 'raw-input.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        work = self.path.parent / 'recordings with spaces'
+        work.mkdir()
+        (work / 'funcgraph').symlink_to(root / 'funcgraph.py')
+        config = work / 'funcgraph.ini'
+        broken = 'not a valid INI file\n'
+        config.write_text(broken, encoding='utf-8')
+        baseline = work / 'before.dat'
+        current = work / 'after.dat'
+        text = b'# tracer: function_graph\n1.000000 | 0) worker-42 |  3.000 us |  text_only();\n'
+        base_raw = container(child_duration=209)
+        current_raw = container(child_duration=339)
+        env = dict(os.environ, PATH=os.pathsep.join((str(work), str(root), os.environ.get('PATH', ''))),
+                   FG_CONFIG=str(config))
+
+        def run(script):
+            return subprocess.run(['bash', '-c', script], cwd=work, env=env,
+                                  text=True, capture_output=True, timeout=30)
+
+        baseline.write_bytes(text)
+        current.write_bytes(current_raw)
+        result = run('funcgraph --no-config --timeline --input-format raw '
+                     '--compare before.dat --output mixed.html after.dat')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        mixed = helpers.json_script((work / 'mixed.html').read_text(encoding='utf-8'), 'cmpData')
+        self.assertIn('text_only', {row[0] for row in mixed['rows']})
+
+        for base_bytes, current_bytes, failed_side in ((text, current_raw, 'Base'), (base_raw, text, 'Current'),
+                                                       (base_raw, current_raw, None)):
+            with self.subTest(failed_side=failed_side):
+                baseline.write_bytes(base_bytes)
+                current.write_bytes(current_bytes)
+                previous = set(work.glob('raw-compare.*'))
+                result = run(recipe)
+                directory, = set(work.glob('raw-compare.*')) - previous
+                report = directory / 'compare.html'
+                self.assertEqual(config.read_text(encoding='utf-8'), broken)
+                self.assertEqual(baseline.read_bytes(), base_bytes)
+                self.assertEqual(current.read_bytes(), current_bytes)
+                if failed_side:
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn('raw input must be a trace-cmd trace.dat container', result.stderr)
+                    checkpoint = [line for line in result.stdout.splitlines() if line.startswith('Checking ')]
+                    self.assertTrue(checkpoint[-1].startswith(f'Checking {failed_side}: '), result.stdout)
+                    self.assertFalse(report.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'Compare report: {report}', result.stdout)
+                compare = helpers.json_script(report.read_text(encoding='utf-8'), 'cmpData')
+                self.assertEqual(compare['names'], ['before.dat', 'after.dat'])
+                child, = [row for row in compare['rows'] if row[0] == 'child']
+                self.assertEqual((child[1], child[2], child[6], child[7]), (1, 209, 1, 339))
+                for name, duration in (('base.html', 209), ('current.html', 339), ('compare.html', 339)):
+                    data = helpers.json_script((directory / name).read_text(encoding='utf-8'), 'tlData')
+                    self.assertIn(duration, data['cols']['dur'])
+
+    @unittest.skipUnless(shutil.which('trace-cmd'), 'trace-cmd not installed')
+    def test_documented_dump_command_lists_named_buffers_in_the_recording(self):
+        root = Path(helpers.ROOT)
+        command, = [shlex.split(block) for block in shell_blocks(root / 'docs/raw-input.md')
+                    if block.startswith('trace-cmd dump --options ')]
+        recording = container(instance='workload', sched=True, sched_in_instance=True)
+        self.path.write_bytes(recording)
+        result = subprocess.run(command, cwd=self.path.parent, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Option BUFFER', result.stdout)
+        self.assertIn('"workload" [name]', result.stdout)
+        self.assertEqual(self.path.read_bytes(), recording)
+
+    def test_documented_scheduling_capture_can_be_reported_without_function_graph(self):
+        root = Path(helpers.ROOT)
+        recipe, = [shlex.split(block) for block in shell_blocks(root / 'docs/raw-input.md')
+                   if block.startswith('fgreport ') and 'sched.html' in block]
+        self.assertEqual(recipe[0], 'fgreport')
+        recording = self.path.with_name('sched.dat')
+        recording.write_bytes(container(sched=True, sched_only=True, waking_flags=0,
+                                       instance='funcgraph-0123456789abcdef', empty_top=True))
+        result = subprocess.run([sys.executable, str(root / recipe[0]), *recipe[1:]], cwd=recording.parent,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        html = recording.with_suffix('.html').read_text(encoding='utf-8')
+        model = helpers.json_script(html, 'tlData')
+        self.assertEqual(model['n'], 0)
+        self.assertTrue(model['offcpu'])
+        for event in ('sched_switch', 'sched_waking', 'sched_wakeup'):
+            self.assertTrue(f'{event}:' in html, f'{event} missing from the rendered trace')
+
+    def test_documented_pid_focus_preserves_cross_cpu_wait_evidence(self):
+        root = Path(helpers.ROOT)
+        recipes = [[block for block in shell_blocks(root / 'docs' / name) if 'sched-task.html' in block]
+                   for name in ('raw-input.md', 'raw-input.cn.md')]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        full_command, focused_command = [shlex.split(line) for line in recipe.splitlines()]
+        original = container(sched=True, sched_only=True, blocked_reason=True, sched_scale=1000,
+                             migrate_wait=True, waking_flags=0)
+        recording = self.path.with_name('sched.dat')
+        recording.write_bytes(original)
+
+        def render(command, *extra_flags):
+            self.assertEqual(command[0], 'funcgraph')
+            result = subprocess.run([sys.executable, str(root / 'funcgraph.py'), *command[1:], *extra_flags],
+                                    cwd=recording.parent, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            destination = command[command.index('--output') + 1]
+            html = recording.with_name(destination).read_text(encoding='utf-8')
+            return html, helpers.json_script(html, 'tlData')
+
+        def target_wait(model):
+            wait, = (row for row in model['offcpu'] if model['tasks'][row[0]]['pid'] == 42)
+            return wait
+
+        _, full = render(full_command)
+        html, focused = render(focused_command)
+        wait = target_wait(focused)
+        self.assertEqual(wait, target_wait(full))
+        self.assertEqual(focused['t0'], full['t0'])
+        self.assertEqual(wait[2] - wait[1], 50000)
+        self.assertEqual(wait[6:8], [0, 1])
+        ready, = focused['wake_ready']
+        self.assertEqual(wait[2] - ready[0], 25000)
+        for event, emitter in (('sched_waking', 43), ('sched_wakeup', 57)):
+            row, = (line for line in html.split('<div class="line-container"')[1:]
+                    if f'data-event="{event}"' in line)
+            self.assertIn(f'data-pid="{emitter}"', row)
+            self.assertIn(f'{event}: comm=worker pid=42', row)
+
+        _, cut = render(focused_command, '--cpu', '0')
+        self.assertIsNone(target_wait(cut)[2])
+        self.assertEqual(cut['wake_ready'], [])
+        _, viewport = render(focused_command, '--initial-timeline-cpu', '0')
+        self.assertEqual(viewport['initial_cpu'], 0)
+        self.assertEqual(target_wait(viewport), wait)
+        self.assertEqual(viewport['wake_ready'], focused['wake_ready'])
+        self.assertEqual(recording.read_bytes(), original)
+
+    def test_documented_desktop_event_can_be_found_in_html(self):
+        root = Path(helpers.ROOT)
+        guides = root / 'integrations/kernelshark'
+        demo = self.path.parent / 'Demo'
+        demo.mkdir()
+        (demo / 'wake-flow.dat').write_bytes(container(
+            sched=True, sched_only=True, blocked_reason=True, sched_scale=1000,
+            migrate_wait=True, waking_flags=0))
+        recipes = []
+        for guide in (guides / 'preview-guide.en.md', guides / 'preview-guide.md'):
+            recipe, = [shlex.split(block) for block in shell_blocks(guide)
+                       if 'copied-event.html' in block]
+            recipes.append(recipe)
+        self.assertEqual(*recipes)
+        interpreter, script, *args = recipes[0]
+        self.assertEqual((interpreter, script), ('python3', './funcgraph.py'))
+        result = subprocess.run([sys.executable, str(root / script), *args], cwd=self.path.parent,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        html = (self.path.parent / 'copied-event.html').read_text(encoding='utf-8')
+        model = helpers.json_script(html, 'tlData')
+        self.assertEqual((model['mode'], model['t0']), ('abs', 1000200000))
+        row, = [row for row in html.split('<div class="line-container"')[1:]
+                if 'data-event="sched_waking"' in row and '>1.000222000</span>' in row]
+        for field in ('data-cpu="0"', 'data-pid="43"', 'worker-43', 'sched_waking: comm=worker pid=42'):
+            self.assertIn(field, row)
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'mktemp', 'ln')), 'needs Bash and mktemp/ln')
+    def test_documented_gzip_alias_preserves_the_original_and_rejects_truncation(self):
+        root = Path(helpers.ROOT)
+        guide = root / 'docs/raw-input.md'
+        recipes = shell_blocks(guide)
+        header, = [block for block in recipes if block.startswith('python3 - "recording.dat.gz"')]
+        recipe, = [block for block in recipes if 'recording-checked.html' in block]
+        source = self.path.with_name('received recording.dat')
+        output = self.path.with_name('recording-checked.html')
+        temporary = self.path.with_name('temporary files')
+        temporary.mkdir()
+        env = dict(os.environ, TMPDIR=str(temporary), FG_CONFIG=str(self.path.with_name('unused.ini')))
+        launcher = shlex.join([sys.executable, str(root / 'fgreport')])
+        command = recipe.replace('$PWD/recording.dat', f'$PWD/{source.name}').replace('fgreport ', launcher + ' ')
+        check_header = header.replace('recording.dat.gz', source.name).replace('python3', shlex.quote(sys.executable), 1)
+
+        def run(payload):
+            source.write_bytes(payload)
+            observed = subprocess.run(['bash', '-c', check_header], cwd=source.parent, env=env,
+                                      capture_output=True, text=True, timeout=5)
+            self.assertEqual(observed.returncode, 0, observed.stderr)
+            self.assertEqual(observed.stdout.strip(), raw.MAGIC.hex(' '))
+            result = subprocess.run(['bash', '-c', command], cwd=source.parent, env=env,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(source.read_bytes(), payload)
+            self.assertFalse(source.is_symlink())
+            self.assertEqual(list(temporary.iterdir()), [])
+            return result
+
+        compressed = gzip.compress(container())
+        result = run(compressed)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        previous = output.read_bytes()
+        model = helpers.json_script(previous.decode('utf-8'), 'tlData')
+        self.assertEqual([model['strings'][index] for index in model['cols']['name']], ['root', 'child'])
+
+        result = run(compressed[:-8])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Compressed file ended', result.stderr)
+        self.assertEqual(output.read_bytes(), previous)
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'gzip')), 'needs Bash and gzip')
+    def test_documented_diagnostic_distinguishes_gzip_container_and_capture_loss(self):
+        root = Path(helpers.ROOT)
+        reports = [[block for block in shell_blocks(root / 'docs' / name)
+                    if 'recording-diagnostic.html' in block] for name in ('raw-input.cn.md', 'raw-input.md')]
+        self.assertEqual(*reports)
+        recipe, = reports[0]
+        source = self.path.with_name('recording.dat.gz')
+        output = self.path.with_name('recording-diagnostic.html')
+        config = self.path.with_name('funcgraph.ini')
+        config.write_text('broken = outside INI section\n', encoding='utf-8')
+        env = dict(os.environ, FG_CONFIG=str(config), LC_ALL='C')
+        launch = shlex.join([sys.executable, str(root / 'funcgraph.py')])
+        command = f'funcgraph() {{ printf "converter invoked\\n"; {launch} "$@"; }}\n' + recipe
+        recording = container(lost=3)
+        compressed = gzip.compress(recording)
+        cases = (
+            ('truncated gzip', compressed[:-8], False, 'unexpected end of file'),
+            ('truncated container', gzip.compress(recording[:128]), True,
+             'invalid or unsupported trace-cmd container'),
+            ('capture loss', compressed, True, None),
+        )
+        for label, payload, converted, error in cases:
+            with self.subTest(label=label):
+                source.write_bytes(payload)
+                result = subprocess.run(['bash', '-c', command], cwd=source.parent, env=env,
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual('converter invoked' in result.stdout, converted, result.stderr)
+                self.assertEqual(source.read_bytes(), payload)
+                if error:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    html = output.read_text(encoding='utf-8')
+                    model = helpers.json_script(html, 'tlData')
+                    (cpu, count, line_number), = model['lost']
+                    self.assertEqual((cpu, count), (0, 3))
+                    row, = [line for line in html.splitlines() if f'data-line-number="{line_number}"' in line]
+                    self.assertIn('LOST 3 EVENTS', row)
+
     def test_actual_compressed_container_and_stdin(self):
-        original = container()
-        expected = None
-        for suffix, compress in [('.gz', gzip.compress), ('.xz', lzma.compress),
-                                 ('.bz2', bz2.compress)]:
-            path = str(self.path) + suffix
-            Path(path).write_bytes(compress(original))
-            lines = inputs.read_lines([path])[0]
-            if expected is None:
-                expected = lines
-            self.assertEqual(lines, expected)
-        with mock.patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(original))):
-            self.assertEqual(inputs.read_lines(['-'])[0], expected)
+        instance = 'workload'
+        original = container(instance=instance, empty_top=True)
+        self.path.write_bytes(original)
+        expected = inputs.read_lines([str(self.path)], raw_instance=instance)[0]
+        compressed_inputs = {'.gz': gzip.compress(original), '.xz': lzma.compress(original),
+                             '.lzma': lzma.compress(original, format=lzma.FORMAT_ALONE),
+                             '.bz2': bz2.compress(original)}
+        for suffix, compressed in compressed_inputs.items():
+            with self.subTest(suffix=suffix):
+                path = str(self.path) + suffix
+                Path(path).write_bytes(compressed)
+                self.assertEqual(inputs.read_lines([path], raw_instance=instance)[0], expected)
+        with io.TextIOWrapper(io.BytesIO(original)) as stdin, mock.patch.object(sys, 'stdin', stdin):
+            self.assertEqual(inputs.read_lines(['-'], raw_instance=instance)[0], expected)
 
     def test_cli_decode_error_preserves_old_report(self):
         valid = self.path.with_name('valid.dat')

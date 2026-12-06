@@ -34,7 +34,7 @@ import sys
 import tempfile
 import webbrowser
 
-from fglib.constants import PROJECT_DIR
+from fglib.constants import KERNELSHARK_PAYLOAD, PROJECT_DIR
 from fglib.raw import MAGIC
 
 FUNCGRAPH = os.path.join(PROJECT_DIR, 'funcgraph.py')
@@ -123,6 +123,7 @@ def cmd_presets(_argv):
 KERNELSHARK_DESKTOP_ID = 'io.github.pengdonglin137.FuncGraph.KernelShark'
 KERNELSHARK_TRACE_MIME = 'application/x-funcgraph-trace-cmd'
 KERNELSHARK_BUILD_SCRIPT = os.path.join('integrations', 'kernelshark', 'build.sh')
+KERNELSHARK_ARCHIVE = 'FuncGraph-Desktop-Preview-linux-x86_64.tar.gz'
 
 
 def desktop_data_home():
@@ -231,7 +232,8 @@ def kernelshark_desktop_entry(parser, command=None, *, checkout=None):
                     'Name[zh_CN]=恢复上次会话\n'
                     f'Exec={exec_line} --restore-last-session\n')
         write_user_file(entry, desktop)
-        write_user_file(kernelshark_registration(data), checkout + '\n')
+        if checkout is not None:
+            write_user_file(kernelshark_registration(data), checkout + '\n')
         print(f'Added KernelShark (FuncGraph) to your application menu: {entry}')
         if desktop_tool and refresh_desktop_database(desktop_tool, applications) and file_support:
             print('In the file manager, open a trace-cmd recording with KernelShark (FuncGraph).')
@@ -252,7 +254,7 @@ def cmd_kernelshark(argv):
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--session', metavar='FILE', help='open a saved KernelShark workspace instead of a trace file')
     action.add_argument('--restore-last-session', action='store_true', help='reopen the last workspace instead of a trace file')
-    action.add_argument('--install-desktop', action='store_true', help='register this checkout and add desktop integration')
+    action.add_argument('--install-desktop', action='store_true', help='add optional application menu and file-manager integration')
     action.add_argument('--uninstall-desktop', action='store_true', help='remove desktop integration and checkout registration')
     action.add_argument('--check-launch', action='store_true', help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
@@ -270,23 +272,33 @@ def cmd_kernelshark(argv):
         return kernelshark_desktop_entry(parser)
 
     registered = None
-    if options.checkout is None and not os.path.isfile(os.path.join(PROJECT_DIR, KERNELSHARK_BUILD_SCRIPT)):
+    local_bundle = os.path.isfile(os.path.join(PROJECT_DIR, 'build', 'kernelshark', 'bin', 'qt.conf'))
+    installed = options.checkout is None and os.path.isdir(KERNELSHARK_PAYLOAD)
+    if (options.checkout is None and not installed and not local_bundle
+            and not os.path.isfile(os.path.join(PROJECT_DIR, KERNELSHARK_BUILD_SCRIPT))):
         registered = registered_kernelshark_checkout(parser)
     root = os.path.abspath(options.checkout or registered or PROJECT_DIR)
-    bundle = os.path.join(root, 'build', 'kernelshark')
+    bundle = KERNELSHARK_PAYLOAD if installed else os.path.join(root, 'build', 'kernelshark')
     program = os.path.join(bundle, 'bin', 'kernelshark')
     plugin = os.path.join(bundle, 'lib', 'plugin-funcgraph.so')
-    launcher = os.path.join(root, 'fgreport')
+    launcher = os.path.realpath(__file__) if installed else os.path.join(root, 'fgreport')
     if not (os.path.isfile(program) and os.access(program, os.X_OK) and os.path.isfile(plugin)
             and (not registered or os.path.isfile(launcher))):
         build = os.path.join(root, KERNELSHARK_BUILD_SCRIPT)
-        if os.path.isfile(build):
+        if installed:
+            hint = 'Reinstall the Linux x86_64 FuncGraph wheel; its KernelShark runtime is incomplete.'
+        elif os.path.isfile(build):
             hint = f'Build it first: bash {shlex.quote(build)}'
         elif registered:
             hint = (f'The registered checkout ({registered}) is missing or incomplete. '
-                    'Run ./fgreport kernelshark --install-desktop from a built checkout, or pass --checkout DIR.')
+                    'Run ./start --app --install-desktop from the extracted desktop archive, '
+                    'or run ./fgreport kernelshark --install-desktop from a built checkout. '
+                    'For one launch, pass --checkout DIR.')
         else:
-            hint = 'Run ./fgreport kernelshark from a built checkout, register it with --install-desktop, or pass --checkout DIR.'
+            hint = (f'The Python wheel does not include KernelShark. Install the Linux x86_64 desktop-enabled '
+                    f'FuncGraph wheel or download {KERNELSHARK_ARCHIVE} from GitHub Releases and run ./start TRACE.dat. '
+                    'To use this installed command, first run ./start --app --install-desktop '
+                    'from the archive, or pass --checkout DIR for an existing build.')
         parser.error(f'Bundled KernelShark is unavailable. {hint}')
 
     env = os.environ.copy()
@@ -301,14 +313,16 @@ def cmd_kernelshark(argv):
     if options.install_desktop:
         if not os.path.isfile(launcher):
             parser.error(f'Cannot find the FuncGraph launcher: {launcher}')
-        shortcut = [sys.executable, launcher, 'kernelshark', f'--checkout={root}']
+        shortcut = [sys.executable, launcher, 'kernelshark']
+        if not installed:
+            shortcut.append(f'--checkout={root}')
         if config:
             shortcut.append(f'--config={config}')
         if options.no_preset:
             shortcut.append('--no-preset')
         elif options.preset:
             shortcut.append(f'--preset={options.preset}')
-        return kernelshark_desktop_entry(parser, shortcut, checkout=root)
+        return kernelshark_desktop_entry(parser, shortcut, checkout=None if installed else root)
     if options.no_preset:
         env.pop('FG_PRESET', None)
         env.pop('FUNCGRAPH_KERNELSHARK_PRESET_OVERRIDE', None)
@@ -341,6 +355,9 @@ def cmd_kernelshark(argv):
         command.append('-l')
     else:
         command.append('--start-page')
+    if os.path.isfile(os.path.join(bundle, 'bin', 'qt.conf')):
+        for variable in ('LD_LIBRARY_PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH'):
+            env.pop(variable, None)
     try:
         os.execve(program, command, env)
     except OSError as error:
@@ -420,8 +437,10 @@ def cmd_report(argv):
     if a.sidecar_threshold is not None:
         cmd += ['--sidecar-threshold', str(a.sidecar_threshold)]
 
+    trace_separator = ['--'] if a.traces and '--' not in extra else []
+    forwarded = extra + trace_separator + a.traces
     from fglib.cli import parse_args
-    selection = parse_args(cmd[2:] + ['--output', a.output or ''] + extra + a.traces)
+    selection = parse_args(cmd[2:] + ['--output', a.output or ''] + forwarded)
     if selection.vmlinux and not a.lite:
         if not selection.func_links:
             cmd += ['--func-links']
@@ -453,7 +472,7 @@ def cmd_report(argv):
                 if base.endswith(ext):
                     base = base[:-len(ext)]
             out = (base if a.uftrace else os.path.splitext(base)[0]) + suffix
-    cmd += ['--output', out] + extra + a.traces
+    cmd += ['--output', out] + forwarded
 
     print('fgreport: ' + ' '.join(shlex.quote(c) for c in cmd[1:]), file=sys.stderr)
     if big:
