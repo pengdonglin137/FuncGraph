@@ -39,6 +39,7 @@ void ksmodel_init(struct kshark_trace_histo *histo)
 	 * contain no data.
 	 */
 	memset(histo, 0, sizeof(*histo));
+	histo->data_end = INT64_MIN;
 }
 
 /**
@@ -180,8 +181,17 @@ bool ksmodel_has_full_range(const struct kshark_trace_histo *histo)
 		return false;
 	struct kshark_trace_histo full = *histo;
 	ksmodel_binning_geometry(&full, histo->data[0]->ts,
-				 histo->data[histo->data_size - 1]->ts, KS_BINNING_ROUND);
+				 ksmodel_data_end(histo),
+				 ksmodel_has_extended_end(histo) ? KS_BINNING_EXACT : KS_BINNING_ROUND);
 	return ksmodel_same_geometry(histo, &full);
+}
+
+void ksmodel_set_full_binning(struct kshark_trace_histo *histo,
+			      size_t bins, int64_t first, int64_t last_row)
+{
+	const bool extended = histo->data_end > last_row;
+	ksmodel_prepare_binning(histo, bins, first, extended ? histo->data_end : last_row,
+				extended ? KS_BINNING_EXACT : KS_BINNING_ROUND);
 }
 
 /**
@@ -358,9 +368,11 @@ static void ksmodel_shift_variable(struct kshark_trace_histo *histo,
 {
 	const __int128 offset = ksmodel_scaled_bin_offset(histo->max - histo->min,
 							histo->n_bins, bins);
-	const __int128 limit = forward ? (__int128) INT64_MAX - histo->max :
-					 (__int128) histo->min - INT64_MIN;
-	const __int128 shift = offset < limit ? offset : limit;
+	const bool extended = ksmodel_has_extended_end(histo);
+	const int64_t first = extended ? histo->data[0]->ts : INT64_MIN;
+	const int64_t last = extended ? histo->data_end : INT64_MAX;
+	const __int128 limit = forward ? (__int128) last - histo->max : (__int128) histo->min - first;
+	const __int128 shift = limit < 0 ? 0 : offset < limit ? offset : limit;
 	histo->min += forward ? shift : -shift;
 	histo->max += forward ? shift : -shift;
 	ksmodel_fill(histo, histo->data, histo->data_size);
@@ -381,7 +393,8 @@ void ksmodel_shift_forward(struct kshark_trace_histo *histo, size_t n)
 	if (!n || !ksmodel_can_shift(histo, true))
 		return;
 
-	if (ksmodel_has_variable_bins(histo)) {
+	if (ksmodel_has_variable_bins(histo) || (ksmodel_has_extended_end(histo) &&
+	    (__int128) histo->max + (__int128) n * histo->bin_size > histo->data_end)) {
 		ksmodel_shift_variable(histo, n, true);
 		return;
 	}
@@ -419,7 +432,8 @@ void ksmodel_shift_backward(struct kshark_trace_histo *histo, size_t n)
 	if (!n || !ksmodel_can_shift(histo, false))
 		return;
 
-	if (ksmodel_has_variable_bins(histo)) {
+	if (ksmodel_has_variable_bins(histo) || (ksmodel_has_extended_end(histo) &&
+	    (__int128) histo->min - (__int128) n * histo->bin_size < histo->data[0]->ts)) {
 		ksmodel_shift_variable(histo, n, false);
 		return;
 	}
@@ -468,7 +482,7 @@ void ksmodel_jump_to(struct kshark_trace_histo *histo, int64_t ts)
 	if (min < histo->data[0]->ts) {
 		min = histo->data[0]->ts;
 	} else {
-		range_min = histo->data[histo->data_size - 1]->ts - span;
+		range_min = ksmodel_data_end(histo) - span;
 
 		if (min > range_min)
 			min = range_min;
@@ -486,7 +500,7 @@ static int64_t ksmodel_zoom_start(const struct kshark_trace_histo *histo,
 {
 	const int64_t bins = histo->n_bins;
 	const int64_t first = histo->data[0]->ts;
-	const int64_t last = histo->data[histo->data_size - 1]->ts;
+	const int64_t last = ksmodel_data_end(histo);
 	const int64_t offset = ksmodel_scaled_bin_offset(span, bins, mark);
 	int64_t min = ksmodel_bin_ts(histo, mark) - offset;
 	if (min > last - span)
@@ -515,7 +529,7 @@ static bool ksmodel_zoom_out_geometry(const struct kshark_trace_histo *histo,
 	if (!histo->data_size || !histo->n_bins || !(ratio > 0.))
 		return false;
 	const int64_t first = histo->data[0]->ts;
-	const int64_t last = histo->data[histo->data_size - 1]->ts;
+	const int64_t last = ksmodel_data_end(histo);
 	if (histo->min <= first && histo->max >= last)
 		return false;
 
@@ -558,16 +572,13 @@ static bool ksmodel_zoom_out_geometry(const struct kshark_trace_histo *histo,
 	else
 		delta_min = delta_tot * mark / histo->n_bins;
 
-	min = histo->min - delta_min;
-	max = histo->max + (int64_t) delta_tot - delta_min;
+	const __int128 proposed_min = (__int128) histo->min - delta_min;
+	const __int128 proposed_max = (__int128) histo->max + (int64_t) delta_tot - delta_min;
 
 
 	/* Make sure the new range doesn't go outside of the dataset. */
-	if (min < first)
-		min = first;
-
-	if (max > last)
-		max = last;
+	min = proposed_min < first ? first : (int64_t) proposed_min;
+	max = proposed_max > last ? last : (int64_t) proposed_max;
 
 	/*
 	 * Use the new range to recalculate all bins from scratch. Enforce
@@ -575,7 +586,8 @@ static bool ksmodel_zoom_out_geometry(const struct kshark_trace_histo *histo,
 	 * slowly drifting outside of the data-set in the case when the very
 	 * first or the very last entry is used as a focal point.
 	 */
-	ksmodel_binning_geometry(next, min, max, ksmodel_has_variable_bins(histo) ? KS_BINNING_EXACT : KS_BINNING_IN_RANGE);
+	ksmodel_binning_geometry(next, min, max,
+		ksmodel_has_variable_bins(histo) || ksmodel_has_extended_end(histo) ? KS_BINNING_EXACT : KS_BINNING_IN_RANGE);
 	return !ksmodel_same_geometry(histo, next);
 }
 

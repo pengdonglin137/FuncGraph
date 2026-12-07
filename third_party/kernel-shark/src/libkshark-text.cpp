@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <climits>
+#include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -34,6 +36,8 @@ struct Input {
 	std::unordered_map<int, std::string> tasks;
 	std::vector<std::string> symbols;
 	std::unordered_map<std::string, unsigned int> symbolIds;
+	std::deque<std::string> returnSites;
+	__int128 leafEnd = INT64_MIN;
 	bool hasGraphColumns = false;
 };
 
@@ -393,6 +397,7 @@ int readText(kshark_data_stream *stream, Input &input)
 		return -ENODATA;
 	Line buffer;
 	std::vector<bool> cpus;
+	std::unordered_map<Text, unsigned int> returnSiteIds;
 	ssize_t size;
 	int64_t offset = 0;
 	auto eventLatencyFormat = KS_TEXT_LATENCY_UNSPECIFIED;
@@ -440,11 +445,26 @@ int readText(kshark_data_stream *stream, Input &input)
 #endif
 			entry.offset = offset;
 			entry.ts = header.ts;
+			if (header.call.kind == KS_TEXT_CALL_LEAF && header.call.duration_ns > 0)
+				input.leafEnd = std::max(input.leafEnd, __int128(entry.ts) + header.call.duration_ns);
 			if (!header.symbol.empty()) {
 				const auto [symbol, added] = input.symbolIds.try_emplace(std::string(header.symbol), input.symbols.size() + 1);
 				if (added)
 					input.symbols.push_back(symbol->first);
 				header.call.symbol_id = symbol->second;
+			}
+			if (!header.returnSite.empty() &&
+			    (header.call.kind == KS_TEXT_CALL_ENTRY || header.call.kind == KS_TEXT_CALL_LEAF)) {
+				const auto site = returnSiteIds.find(header.returnSite);
+				if (site != returnSiteIds.end()) {
+					header.call.return_site_id = site->second;
+				} else {
+					if (input.returnSites.size() == UINT_MAX)
+						return -EOVERFLOW;
+					input.returnSites.emplace_back(header.returnSite);
+					header.call.return_site_id = input.returnSites.size();
+					returnSiteIds.emplace(input.returnSites.back(), header.call.return_site_id);
+				}
 			}
 			const auto payloadOffset = header.payload.empty() ? 0 : size_t(header.payload.data() - line.data());
 			const auto latencyOffset = header.latency.empty() ? Text::npos : size_t(header.latency.data() - line.data());
@@ -615,9 +635,39 @@ const char *kshark_text_function_name(kshark_data_stream *stream, unsigned long 
 	return symbol_id <= symbols.size() ? symbols[symbol_id - 1].c_str() : nullptr;
 }
 
+const char *kshark_text_return_site(kshark_data_stream *stream, unsigned long long return_site_id)
+{
+	if (!return_site_id || !kshark_is_ftrace_text(stream))
+		return nullptr;
+	const auto &sites = data(stream).returnSites;
+	return return_site_id <= sites.size() ? sites[return_site_id - 1].c_str() : nullptr;
+}
+
 bool kshark_text_has_graph_columns(kshark_data_stream *stream)
 {
 	return kshark_is_ftrace_text(stream) && data(stream).hasGraphColumns;
+}
+
+int64_t kshark_text_leaf_end(kshark_data_stream *stream)
+{
+	if (!kshark_is_ftrace_text(stream))
+		return INT64_MIN;
+	const auto &input = data(stream);
+	if (input.leafEnd == INT64_MIN)
+		return INT64_MIN;
+	const auto offset = stream->calib == kshark_offset_calib && stream->calib_array ? stream->calib_array[0] : 0;
+	const auto end = input.leafEnd + offset;
+	if (end <= INT64_MAX)
+		return int64_t(end);
+	int64_t validEnd = INT64_MIN;
+	for (const auto &record : input.records) {
+		if (record.call.kind != KS_TEXT_CALL_LEAF || record.call.duration_ns <= 0)
+			continue;
+		const auto candidate = __int128(record.entry.ts) + offset + record.call.duration_ns;
+		if (candidate <= INT64_MAX)
+			validEnd = std::max(validEnd, int64_t(candidate));
+	}
+	return validEnd;
 }
 
 bool kshark_text_read_sched(kshark_data_stream *stream, const kshark_entry *entry, kshark_text_sched *sched)

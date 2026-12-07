@@ -293,8 +293,8 @@ void KsGLWidget::rebinForPlotWidth()
 	 */
 	if (_fitInitialPlot) {
 		_fitInitialPlot = false;
-		ksmodel_set_bining(_model.histo(), nBins, _data->rows()[0]->ts,
-				   _data->rows()[_data->size() - 1]->ts);
+		ksmodel_set_full_binning(_model.histo(), nBins, _data->rows()[0]->ts,
+					 _data->rows()[_data->size() - 1]->ts);
 	} else {
 		ksmodel_set_exact_binning(_model.histo(), nBins,
 					 _model.histo()->min, _model.histo()->max);
@@ -1173,8 +1173,27 @@ bool KsGLWidget::zoomToTimeRange(int64_t first, int64_t last)
 	if (last < first)
 		qSwap(first, last);
 	const auto start = histo->data[0]->ts;
-	const auto end = histo->data[histo->data_size - 1]->ts;
+	const auto end = ksmodel_data_end(histo);
 	const int64_t bins = histo->n_bins;
+	if (ksmodel_has_extended_end(histo)) {
+		first = qBound(start, first, end);
+		last = qBound(first, last, end);
+		if (first == last) {
+			if (last < end)
+				++last;
+			else
+				--first;
+		}
+		const auto padding = (last - first) / 20;
+		const auto min = first - qMin(padding, first - start);
+		const auto max = last + qMin(padding, end - last);
+		if (histo->min != min || histo->max != max) {
+			ksmodel_set_exact_binning(histo, bins, min, max);
+			_model.fill(_data);
+			QWidget::update();
+		}
+		return true;
+	}
 	const auto duration = last - first;
 	const auto padding = duration / 20;
 	const auto wanted = duration + qMin(padding, first - start) + qMin(padding, end - last);
@@ -1198,7 +1217,7 @@ void KsGLWidget::showGoToTime()
 		return;
 	auto **traceRows = histo->data;
 	const auto rowCount = histo->data_size;
-	const auto first = traceRows[0]->ts, last = traceRows[rowCount - 1]->ts;
+	const auto first = traceRows[0]->ts, last = ksmodel_data_end(histo);
 	if (quint64(last) - quint64(first) > quint64(std::numeric_limits<int64_t>::max()))
 		return;
 	const int64_t extent = last - first;
@@ -1305,7 +1324,7 @@ void KsGLWidget::showGoToTime()
 	start.setFocus();
 	start.selectAll();
 	if (dialog.exec() != QDialog::Accepted || !histo->n_bins || histo->data != traceRows || histo->data_size != rowCount ||
-	    histo->data[0]->ts != first || histo->data[rowCount - 1]->ts != last ||
+	    histo->data[0]->ts != first || ksmodel_data_end(histo) != last ||
 	    (histo->min == viewStart && histo->max == viewEnd))
 		return;
 	ksmodel_set_exact_binning(histo, histo->n_bins, viewStart, viewEnd);
@@ -1492,7 +1511,8 @@ void KsGLWidget::_defaultPlots(kshark_context *kshark_ctx)
 	/* Now load the entire set of trace data. */
 	tMin = _data->rows()[0]->ts;
 	tMax = _data->rows()[_data->size() - 1]->ts;
-	ksmodel_set_bining(_model.histo(), nBins, tMin, tMax);
+	_model.histo()->data_end = _data->timelineEnd();
+	ksmodel_set_full_binning(_model.histo(), nBins, tMin, tMax);
 }
 
 /**

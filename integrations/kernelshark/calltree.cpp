@@ -629,7 +629,7 @@ QPair<int, int> callTaskKey(const kshark_entry *entry)
 
 struct DecodedCallRecord {
     static constexpr uint16_t missingFlags = 0x100;
-    unsigned long long address = 0, duration = 0, retaddr = 0;
+    unsigned long long address = 0, duration = 0, returnSite = 0;
     int depth = -1;
     uint16_t flags = missingFlags;
     CallContext textContext = UnknownContext;
@@ -658,7 +658,7 @@ DecodedCallRecord decodeCallFields(const CallFields &layout, const tep_record *r
             decoded.duration = finish - start;
         }
     } else
-        layout.retaddr.read<BigEndian>(record, decoded.retaddr);
+        layout.retaddr.read<BigEndian>(record, decoded.returnSite);
     return decoded;
 }
 
@@ -671,6 +671,7 @@ DecodedCallRecord decodeCallRecordLocked(const StreamEvents &stream, const CallF
             return {};
         DecodedCallRecord decoded;
         decoded.address = call.symbol_id;
+        decoded.returnSite = call.return_site_id;
         decoded.depth = call.depth;
         switch (call.context) {
         case KS_TEXT_CONTEXT_TASK: decoded.textContext = TaskContext; break;
@@ -922,10 +923,10 @@ void CallScanner::decode(const StreamEvents &stream, QVector<int> &stack, const 
         result.calls.push_back({row, record.leaf ? row : -1, record.address, record.leaf ? record.duration : 0,
                                 depth, parent, recordedRootDepth, record.leaf && record.hasDuration, context, sample,
                                 record.contextInferred});
-        if (indexTask && (record.retaddr || !result.inlineReturnSites.empty())) {
+        if (indexTask && (record.returnSite || !result.inlineReturnSites.empty())) {
             if (result.inlineReturnSites.empty())
                 result.inlineReturnSites.resize(result.calls.size() - 1);
-            result.inlineReturnSites.push_back(record.retaddr);
+            result.inlineReturnSites.push_back(record.returnSite);
         }
         if (indexTask && sample)
             result.rescheduleOrder.push_back({uint32_t(callIndex), 0});
@@ -4080,6 +4081,17 @@ QString recordedTextCallSite(const QString &returnSite)
     return QStringLiteral("%1+%2/%3").arg(match.captured(1), hexValue(offset - 1), hexValue(size));
 }
 #endif
+
+QString recordedCallSite(const StreamEvents &source, unsigned long long site)
+{
+#ifdef KS_FTRACE_TEXT_FORMAT
+    if (source.text) {
+        const auto *printed = kshark_text_return_site(source.stream, site);
+        return printed ? recordedTextCallSite(QString::fromLocal8Bit(printed)) : QString{};
+    }
+#endif
+    return recordedCallSite(source.tep, site);
+}
 
 QStringList argumentWords(tep_handle *tep, tep_event *event, const tep_record *record)
 {
@@ -10479,7 +10491,11 @@ public:
             return;
         auto **rows = data->rows();
         const auto first = std::max(range->first, rows[0]->ts);
+#ifdef KS_HAS_TEXT_TIME_EXTENT
+        const auto last = std::min(range->second, data->timelineEnd());
+#else
         const auto last = std::min(range->second, rows[data->size() - 1]->ts);
+#endif
         if (first <= last && fitInterval({first, last}, analysisFocus()))
             graph->setFocus(Qt::OtherFocusReason);
     }
@@ -10591,6 +10607,10 @@ public:
         } else if (scope == Analysis::Scope::Task) {
             first = rows[0]->ts;
             last = rows[data->size() - 1]->ts;
+#ifdef KS_HAS_TEXT_TIME_EXTENT
+            if (metric == Analysis::Metric::Calls)
+                last = data->timelineEnd();
+#endif
             if (metric == Analysis::Metric::CpuActivity || metric == Analysis::Metric::Events) {
                 if (const auto bounds = eventStreamBounds(analysisStream, data->size())) {
                     first = rows[bounds->begin]->ts;
@@ -10624,10 +10644,10 @@ public:
                     if (++level > depthLimit)
                         break;
                     const auto &slices = lane.slices;
-                    const auto begin = std::lower_bound(slices.cbegin(), slices.cend(), start,
-                        [startsOnly](const Slice &slice, int64_t time) {
-                            return (startsOnly ? slice.startTime : slice.endTime) < time;
-                        });
+                    const auto begin = startsOnly ? std::lower_bound(slices.cbegin(), slices.cend(), start,
+                        [](const Slice &slice, int64_t time) { return slice.startTime < time; })
+                        : lane.ends.firstAtOrAfter(slices.cbegin(), slices.cbegin(), slices.cend(), start,
+                            [](const Slice &slice) -> const Slice & { return slice; });
                     const auto end = std::upper_bound(begin, slices.cend(), finish,
                         [](int64_t time, const Slice &slice) { return time < slice.startTime; });
                     if (begin != end) {
@@ -11132,8 +11152,8 @@ private:
     };
 
     struct InlineSiteRun {
-        ssize_t firstEntry, lastEntry, lastReturn;
-        int64_t tracedTime;
+        ssize_t firstEntry, lastEntry;
+        int64_t endTime, tracedTime;
         int calls;
     };
 
@@ -11181,12 +11201,76 @@ private:
     using InlineView = std::tuple<int64_t, int64_t, int, int, quint64>;
 #endif
 
+    struct SliceEndOrder {
+        static constexpr size_t blockSize = 64;
+        struct Block { int64_t maximum, prefixMaximum; };
+        std::vector<Block> blocks;
+        int64_t last = std::numeric_limits<int64_t>::min();
+        bool monotone = true;
+
+        void append(size_t position, int64_t endTime)
+        {
+            monotone &= last <= endTime;
+            last = endTime;
+            if (position % blockSize == 0) {
+                const auto prefix = blocks.empty() ? endTime : std::max(blocks.back().prefixMaximum, endTime);
+                blocks.push_back({endTime, prefix});
+            } else {
+                auto &block = blocks.back();
+                block.maximum = std::max(block.maximum, endTime);
+                block.prefixMaximum = std::max(block.prefixMaximum, endTime);
+            }
+        }
+
+        template <typename Iterator, typename SliceOf>
+        Iterator firstAtOrAfter(Iterator origin, Iterator begin, Iterator end, int64_t time, const SliceOf &sliceOf) const
+        {
+            if (monotone) {
+                return std::lower_bound(begin, end, time,
+                    [&](const auto &item, int64_t value) { return sliceOf(item).endTime < value; });
+            }
+            const auto limit = size_t(end - origin);
+            auto position = size_t(begin - origin);
+            if (position == 0) {
+                const auto block = std::lower_bound(blocks.cbegin(), blocks.cend(), time,
+                    [](const Block &candidate, int64_t value) { return candidate.prefixMaximum < value; });
+                position = size_t(block - blocks.cbegin()) * blockSize;
+            }
+            while (position < limit) {
+                const auto block = position / blockSize;
+                const auto finish = std::min(limit, (block + 1) * blockSize);
+                if (blocks[block].maximum >= time) {
+                    for (; position < finish; ++position)
+                        if (sliceOf(origin[position]).endTime >= time)
+                            return origin + position;
+                }
+                position = finish;
+            }
+            return end;
+        }
+    };
+
+    struct LaneSubset {
+        std::vector<size_t> positions;
+        SliceEndOrder ends;
+    };
+
     struct Lane {
         std::vector<Slice> slices;
-        QHash<int, std::vector<size_t>> byCpu;
+        SliceEndOrder ends;
+        QHash<int, LaneSubset> byCpu;
         std::vector<InlineSiteRun> inlineRuns;
         int previousInlineSibling = -1;
         bool mixedDepths = false;
+
+        void indexSlice(int cpu, size_t position)
+        {
+            const auto endTime = slices[position].endTime;
+            ends.append(position, endTime);
+            auto &subset = byCpu[cpu];
+            subset.ends.append(subset.positions.size(), endTime);
+            subset.positions.push_back(position);
+        }
     };
 
     using CallLanes = std::vector<std::pair<int, Lane>>;
@@ -13714,10 +13798,12 @@ private:
             size_t(indexCpus.size()) * 64 + size_t(calls.streams.size()) * (sizeof(StreamEvents) + 64);
         for (const auto &lane : lanes) {
             bytes += lane.second.slices.capacity() * sizeof(Slice) +
+                lane.second.ends.blocks.capacity() * sizeof(SliceEndOrder::Block) +
                 lane.second.inlineRuns.capacity() * sizeof(InlineSiteRun) +
                 size_t(lane.second.byCpu.capacity()) * sizeof(void *);
-            for (const auto &indices : lane.second.byCpu)
-                bytes += sizeof(indices) + 4 * sizeof(void *) + indices.capacity() * sizeof(size_t);
+            for (const auto &subset : lane.second.byCpu)
+                bytes += sizeof(subset) + 4 * sizeof(void *) + subset.positions.capacity() * sizeof(size_t) +
+                    subset.ends.blocks.capacity() * sizeof(SliceEndOrder::Block);
         }
         return bytes;
     }
@@ -13965,7 +14051,7 @@ private:
         indexTimer.start(1);
     }
 
-    bool indexInlineSiblings(Lane &lane, size_t index, kshark_entry **rows)
+    bool indexInlineSiblings(Lane &lane, size_t index, kshark_entry **rows, int64_t endTime)
     {
         if (calls.inlineReturnSites.size() != calls.calls.size())
             return false;
@@ -13978,19 +14064,23 @@ private:
         if (previous.parent != call.parent || previous.context != call.context || previous.exit >= call.entry ||
             calls.calls[call.parent].exit < call.exit || rows[previous.entry]->cpu != rows[call.entry]->cpu)
             return false;
+        const auto startTime = rows[call.entry]->ts;
+        const auto previousEndTime = callEndTime(previous, rows);
+        if (previousEndTime > startTime)
+            return false;
         if (calls.inlineReturnSites[previousIndex] != site)
             return true;
 
-        const auto duration = rows[call.exit]->ts - rows[call.entry]->ts;
+        const auto duration = endTime - startTime;
         if (!lane.inlineRuns.empty() && lane.inlineRuns.back().lastEntry == previous.entry) {
             auto &run = lane.inlineRuns.back();
             run.lastEntry = call.entry;
-            run.lastReturn = call.exit;
+            run.endTime = endTime;
             run.tracedTime += duration;
             ++run.calls;
         } else {
-            lane.inlineRuns.push_back({previous.entry, call.entry, call.exit,
-                                       rows[previous.exit]->ts - rows[previous.entry]->ts + duration, 2});
+            lane.inlineRuns.push_back({previous.entry, call.entry, endTime,
+                                       previousEndTime - rows[previous.entry]->ts + duration, 2});
         }
         return true;
     }
@@ -14029,11 +14119,12 @@ private:
                 }
                 block.addSymbol(symbols.entries.at(symbol).hash);
                 auto &lane = laneBuilder[call.depth];
-                const bool followsInlineSibling = indexInlineSiblings(lane, sliceIndex, rows);
-                lane.byCpu[entryCpu].push_back(lane.slices.size());
-                lane.slices.push_back({entry->ts, callEndTime(call, rows), call.entry, call.exit,
+                const auto endTime = callEndTime(call, rows);
+                const bool followsInlineSibling = indexInlineSiblings(lane, sliceIndex, rows, endTime);
+                lane.slices.push_back({entry->ts, endTime, call.entry, call.exit,
                                        symbol, call.depth, call.context, call.rescheduleSamples, followsInlineSibling,
                                        call.contextInferred});
+                lane.indexSlice(entryCpu, lane.slices.size() - 1);
             }
             const auto endWait = std::min(waits.spans.size(), waitIndex + indexBatchRows);
             for (; waitIndex < endWait; ++waitIndex) {
@@ -14404,9 +14495,15 @@ private:
 
         auto **rows = window->traceDataStore()->rows();
         const auto outer = chain.last().toObject();
-        auto *tep = calls.streams.value(stream).tep;
-        const auto containing = fg::compactFunctionName(outer.value("inline_chain_truncated").toBool()
-            ? functionName(tep, site - 1) : outer.value("function").toString());
+        const auto source = calls.streams.value(stream);
+        auto containing = outer.value("function").toString();
+        if (outer.value("inline_chain_truncated").toBool()) {
+            containing = source.text ? recordedCallSite(source, site).section(QLatin1Char('+'), 0, 0)
+                                     : functionName(source.tep, site - 1);
+            if (containing.isEmpty())
+                return owner;
+        }
+        containing = fg::compactFunctionName(containing);
         while (owner->parent >= 0 && calls.inlineReturnSites[owner->parent] == site) {
             const auto &parent = calls.calls[owner->parent];
             if (owner->depth != parent.depth + 1 || owner->context != parent.context ||
@@ -14502,8 +14599,8 @@ private:
         inlineView = view;
         inlineCandidateSites.clear();
         QStringList sites, contextSites;
-        auto *tep = calls.streams.value(stream).tep;
-        if (tep && calls.inlineReturnSites.size() == calls.calls.size()) {
+        const auto source = calls.streams.value(stream);
+        if ((source.tep || source.text) && calls.inlineReturnSites.size() == calls.calls.size()) {
             constexpr int maxCandidates = 768;
             constexpr int contextRunsPerSide = 8;
             const auto numLanes = std::min(levels(), maxCandidates);
@@ -14515,12 +14612,12 @@ private:
                 const auto *call = callAt(calls, slice.entry);
                 if (!call)
                     return;
-                const auto address = calls.inlineReturnSites[call - calls.calls.data()];
-                if (!address)
+                const auto site = calls.inlineReturnSites[call - calls.calls.data()];
+                if (!site)
                     return;
-                auto found = formatted.constFind(address);
+                auto found = formatted.constFind(site);
                 if (found == formatted.cend())
-                    found = formatted.insert(address, recordedCallSite(tep, address));
+                    found = formatted.insert(site, recordedCallSite(source, site));
                 if (found->isEmpty())
                     return;
                 inlineCandidateSites.append({slice.entry, *found});
@@ -14532,19 +14629,24 @@ private:
             };
             for (int level = 0; level < numLanes; ++level) {
                 const auto &lane = lanes[level].second;
-                const auto collect = [&](auto begin, auto end, auto sliceOf) {
-                    const auto first = std::lower_bound(begin, end, histo->min, [&](const auto &item, int64_t time) {
-                        return sliceOf(item).endTime < time;
-                    });
+                const auto collect = [&](auto begin, auto end, const SliceEndOrder &order, auto sliceOf) {
+                    const auto first = order.firstAtOrAfter(begin, begin, end, histo->min, sliceOf);
                     const auto last = std::upper_bound(first, end, histo->max, [&](int64_t time, const auto &item) {
                         return time < sliceOf(item).startTime;
                     });
                     const auto count = last - first;
                     const auto take = std::min<decltype(last - first)>(count, remaining / (numLanes - level));
                     remaining -= take;
-                    for (decltype(last - first) offset = 0; offset < take; ++offset) {
+                    auto next = first;
+                    for (decltype(last - first) offset = 0; offset < take && next != last; ++offset) {
                         const auto position = take == 1 ? 0 : offset * (count - 1) / (take - 1);
-                        consider(sliceOf(*(first + position)), false);
+                        auto candidate = std::max(next, first + position);
+                        if (sliceOf(*candidate).endTime < histo->min)
+                            candidate = order.firstAtOrAfter(begin, candidate + 1, last, histo->min, sliceOf);
+                        if (candidate == last)
+                            break;
+                        consider(sliceOf(*candidate), false);
+                        next = candidate + 1;
                     }
                     if (first == last && (first == begin || first == end || !sliceOf(*first).followsInlineSibling))
                         return;
@@ -14581,9 +14683,10 @@ private:
                     }
                 };
                 if (cpuFilter < 0)
-                    collect(lane.slices.cbegin(), lane.slices.cend(), [](const Slice &slice) -> const Slice & { return slice; });
+                    collect(lane.slices.cbegin(), lane.slices.cend(), lane.ends, [](const Slice &slice) -> const Slice & { return slice; });
                 else if (const auto subset = lane.byCpu.constFind(cpuFilter); subset != lane.byCpu.cend())
-                    collect(subset->cbegin(), subset->cend(), [&](size_t index) -> const Slice & { return lane.slices[index]; });
+                    collect(subset->positions.cbegin(), subset->positions.cend(), subset->ends,
+                        [&](size_t index) -> const Slice & { return lane.slices[index]; });
             }
             for (const auto &site : contextSites)
                 if (!unique.contains(site))
@@ -14734,7 +14837,7 @@ private:
             if (!std::is_sorted(slices.cbegin(), slices.cend(), byEntry))
                 std::sort(slices.begin(), slices.end(), byEntry);
             for (size_t index = 0; index < slices.size(); ++index) {
-                projected.byCpu[rows[slices[index].entry]->cpu].push_back(index);
+                projected.indexSlice(rows[slices[index].entry]->cpu, index);
                 projected.mixedDepths |= slices[index].depth != slices.front().depth;
             }
         }
@@ -14759,15 +14862,15 @@ private:
             const int frames = chain.size() - !chain.last().toObject().value("inline_chain_truncated").toBool();
             const auto &recordedLane = lanes[lane - 1].second;
             const auto *run = inlineRunAt(recordedLane, row);
-            const auto invocation = run ? *run :
-                InlineSiteRun{row, row, call->exit, rows[call->exit]->ts - rows[row]->ts, 1};
+            const auto endTime = callEndTime(*call, rows);
+            const auto invocation = run ? *run : InlineSiteRun{row, row, endTime, endTime - rows[row]->ts, 1};
             const auto &slices = recordedLane.slices;
             const auto recorded = std::lower_bound(slices.cbegin(), slices.cend(), invocation.firstEntry,
                 [](const Slice &slice, ssize_t entry) { return slice.entry < entry; });
             if (recorded == slices.cend() || recorded->entry != invocation.firstEntry)
                 return;
             const ssize_t previous = recorded != slices.cbegin() && recorded->followsInlineSibling ? std::prev(recorded)->entry : -1;
-            const InlineFrameSpan span{{rows[invocation.firstEntry]->ts, rows[invocation.lastReturn]->ts},
+            const InlineFrameSpan span{{rows[invocation.firstEntry]->ts, invocation.endTime},
                                        invocation.tracedTime, invocation.calls};
             inlineSlices.push_back({row, invocation.firstEntry, invocation.lastEntry, previous, lane, 0, inspected, chain,
                                     std::vector<std::optional<InlineFrameSpan>>(frames, span)});
@@ -15814,22 +15917,26 @@ private:
                     paintCallHit(shape);
                 addHit(range, std::move(shape));
             };
-            auto drawVisible = [&](auto begin, auto last, auto sliceOf) {
-                auto first = std::lower_bound(begin, last, histo->min, [&](const auto &item, int64_t time) {
-                    return sliceOf(item).endTime < time;
-                });
+            auto drawVisible = [&](auto begin, auto last, const SliceEndOrder &order, auto sliceOf) {
+                auto first = order.firstAtOrAfter(begin, begin, last, histo->min, sliceOf);
                 last = std::upper_bound(first, last, histo->max, [&](int64_t time, const auto &item) {
                     return time < sliceOf(item).startTime;
                 });
                 while (first != last) {
                     const auto &slice = sliceOf(*first);
+                    if (slice.endTime < histo->min) {
+                        first = order.firstAtOrAfter(begin, first + 1, last, histo->min, sliceOf);
+                        continue;
+                    }
                     const int pixel = xOf(slice.startTime);
                     const auto binEnd = ksmodel_bin_ts(histo, pixel - plot.left() + 1);
                     const bool fitsPixel = slice.endTime < binEnd || pixel == plot.right();
                     auto after = first + 1;
-                    if (fitsPixel && after != last) {
+                    if (fitsPixel && after != last && (order.monotone || slice.startTime >= histo->min)) {
                         if (pixel == plot.right()) {
                             after = last;
+                        } else if (!order.monotone) {
+                            after = order.firstAtOrAfter(begin, after, last, binEnd, sliceOf);
                         } else {
                             constexpr auto scanLimit = 4;
                             const auto samePixel = [&](const auto &item) { return sliceOf(item).endTime < binEnd; };
@@ -15871,11 +15978,12 @@ private:
             };
             if (buildHits) {
                 if (cpuFilter < 0) {
-                    drawVisible(callsInLane.slices.cbegin(), callsInLane.slices.cend(), [](const Slice &slice) -> const Slice & {
+                    drawVisible(callsInLane.slices.cbegin(), callsInLane.slices.cend(), callsInLane.ends, [](const Slice &slice) -> const Slice & {
                         return slice;
                     });
                 } else if (const auto subset = callsInLane.byCpu.constFind(cpuFilter); subset != callsInLane.byCpu.cend()) {
-                    drawVisible(subset->cbegin(), subset->cend(), [&](size_t index) -> const Slice & { return callsInLane.slices[index]; });
+                    drawVisible(subset->positions.cbegin(), subset->positions.cend(), subset->ends,
+                        [&](size_t index) -> const Slice & { return callsInLane.slices[index]; });
                 }
             } else {
                 for (size_t index = 0; index < range.hits.size(); ++index)
@@ -16331,6 +16439,11 @@ private:
     }
 
 #ifdef KS_HAS_TRACE_DETAILS
+    static QString leafMarkerUnavailable()
+    {
+        return QStringLiteral("This leaf has only one recorded event. Use Analyze this interval to measure its displayed duration.");
+    }
+
     void markSliceInterval(ssize_t first, ssize_t last)
     {
         const auto *data = window->traceDataStore();
@@ -16356,7 +16469,10 @@ private:
                 markSliceInterval(first, last);
             }
         } else if (const auto *call = callAt(calls, inspection.intervalRow)) {
-            markSliceInterval(call->entry, call->exit);
+            if (call->entry == call->exit)
+                window->statusBar()->showMessage(leafMarkerUnavailable(), 5000);
+            else
+                markSliceInterval(call->entry, call->exit);
         }
     }
 
@@ -16393,7 +16509,7 @@ private:
         sliceMenu->addSection(heading.replace(QLatin1Char('&'), QStringLiteral("&&")))->setToolTip(title);
         const auto addAction = [this, revision = interactionRevision]
                                (QMenu *menu, const QString &text, auto action) {
-            menu->addAction(text, this, [this, revision, action] {
+            return menu->addAction(text, this, [this, revision, action] {
                 if (enabled && indexed && !loading && revision == interactionRevision)
                     action();
             });
@@ -16450,9 +16566,13 @@ private:
                 analyzeResumeCpu(resume, QStringLiteral("Timeline slice"));
             });
         const auto endpoints = call ? std::make_pair(call->entry, call->exit) : waitPhaseRows(*wait, waitHit->woken);
-        addAction(sliceMenu, QStringLiteral("Set A/B to this interval\tR"), [this, endpoints] {
+        auto *setMarkers = addAction(sliceMenu, QStringLiteral("Set A/B to this interval\tR"), [this, endpoints] {
             markSliceInterval(endpoints.first, endpoints.second);
         });
+        if (call && call->entry == call->exit) {
+            setMarkers->setEnabled(false);
+            setMarkers->setToolTip(leafMarkerUnavailable());
+        }
 #ifdef KS_HAS_TRACE_SLICE_EVENTS
         addAction(sliceMenu, QStringLiteral("Browse events in this interval"), [this, range] {
             window->visitTraceSliceEvents(range.first, range.second);
@@ -16834,7 +16954,7 @@ private:
         const auto subset = lane.byCpu.constFind(cpuFilter);
         if (cpuFilter >= 0 && subset == lane.byCpu.cend())
             return;
-        const auto *positions = cpuFilter < 0 ? nullptr : &*subset;
+        const auto *positions = cpuFilter < 0 ? nullptr : &subset->positions;
         const auto focus = callGroupOffset(lane, positions, group, selected);
         if (group.count > groupMenuLimit) {
             openGroupList(group.count, false, anchor, revision, focus, [this, lane = &lane, group, positions](size_t offset, GroupListModel::Detail detail) {
@@ -17224,7 +17344,7 @@ private:
             const int cpuFilter = cpu->currentData().toInt();
             const auto subset = lane.byCpu.constFind(cpuFilter);
             return (cpuFilter < 0 || subset != lane.byCpu.cend()) &&
-                callGroupOffset(lane, cpuFilter < 0 ? nullptr : &*subset, *group, call->entry).has_value();
+                callGroupOffset(lane, cpuFilter < 0 ? nullptr : &subset->positions, *group, call->entry).has_value();
         });
     }
 
@@ -18015,7 +18135,7 @@ private:
             return adjacent(lane.slices, [](const Slice &slice) -> const Slice & { return slice; });
         const auto subset = lane.byCpu.constFind(cpuFilter);
         return subset == lane.byCpu.cend() ? nullptr :
-            adjacent(*subset, [&](size_t index) -> const Slice & { return lane.slices[index]; });
+            adjacent(subset->positions, [&](size_t index) -> const Slice & { return lane.slices[index]; });
     }
 
     const Call *relatedCall(const Call &current, CallDirection direction) const

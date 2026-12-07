@@ -304,6 +304,7 @@ public:
 
 	/** Get the size of the data array. */
 	ssize_t size() const {return _dataSize;}
+	int64_t timelineEnd() const;
 
 	/** Set the size of the data (number of entries). */
 	void setSize(ssize_t s) {_dataSize = s;}
@@ -345,6 +346,7 @@ private:
 
 	/** The size of the data array. */
 	ssize_t			_dataSize;
+	int64_t			_textLeafEnd = INT64_MIN;
 	EventCatalog		_eventCatalog;
 	QVector<QPair<ssize_t, ssize_t>> _eventStreamRows;
 	QHash<quint64, QPair<ssize_t, ssize_t>> _taskRows;

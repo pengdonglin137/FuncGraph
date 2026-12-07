@@ -249,7 +249,9 @@ python3 ./funcgraph.py --no-config --timeline --report-mode single --output copi
 ./start "/path/to/trace.dat" --no-preset
 ```
 
-把路径换成未压缩的 trace-cmd 容器；如果是 `.dat.gz`，[先解压一份副本](#打开-gzip-压缩的记录)。ftrace 文本、uftrace 目录和 JSONL 应走 [HTML 报告入口](https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#已有记录直接生成报告)。只有调度事件的 `.dat` 可以看事件和等待，但不会有未录制的函数调用。按 `Ctrl+K` 查任务或 PID，从结果选 **Open FuncGraph Timeline**。如果正看的是 CPU 结果，请改选任务。
+把路径换成未压缩的 trace-cmd 容器；如果是 `.dat.gz`，[先解压一份副本](#打开-gzip-压缩的记录)。也可直接打开带时间戳、CPU 和任务/PID 列的 ftrace 文本，把命令中的路径换成文本文件即可。没有时间戳的 ftrace 文本、uftrace 目录和 JSONL 请走 [HTML 报告入口](https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#已有记录直接生成报告)。
+
+按 `Ctrl+K` 查任务或 PID，从结果选 **Open FuncGraph Timeline**。如果正看的是 CPU 结果，请改选任务。只有调度事件的记录可以看事件和等待，但不包含函数调用。
 
 需要源码时，按[内核预设说明](https://github.com/pengdonglin137/FuncGraph/tree/master/integrations/kernelshark#kernel-preset--内核预设)设置与采集匹配的镜像和源码。
 

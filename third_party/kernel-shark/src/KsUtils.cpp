@@ -21,6 +21,7 @@
 // KernelShark
 #include "libkshark-plugin.h"
 #include "libkshark-tepdata.h"
+#include "libkshark-text.h"
 #include "KsUtils.hpp"
 #include "KsWidgetsLib.hpp"
 
@@ -900,6 +901,7 @@ void KsDataStore::_freeData()
 	free(_rows);
 	_rows = nullptr;
 	_dataSize = 0;
+	_textLeafEnd = INT64_MIN;
 	_eventCatalog = {};
 	_eventStreamRows.clear();
 	_taskRows.clear();
@@ -907,6 +909,14 @@ void KsDataStore::_freeData()
 	_eventStreamCpuRowCounts.clear();
 	_eventFilterKeys.reset();
 	_allTextRowsVisible = true;
+}
+
+int64_t KsDataStore::timelineEnd() const
+{
+	if (_dataSize <= 0)
+		return 0;
+	const auto last = _rows[_dataSize - 1]->ts;
+	return _textLeafEnd > last && __int128(_textLeafEnd) - _rows[0]->ts <= INT64_MAX ? _textLeafEnd : last;
 }
 
 /** Reload the trace data. */
@@ -1020,6 +1030,11 @@ void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *c
 
 	const auto streamIds = KsUtils::getStreamIdList(kshark_ctx);
 	const bool rebuildStreamRows = rebuildEventCatalog || rowsReordered;
+	if (rebuildStreamRows) {
+		_textLeafEnd = INT64_MIN;
+		for (const int sd : streamIds)
+			_textLeafEnd = std::max(_textLeafEnd, kshark_text_leaf_end(kshark_ctx->stream[sd]));
+	}
 	constexpr int taskRangeLimit = 65536;
 	bool buildTaskRanges = rebuildStreamRows && _dataSize >= 100000;
 	if (rebuildStreamRows)

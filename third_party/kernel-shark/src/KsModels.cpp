@@ -1428,8 +1428,9 @@ void KsGraphModel::fill(KsDataStore *data)
 
 	beginResetModel();
 
+	_histo.data_end = data->timelineEnd();
 	if (_histo.n_bins == 0)
-		ksmodel_set_bining(&_histo,
+		ksmodel_set_full_binning(&_histo,
 				   KS_DEFAULT_NBUNS,
 				   entries[0]->ts,
 				   entries[n - 1]->ts);
@@ -1525,7 +1526,7 @@ void KsGraphModel::zoomBy(long double scale, int mark)
 		return;
 
 	const auto current = _histo.max - _histo.min;
-	const auto available = _histo.data[_histo.data_size - 1]->ts - _histo.data[0]->ts;
+	const auto available = ksmodel_data_end(&_histo) - _histo.data[0]->ts;
 	if (available <= 0 || (scale >= 1 && current >= available))
 		return;
 
@@ -1547,7 +1548,7 @@ void KsGraphModel::quickZoomOut()
 		return;
 	beginResetModel();
 
-	ksmodel_set_bining(&_histo,
+	ksmodel_set_full_binning(&_histo,
 			   _histo.n_bins,
 			   _histo.data[0]->ts,
 			   _histo.data[_histo.data_size - 1]->ts);
@@ -1585,7 +1586,9 @@ void KsGraphModel::reset()
 void KsGraphModel::update(KsDataStore *data)
 {
 	beginResetModel();
-	if (data)
+	if (data) {
+		_histo.data_end = data->timelineEnd();
 		ksmodel_fill(&_histo, data->rows(), data->size());
+	}
 	endResetModel();
 }

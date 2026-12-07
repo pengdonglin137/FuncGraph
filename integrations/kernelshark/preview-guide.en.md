@@ -249,7 +249,9 @@ For your own recording, use the same file and buffer. Do not compare timestamps 
 ./start "/path/to/trace.dat" --no-preset
 ```
 
-Use the path to an uncompressed trace-cmd container, or [extract a `.dat.gz` first](#open-a-gzip-compressed-recording). For ftrace text, uftrace directories, or JSONL, use the [HTML reporting workflow](https://github.com/pengdonglin137/FuncGraph#already-have-a-trace-generate-a-report-directly). A scheduling-only `.dat` can show events and waits, but it does not contain function calls. Press `Ctrl+K`, find a task or PID, and choose **Open FuncGraph Timeline**. If you have a CPU result selected, choose a task instead.
+Use an uncompressed trace-cmd container, or [extract a `.dat.gz` first](#open-a-gzip-compressed-recording). You can also open ftrace text with timestamps, CPU and task/PID columns by replacing the path with your text file. For timestamp-free ftrace text, uftrace directories, or JSONL, use the [HTML reporting workflow](https://github.com/pengdonglin137/FuncGraph#already-have-a-trace-generate-a-report-directly).
+
+Press `Ctrl+K`, find a task or PID, and choose **Open FuncGraph Timeline**. If you have a CPU result selected, choose a task instead. Scheduling-only recordings show events and waits, but contain no function calls.
 
 For source, use a [kernel preset](https://github.com/pengdonglin137/FuncGraph/tree/master/integrations/kernelshark#kernel-preset--内核预设) with the matching image and source tree.
 

@@ -5,13 +5,18 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QElapsedTimer>
 #include <QErrorMessage>
 #include <QFile>
+#include <QHelpEvent>
 #include <QImage>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPushButton>
+#include <QStatusBar>
 #include <QToolButton>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -19,6 +24,7 @@
 #include <QTextBrowser>
 #include <QThread>
 #include <QTimer>
+#include <QToolTip>
 #include <QTreeWidget>
 
 #include <cstdlib>
@@ -121,11 +127,14 @@ int main(int argc, char **argv)
     const auto worker = sample(directory, "metadata-worker", R"SH(#!/bin/sh
 while IFS= read -r request; do
     case "$request" in
-        *'"op":"presets"'*) printf '{"id":0,"presets":["test-source"]}\n'; continue ;;
+        *'"op":"presets"'*) printf '{"id":0,"presets":["test-source"],"inline_sites":true}\n'; continue ;;
     esac
     id=${request#*'"id":'}
-    id=${id%%[!0-9]*}
+    id=${id%%,*}
     case "$request" in
+        *'"op":"inline_sites"'*'"preset":"test-source"'*'"sites":["outer+0x8/0x10"]'*)
+            printf '{"id":%s,"sites":{"outer+0x8/0x10":[{"location":"leaf_wrapper at caller.h:10","function":"leaf_wrapper","file":"caller.h","line":10,"inlined_by":false},{"location":"(inlined by) outer at caller.c:17","function":"outer","file":"caller.c","line":17,"inlined_by":true}]}}\n' "$id" ;;
+        *'"op":"inline_sites"'*) printf '{"id":%s,"sites":{}}\n' "$id" ;;
         *'"include_source":false'*) printf '{"id":%s,"source_deferred":true}\n' "$id" ;;
         *'"call_site":"outer+0x8/0x10"'*'"preset":"test-source"'*)
             printf '{"id":%s,"caller_source":[{"location":"outer at caller.c:17","line":17,"code":[[17,"leaf();"]]}]}\n' "$id" ;;
@@ -245,6 +254,27 @@ done
     reject(sample(directory, "not text.txt", QByteArray("binary\0junk", 11)));
 
     expandTask(window, 0, 8);
+    auto *preset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
+    auto *overlay = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-inline-frames"));
+    require(preset && overlay, "missing text Inline controls");
+    waitFor([&] { return preset->findData(QStringLiteral("test-source")) >= 0; }, "test preset was not loaded");
+    const auto originalPreset = preset->currentIndex();
+    preset->setCurrentIndex(preset->findData(QStringLiteral("test-source")));
+    window.markEntry(ssize_t{4}, DualMarkerState::B);
+    auto *timelineGraph = window.graphPtr()->glPtr();
+    const auto *histo = timelineGraph->model()->histo();
+    const auto minimum = histo->min, maximum = histo->max;
+    const auto selected = window.viewPtr()->originalSelectedRow();
+    const auto recordedHeight = timelineGraph->taskExtensionHeight();
+    overlay->trigger();
+    waitFor([&] { return timelineGraph->taskExtensionHeight() > recordedHeight; },
+            "text Inline did not resolve the visible return site before selection");
+    require(histo->min == minimum && histo->max == maximum && window.viewPtr()->originalSelectedRow() == selected &&
+            window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == 4,
+            "automatic text Inline changed the viewport, selection or markers");
+    overlay->trigger();
+    preset->setCurrentIndex(originalPreset);
+    qInfo("PASS automatic text Inline without selection or navigation changes");
     auto *tree = openTree(window);
     waitFor([&] { return tree->topLevelItemCount() > 0 && tree->topLevelItem(0)->childCount() > 0; },
             "Call Tree did not pair the text call or attach its leaf child");
@@ -274,8 +304,7 @@ done
             sampleText.contains(QStringLiteral("outer+0x9/0x10 <ffffffff81000009>")),
             "printed scheduling or return site missing, or raw flags invented");
     auto *source = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-source"));
-    auto *preset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
-    require(source && preset, "missing source pane or preset selector");
+    require(source, "missing source pane");
     if (tabs->indexOf(source->parentWidget()) >= 0)
         tabs->setCurrentWidget(source->parentWidget());
     waitFor([&] { return source->toPlainText().contains(QStringLiteral("No call site resolved")); },
@@ -419,6 +448,186 @@ done
     waitFor([&] { return countOf(QStringLiteral("sched_switch")) == 2 &&
                          countOf(QStringLiteral("sched:sched_waking")) == 1; }, "text event counts lost names or subsystem labels");
     qInfo("PASS text range event counts with recorded names and subsystems");
+
+    const auto inlineSiblings = sample(directory, "inline siblings.txt",
+        "  42.000000 | 2) worker-8 | ...1. |          |  outer() {\n"
+        "  42.000001 | 2) worker-8 | ...1. | 1.125 us |    first(); /* <-outer+0x9/0x10 */\n"
+        "  42.000004 | 2) worker-8 | ...1. | 1.875 us |    second(); /* <-outer+0x9/0x10 */\n"
+        "  42.000008 | 2) worker-8 | ...1. | 8.000 us |  } /* outer */\n");
+    window.loadDataFile(inlineSiblings);
+    require(store->size() == 4, "inline sibling fixture failed to load");
+    expandTask(window, 0, 8);
+    const int baseHeight = graph->taskExtensionHeight();
+    const int laneHeight = (baseHeight - 3) / 3;
+    overlay->trigger();
+    waitFor([&] { return graph->taskExtensionHeight() == baseHeight + laneHeight; },
+            "text siblings did not get a shared Inline lane");
+    graph->grabFramebuffer();
+    const auto plot = graph->taskExtensionRect();
+    const auto *siblingHisto = graph->model()->histo();
+    const int bin = ksmodel_time_to_bin(siblingHisto, store->rows()[2]->ts + 1000);
+    const QPoint inlinePoint(plot.left() + bin, plot.top() + 2 * laneHeight + laneHeight / 2);
+    QHelpEvent help(QEvent::ToolTip, inlinePoint, graph->mapToGlobal(inlinePoint));
+    QApplication::sendEvent(graph, &help);
+    const auto inlineTip = QToolTip::text();
+    require(inlineTip.contains(QStringLiteral("leaf_wrapper")) &&
+            inlineTip.contains(QStringLiteral("Traced extent: 4.875 µs")) &&
+            inlineTip.contains(QStringLiteral("Traced calls: 2 (3.000 µs recorded)")) &&
+            inlineTip.contains(QStringLiteral("Between traced calls: 1.875 µs")),
+            "shared Inline span did not use both printed leaf durations");
+    QToolTip::hideText();
+    overlay->trigger();
+    qInfo("PASS shared text Inline span includes measured leaf durations and separates the gap");
+
+    const auto overlap = sample(directory, "overlapping leaves.txt",
+        QByteArray("  43.000000 | 2) worker-8 | ...1. |          |  outer() {\n"
+                   "  43.000001 | 2) worker-8 | ...1. | 8.000 us |    long_leaf(); /* <-outer+0x9/0x10 */\n") +
+        QByteArray("  43.000001 | 2) worker-8 | ...1. | 0.250 us |    short_leaf();\n").repeated(129) +
+        "  43.000002 | 2) worker-8 | ...1. | 0.250 us |    other_leaf();\n"
+        "  43.000003 | 3) worker-8 | ...1. | 0.250 us |    another_cpu();\n"
+        "  43.000012 | 2) worker-8 | ...1. | 12.000 us |  } /* outer */\n");
+    window.loadDataFile(overlap);
+    require(store->size() == 134, "overlapping text fixture failed to load");
+    expandTask(window, 0, 8);
+    auto *overlapHisto = graph->model()->histo();
+    constexpr int64_t middle = 43000006000;
+    ksmodel_set_bining(overlapHisto, overlapHisto->n_bins, middle - 1000, middle + 1000);
+    graph->model()->update();
+    QApplication::processEvents();
+    const auto tipAt = [&](int lane) {
+        QToolTip::hideText();
+        graph->grabFramebuffer();
+        const auto bounds = graph->taskExtensionRect();
+        const int column = ksmodel_time_to_bin(overlapHisto, middle);
+        const QPoint point(bounds.left() + column, bounds.top() + lane * laneHeight + laneHeight / 2);
+        QHelpEvent tooltip(QEvent::ToolTip, point, graph->mapToGlobal(point));
+        QApplication::sendEvent(graph, &tooltip);
+        return QToolTip::isVisible() ? QToolTip::text() : QString{};
+    };
+    auto *cpuPicker = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
+    require(cpuPicker && cpuPicker->findData(2) >= 0, "missing CPU filter for overlapping calls");
+    const auto allCpus = cpuPicker->currentIndex();
+    for (const int filter : {allCpus, cpuPicker->findData(2)}) {
+        cpuPicker->setCurrentIndex(filter);
+        require(tipAt(2).contains(QStringLiteral("long_leaf")), "wide text leaf disappeared behind earlier short endings");
+        overlay->trigger();
+        waitFor([&] { return tipAt(2).contains(QStringLiteral("leaf_wrapper")); },
+                "the overlapping leaf's visible tail did not discover its inline location");
+        require(tipAt(3).contains(QStringLiteral("long_leaf")), "inline projection hid the recorded leaf's visible tail");
+        overlay->trigger();
+    }
+    cpuPicker->setCurrentIndex(allCpus);
+    QToolTip::hideText();
+    qInfo("PASS clipped overlapping text leaves in recorded and Inline lanes with All CPUs and CPU 2");
+
+    window.markEntry(ssize_t{0}, DualMarkerState::A);
+    window.markEntry(store->size() - 2, DualMarkerState::B);
+    ksmodel_set_bining(overlapHisto, overlapHisto->n_bins, middle - 1000, middle + 1000);
+    graph->model()->update();
+    window.showTraceDetailsTab(viewer);
+    window.activateWindow();
+    graph->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return graph->hasFocus(); }, "could not focus Timeline for interval marker shortcuts");
+    const auto pointAt = [&](int lane) {
+        graph->grabFramebuffer();
+        const auto bounds = graph->taskExtensionRect();
+        return QPoint(bounds.left() + int(ksmodel_time_to_bin(overlapHisto, middle)),
+                      bounds.top() + lane * laneHeight + laneHeight / 2);
+    };
+    const auto openIntervalMenu = [&](int lane) {
+        const auto point = pointAt(lane);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, point, graph->mapToGlobal(point));
+        QApplication::sendEvent(graph, &event);
+        auto *menu = graph->findChild<QMenu *>(QStringLiteral("funcgraph-timeline-slice-menu"));
+        require(menu && menu->isVisible(), "cannot open text slice menu");
+        return menu;
+    };
+    const auto menuAction = [](QMenu *menu, const QString &label) {
+        for (auto *action : menu->actions())
+            if (action->text() == label)
+                return action;
+        qFatal("text slice menu is missing %s", qPrintable(label));
+    };
+    const auto markerLabel = QStringLiteral("Set A/B to this interval\tR");
+    auto *menu = openIntervalMenu(2);
+    auto *markerAction = menuAction(menu, markerLabel);
+    require(!markerAction->isEnabled() && markerAction->toolTip().contains(QStringLiteral("recorded event")) &&
+            menuAction(menu, QStringLiteral("Fit this interval"))->isEnabled() &&
+            menuAction(menu, QStringLiteral("Analyze this interval"))->isEnabled(),
+            "text leaf offered A/B without a return event or lost its displayed interval actions");
+    menu->hide();
+    const auto leafPoint = pointAt(2);
+    for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type, leafPoint, Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(graph, &event);
+    }
+    waitFor([&] { return viewer->originalSelectedRow() == 1 && graph->hasFocus(); },
+            "clicking the visible tail did not select the original text leaf event");
+    const auto markerBounds = std::make_pair(overlapHisto->min, overlapHisto->max);
+    QKeyEvent markLeaf(QEvent::KeyPress, Qt::Key_R, Qt::NoModifier);
+    QApplication::sendEvent(graph, &markLeaf);
+    require(markLeaf.isAccepted() && window.statusBar()->currentMessage().contains(QStringLiteral("one recorded event")) &&
+            window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == store->size() - 2,
+            "the text leaf marker shortcut replaced existing A/B or did not explain why it could not mark a pair");
+    menu = openIntervalMenu(1);
+    markerAction = menuAction(menu, markerLabel);
+    require(markerAction->isEnabled(), "paired text call lost the interval marker action");
+    menu->hide();
+    markerAction->trigger();
+    require(window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == store->size() - 1 &&
+            viewer->originalSelectedRow() == 1 && markerBounds == std::make_pair(overlapHisto->min, overlapHisto->max),
+            "marking a paired text call changed selection or zoom or lost a recorded endpoint");
+    qInfo("PASS text interval markers preserve A/B for a leaf and mark both real events for a paired call");
+
+    const auto tail = sample(directory, "leaf beyond final event.txt",
+        "  44.000000 | 2) worker-8 | ...1. | 40.000 us |  longest_tail();\n"
+        "  44.000010 | 2) worker-8 | ...1. |  1.000 us |  final_event();\n");
+    constexpr int64_t firstTail = 44000000000, lastRecorded = firstTail + 10000, tailEnd = firstTail + 40000;
+    window.loadDataFile(tail);
+    auto *tailHisto = graph->model()->histo();
+    require(store->size() == 2 && store->rows()[1]->ts == lastRecorded && tailHisto->max == tailEnd,
+            "full text overview clipped the longest leaf at the last recorded event or invented a row");
+    expandTask(window, 0, 8);
+    require(graph->zoomToTimeRange(firstTail + 16000, firstTail + 20000) && tailHisto->min > lastRecorded &&
+            tailHisto->max <= tailEnd && tailHisto->tot_count == 0,
+            "fit could not enter the leaf tail without inventing events");
+    const auto tailView = std::make_pair(tailHisto->min, tailHisto->max);
+    graph->model()->shiftForward(tailHisto->n_bins);
+    require(tailHisto->min > tailView.first && tailHisto->max > tailView.second && tailHisto->max <= tailEnd &&
+            tailHisto->tot_count == 0, "panning stopped at the last real row instead of the displayed call end");
+    graph->model()->quickZoomOut();
+    require(tailHisto->min == firstTail && tailHisto->max == tailEnd && tailHisto->tot_count == 2,
+            "full zoom-out did not preserve the separate text timeline extent");
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->text() == QStringLiteral("FuncGraph Range Analysis")) {
+            action->trigger();
+            break;
+        }
+    }
+    auto *analysisMetric = window.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-metric"));
+    auto *analysisScope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-scope"));
+    auto *analysisRun = window.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-run"));
+    require(counts && analysisMetric && analysisScope && analysisRun, "missing tail analysis controls");
+    analysisMetric->setCurrentText(QStringLiteral("Function calls"));
+    analysisScope->setCurrentText(QStringLiteral("Whole task"));
+    analysisRun->click();
+    waitFor([&] {
+        for (int row = 0; row < counts->rowCount(); ++row)
+            if (const auto *name = counts->item(row, 0); name && name->text() == QStringLiteral("longest_tail"))
+                if (const auto *total = counts->item(row, 2))
+                    return total->data(Qt::UserRole).toLongLong() == 40000;
+        return false;
+    }, "Whole task analysis clipped the longest printed call duration");
+    auto *mutableStore = window.findChild<KsDataStore *>();
+    require(mutableStore == store, "could not find the active data store for offset test");
+    constexpr int64_t offset = 1000000;
+    mutableStore->setClockOffset(0, offset);
+    graph->model()->quickZoomOut();
+    require(store->size() == 2 && store->rows()[1]->ts == lastRecorded + offset &&
+            tailHisto->min == firstTail + offset && tailHisto->max == tailEnd + offset,
+            "text leaf extent did not follow its stream's clock offset");
+    qInfo("PASS text leaf tails extend fit, pan, Home and analysis without creating an event; clock offset follows the stream");
 
     for (int index = 2; index < std::min(argc, 4); ++index) {
         window.loadDataFile(QString::fromLocal8Bit(argv[index]));

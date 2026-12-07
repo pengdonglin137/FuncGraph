@@ -71,6 +71,7 @@ struct kshark_trace_histo {
 
 	/** Number of bins. */
 	int			n_bins;
+	int64_t			data_end;
 };
 
 void ksmodel_init(struct kshark_trace_histo *histo);
@@ -100,6 +101,10 @@ void ksmodel_zoom_out(struct kshark_trace_histo *histo,
 
 bool ksmodel_can_zoom_out(const struct kshark_trace_histo *histo, double ratio, int mark);
 bool ksmodel_has_full_range(const struct kshark_trace_histo *histo);
+
+#define KS_HAS_TEXT_TIME_EXTENT 1
+void ksmodel_set_full_binning(struct kshark_trace_histo *histo,
+			      size_t bins, int64_t first, int64_t last_row);
 
 void ksmodel_zoom_in(struct kshark_trace_histo *histo,
 		     double r, int mark);
@@ -193,10 +198,21 @@ static inline bool ksmodel_can_zoom_in(const struct kshark_trace_histo *histo)
 	return histo->n_bins && histo->max - histo->min > 1;
 }
 
+static inline bool ksmodel_has_extended_end(const struct kshark_trace_histo *histo)
+{
+	return histo->data_size && histo->data_end > histo->data[histo->data_size - 1]->ts;
+}
+
+static inline int64_t ksmodel_data_end(const struct kshark_trace_histo *histo)
+{
+	return ksmodel_has_extended_end(histo) ? histo->data_end : histo->data[histo->data_size - 1]->ts;
+}
+
 static inline bool ksmodel_can_shift(const struct kshark_trace_histo *histo, bool forward)
 {
 	return histo->data_size && histo->n_bins > 0 && histo->bin_count &&
-	       histo->bin_count[histo->n_bins + !forward] &&
+	       (histo->bin_count[histo->n_bins + !forward] ||
+		(forward && ksmodel_has_extended_end(histo) && histo->max < histo->data_end)) &&
 	       (forward ? histo->max < INT64_MAX : histo->min > INT64_MIN);
 }
 

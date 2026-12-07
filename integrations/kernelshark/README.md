@@ -79,6 +79,8 @@ To compare text against the same `.dat` recording, export with `trace-cmd report
 
 要和同次录制的 `.dat` 对照，可用 `trace-cmd report -t trace.dat > trace.txt` 保留完整的时间戳精度。导入器不会补造未打印的字段或时间戳位数。折叠成一行的叶子调用按打印的耗时绘制，只能跳到这一条原始事件，不会额外计入返回事件。需要原始事件字段、独立的入口/返回记录，或依赖二进制格式的其他 KernelShark 插件时，仍请保留 `.dat`。
 
+If a leaf ends after the last event timestamp, the timeline still includes its full duration without adding an Events row. / 如果叶子的结束时间晚于最后一条原始事件，时间轴仍会保留完整耗时，但 **Events** 不会多出一行。
+
 If launch prints `Ignoring incompatible FuncGraph plugin`, KernelShark can still open the recording, but FuncGraph's Timeline and details are unavailable. Run `bash integrations/kernelshark/build.sh` from the checkout to rebuild the GUI and plugin together, then reopen the recording. Do not reuse a plugin `.so` from another build.
 
 如果启动时提示 `Ignoring incompatible FuncGraph plugin`，仍可打开记录，但 FuncGraph 的时间轴与详情不可用。请在仓库里执行 `bash integrations/kernelshark/build.sh`，一起重建界面和插件后再打开记录，不要从其他构建目录复制插件 `.so`。
@@ -685,6 +687,8 @@ Names stay inside the visible part of each slice, even when selected. The timeli
 
 To measure an interval, right-click its slice and choose **Set A/B to this interval**. Calls use their recorded entry and return events. Waits use the endpoints of the clicked phase: switch-out to wake, or wake to switch-in. Without a wake event, the endpoints are switch-out and switch-in. Off-screen endpoints still work, without moving the viewport or selected event. Use **Find → Between A/B** to search that interval.
 
+文本中折叠成一行的叶子调用没有独立返回事件，因此此操作和 `R` 不会覆盖已有 A/B。仍可用 **Fit this interval** 或 **Analyze this interval** 查看按打印耗时绘制的区间。 / A folded text leaf has no separate return event, so this action and `R` leave existing A/B markers alone. Use **Fit this interval** or **Analyze this interval** with its displayed duration instead.
+
 If a filter hides the requested original row, **Events** previews the exact row and shows which filters hide it. If Events is closed, the selection stays linked to the timeline, but the preview is only generated when you open Events. **Show in Events** temporarily removes only the local filters hiding the row; **Undo reveal** restores your filters and reading position. If the reveal opened from a linked scope, **Undo scope** is still available after undoing the reveal. The reveal button is not shown if a native filter also hides the row. The preview itself never changes filters or A/B.
 
 原始事件被筛选隐藏时，**Events** 会预览准确的原始行并说明原因。Events 未打开时仍同步选中项，打开后再生成预览。**Show in Events** 只临时解除挡住该行的 Events 页筛选，**Undo reveal** 可恢复之前的筛选和阅读位置。如果是在切片或分析结果的范围内打开事件，撤销临时显示后仍可用 **Undo scope** 回到原列表。原生筛选不会被改变；打开预览也不改筛选或 A/B。
@@ -924,6 +928,8 @@ When debug info resolves an inline chain, **Call Site** lists the frames from th
 Nested calls that inherit a recorded return site can share one displayed inline context. This does not merge recorded calls or prove a tail jump. [Check the original entries in the desktop UI](preview-guide.en.md#check-apparent-duplicates-against-the-recorded-calls) or [verify the shared source in the HTML stack CSV](../../docs/examples.md#export-a-stack-with-inline-context).
 
 桌面端在后台分批查询当前视野的内联位置，不用先选中调用，也不读取源码正文。密集总览会抽样；放大后可查看更多切片。切换预设会清除旧结果。旧版元数据助手仍可通过选中调用并打开 **Source** 解析。 / The desktop discovers inline locations in the visible time range without selecting a call or reading source text. Dense overviews sample call sites; zoom in to see more. Switching presets discards old locations. Older metadata helpers still resolve frames when you select a call and open **Source**.
+
+文本记录也会自动查询内联位置，前提是调用行保留了 `/* <-symbol+0x偏移/0x大小 */`，而且使用了与采集匹配的内核预设。缺少返回位置时不会猜测调用点。 / Automatic discovery also works for text captures with printed `/* <-symbol+0xoffset/0xsize */` return sites and a matching kernel preset. Calls without a printed return site do not get a guessed call site.
 
 相邻的同级调用如果共享外层内联源码路径，外层会合成一个切片，即使返回地址不同；分叉的内层仍分开显示。放大到调用间隔时，桌面端会补查视野两侧的相邻调用，让被裁剪的共享切片仍可悬停和双击定位。悬停可区分实测调用耗时和调用间隔。 / Consecutive sibling calls with the same outer inline source path share one outer slice even if their return addresses differ. Distinct inner paths stay separate. When zoomed into the gap, the desktop checks nearby siblings outside the view so clipped shared slices can still be inspected and fitted. Hover to distinguish recorded call time from time between calls.
 

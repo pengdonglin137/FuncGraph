@@ -44,9 +44,10 @@ struct kshark_text_call {
 	char latency[5];
 	enum kshark_text_latency_format latency_format;
 	bool context_inferred;
+	unsigned int return_site_id;
 };
 
-/* A zero symbol ID or negative duration means the value was not printed. */
+/* A zero symbol or return site ID, or negative duration, means the value was not printed. IDs are stream-local. */
 bool kshark_text_read_call(struct kshark_data_stream *stream,
 			   const struct kshark_entry *entry, struct kshark_text_call *call);
 struct kshark_text_span {
@@ -61,7 +62,9 @@ struct kshark_text_call_details {
 bool kshark_text_read_call_details(struct kshark_data_stream *stream,
 				   const struct kshark_entry *entry, struct kshark_text_call_details *details);
 const char *kshark_text_function_name(struct kshark_data_stream *stream, unsigned long long symbol_id);
+const char *kshark_text_return_site(struct kshark_data_stream *stream, unsigned long long return_site_id);
 bool kshark_text_has_graph_columns(struct kshark_data_stream *stream);
+int64_t kshark_text_leaf_end(struct kshark_data_stream *stream);
 
 struct kshark_text_sched {
 	int prev_pid, next_pid, target_pid, io_wait;
