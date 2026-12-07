@@ -676,7 +676,7 @@ bool kshark_text_read_sched(kshark_data_stream *stream, const kshark_entry *entr
 	if (!record || !record->payloadSize || entry->event_id != record->entry.event_id)
 		return false;
 	Text event = data(stream).events[record->entry.event_id];
-	if (event.substr(0, 6) == "sched:")
+	if (event.substr(0, 6) == "sched:" || event.substr(0, 6) == "sched/")
 		event.remove_prefix(6);
 	const auto payload = trim(Text(record->line).substr(record->payloadOffset, record->payloadSize));
 	*sched = {-1, -1, -1, -1, {}, record->call.context, nullptr, 0};

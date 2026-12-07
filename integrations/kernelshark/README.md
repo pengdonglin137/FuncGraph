@@ -71,6 +71,8 @@ For text with recognizable function-graph calls, right-click a task and choose *
 
 如果文本包含可识别的函数图，右键任务选择 **Expand FuncGraph Timeline**，或用 **Tools → FuncGraph Call Tree** 查看调用树。文本和 `.dat` 共用 FuncGraph 的轨道、配色和详情；有 `sched_switch` 和对应的唤醒事件时，文本也能显示 Off-CPU 等待、唤醒跳转和 CPU Activity。**Events** 按文件里实际保留的记录和名称计数。HTML 报告入口支持 `fgcapture` 函数图列格式；`trace-cmd report` 等其他文本布局可在桌面直接浏览。无时间戳的函数图文本可用 `fgreport --open ftrace.txt` 查看。
 
+同一文本可混用 `sched_switch`、`sched:sched_switch` 和 `sched/sched_switch` 等调度事件名称。调度分析会识别这些写法，**Events** 仍保留原始名称和各自的计数。 / Scheduling analysis recognizes mixed spellings such as `sched_switch`, `sched:sched_switch`, and `sched/sched_switch` in a single text stream. **Events** keeps the recorded names and their separate counts.
+
 **Events → Latency** shows the flags printed in the text. If they don't identify the execution context of a function call, FuncGraph can use a known parent context, a recognized interrupt handler, or a timestamped IRQ marker on the same CPU. Inferred contexts are labeled in slice details and tooltips; calls without enough evidence keep their function color.
 
 **Events → Latency** 显示文本里原本打印的标志。如果标志无法确定函数的执行上下文，FuncGraph 会参考已知的父调用上下文、可识别的中断处理函数，或同一 CPU 上带时间戳的 IRQ 边界。切片详情和悬浮提示会标明推断结果；证据不足时仍按函数着色。
@@ -686,6 +688,8 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 在 **Context & Timing → Wake requests** 中，每条请求旁的 **Open in Events** 会打开准确的原始 `sched_waking` 行，即使没有匹配的等待也能使用。这不会移动时间轴或 A/B 标记；选择 **Back to Selection Details** 可回到原请求页。 / In **Context & Timing → Wake requests**, use **Open in Events** next to a request to open its exact `sched_waking` row, even if no wait matches. This leaves the timeline and A/B markers unchanged. **Back to Selection Details** restores the original request page.
 
 如果最初从 Events 打开调用或等待详情，查看唤醒请求或 **Related events** 后，可先返回详情，再点 **Back to Events** 回到最初的事件行。被筛选隐藏的原始行会在 Events 中预览，不会清除筛选。 / If you opened call or wait details from Events, return to the details after reading a wake request or a **Related events** link, then use **Back to Events** to return to your original row. Events previews filtered-out rows without clearing the filter.
+
+在被唤醒侧的 **Wait summary → Wake request from** 点 **Open in Events**，可直接查看原始 `sched_waking`，无需切到 **Related events**。未归因给任务的中断请求也能查看，但不会因此获得发起侧调用链接。 / On the wakee's **Wait summary**, use **Open in Events** next to **Wake request from** to view the original `sched_waking` without switching to **Related events**. Unattributed interrupt requests can still be viewed without linking them to a task call.
 
 从等待详情点 **Find enclosing call** 后，**Context & Timing** 顶部的 **Followed wake request** 会显示刚才那条请求的时间、目标 PID 和 **Open in Events**，不必在发起侧的请求列表里翻页查找。 / After **Find enclosing call** from a wait, **Followed wake request** at the top of **Context & Timing** shows that request's timestamp, target PID, and **Open in Events**, even if the request is on a later page.
 

@@ -19290,12 +19290,18 @@ void verifyCpuActivity(KsMainWindow &window, const QString &mode, const QString 
                 activityCpu->currentText() == QStringLiteral("Resume CPU 1") && table->rowCount() == 1 &&
                 backToDetails->isVisible() && backToDetails->text() == QStringLiteral("Back to Selection Details"),
                 "analysis did not use the current wait phase or offer return to it");
+        const auto hasTimelineReturn = [&] {
+            return backToDetails->isVisible() && backToDetails->accessibleName() == QStringLiteral("Back to Timeline");
+        };
         check(QStringLiteral("CPU 1 · "), QStringLiteral("(PID 57)"), duration);
         run->setFocus(Qt::OtherFocusReason);
         QTest::keyClick(run, Qt::Key_Left, Qt::AltModifier);
-        require(details->isVisible() && afterWake->isChecked() && resumeCpu->hasFocus() && !backToDetails->isVisible() &&
-                window.viewPtr()->originalSelectedRow() == originalRow && markerRows() == chosen && range() == detailRange &&
-                cpu->currentData().toInt() == -1, "return from resume CPU analysis lost the phase, focus, or trace state");
+        require(details->isVisible() && afterWake->isChecked(), "Alt+Left did not restore the woken wait phase");
+        require(resumeCpu->hasFocus(), "Alt+Left did not restore focus to Analyze resume CPU");
+        require(hasTimelineReturn(), "Alt+Left lost the wait's original return to Timeline");
+        require(window.viewPtr()->originalSelectedRow() == originalRow, "return from resume CPU analysis changed the Events selection");
+        require(markerRows() == chosen && range() == detailRange && cpu->currentData().toInt() == -1,
+                "return from resume CPU analysis changed the time range, A/B markers or Timeline CPU filter");
 
 #ifdef KS_HAS_TRACE_DETAILS_LINK_HISTORY
         QTest::keyClick(resumeCpu, Qt::Key_Space);
@@ -19323,12 +19329,21 @@ void verifyCpuActivity(KsMainWindow &window, const QString &mode, const QString 
                 backToDetails->text() == QStringLiteral("Back to Selection Details"),
                 "returning from Events lost the instance or the next return step");
         QTest::keyClick(instanceLocate, Qt::Key_Left, Qt::AltModifier);
-        require(details->isVisible() && afterWake->isChecked() && resumeCpu->hasFocus() && !backToDetails->isVisible() &&
+        require(details->isVisible() && afterWake->isChecked() && resumeCpu->hasFocus() && hasTimelineReturn() &&
                 events->originalSelectedRow() == start1 && events->localFilters() == filtered && range() == detailRange &&
                 markerRows() == chosen && cpu->currentData().toInt() == -1,
-                "the second return lost the inspected wait phase or changed trace state");
+                "the second return lost the wait phase, Timeline return or trace state");
+        QTest::keyClick(resumeCpu, Qt::Key_Left, Qt::AltModifier);
+        auto *analysis = window.findChild<QWidget *>(QStringLiteral("funcgraph-range-analysis"));
+        require(analysis && analysis->isVisible() && graph->hasFocus() && backToDetails->isHidden() &&
+                events->originalSelectedRow() == start1 && events->localFilters() == filtered && range() == detailRange && markerRows() == chosen,
+                "the third return did not restore Timeline focus and the former details tab in place");
         events->restoreLocalFilters(previousFilters.first, previousFilters.second);
 
+        menu = openSliceMenu(graph, blockedPoint);
+        chooseSliceAction(menu, sliceMenuAction(menu, QStringLiteral("Show Selection Details")));
+        QTest::mouseClick(afterWake, Qt::LeftButton);
+        waitFor([&] { return resumeCpu->isVisible(); }, "could not reopen the woken wait from Timeline");
         resumeCpu->click();
         require(backToDetails->isVisible(), "the new analysis did not start a return path");
         auto *detailTabs = window.findChild<QTabBar *>(QStringLiteral("trace-details-tabs"));
@@ -30362,6 +30377,23 @@ void verifyWakeCallViewReturn(KsMainWindow &window)
     showRange(graph, data->rows()[0]->ts, data->rows()[1]->ts);
     const auto beforeLocate = range();
     require(beforeLocate.second < data->rows()[wake]->ts, "the original view must exclude the wake-up");
+#ifdef KS_HAS_EVENT_ORIGIN_PRESERVATION
+    auto *eventBack = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    auto *viewer = window.viewPtr();
+    require(eventBack && eventBack->accessibleName() == QStringLiteral("Back to Events"),
+            "the wait summary needs the original Events return");
+    clickTraceLink(wait, QStringLiteral("trace-event:%1").arg(request));
+    waitFor([&] { return viewer->isVisible() && viewer->originalSelectedRow() == request && eventBack->isVisible() &&
+                         eventBack->accessibleName() == QStringLiteral("Back to Selection Details"); },
+            "the wait summary did not open the exact binary wake request");
+    eventBack->click();
+    waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Woken · runnable") &&
+                         eventBack->isVisible() && eventBack->accessibleName() == QStringLiteral("Back to Events"); },
+            "the binary wake request lost the original wait phase or Events return");
+    require(range() == beforeLocate && markers->markerAPos() == out && markers->markerBPos() == in,
+            "opening the binary wake request from the wait summary changed the viewport or A/B markers");
+    qInfo("PASS wait summary opens the exact binary wake request and restores the original phase and Events return");
+#endif
     locate->click();
     require(returnView->isVisible() && returnView->isEnabled() && range() != beforeLocate,
             "Locate did not create a return point for the wakee's timeline");

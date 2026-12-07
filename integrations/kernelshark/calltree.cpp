@@ -3591,11 +3591,18 @@ private:
     int minBytes = 0;
 };
 
-struct SchedulingEvents {
-    int sw = -1, waking = -1, wakeup = -1, wakeNew = -1, reason = -1;
+struct SchedulingEventIds {
+    int id = -1, bareId = -1, slashId = -1;
 
-    bool isWake(int id) const { return id >= 0 && (id == waking || id == wakeup || id == wakeNew); }
-    bool canAffectWait(int id) const { return sw >= 0 && id >= 0 && (id == sw || id == reason || isWake(id)); }
+    bool available() const { return id >= 0 || bareId >= 0 || slashId >= 0; }
+    bool matches(int candidate) const { return candidate >= 0 && (candidate == id || candidate == bareId || candidate == slashId); }
+};
+
+struct SchedulingEvents {
+    SchedulingEventIds sw, waking, wakeup, wakeNew, reason;
+
+    bool isWake(int id) const { return waking.matches(id) || wakeup.matches(id) || wakeNew.matches(id); }
+    bool canAffectWait(int id) const { return sw.available() && (sw.matches(id) || reason.matches(id) || isWake(id)); }
 };
 
 SchedulingEvents schedulingEvents(const StreamEvents &stream)
@@ -3605,8 +3612,9 @@ SchedulingEvents schedulingEvents(const StreamEvents &stream)
     if (stream.text) {
         const auto idOf = [&stream](const char *name) {
             const auto qualified = QByteArray("sched:") + name;
-            const int id = kshark_find_event_id(stream.stream, qualified.constData());
-            return id >= 0 ? id : kshark_find_event_id(stream.stream, name);
+            const auto slash = QByteArray("sched/") + name;
+            return SchedulingEventIds{kshark_find_event_id(stream.stream, qualified.constData()),
+                kshark_find_event_id(stream.stream, name), kshark_find_event_id(stream.stream, slash.constData())};
         };
         return {idOf("sched_switch"), idOf("sched_waking"), idOf("sched_wakeup"),
                 idOf("sched_wakeup_new"), idOf("sched_blocked_reason")};
@@ -3616,7 +3624,7 @@ SchedulingEvents schedulingEvents(const StreamEvents &stream)
         return {};
     const auto idOf = [tep](const char *name) {
         const auto *event = tep_find_event_by_name(tep, "sched", name);
-        return event ? event->id : -1;
+        return SchedulingEventIds{event ? event->id : -1};
     };
     return {idOf("sched_switch"), idOf("sched_waking"), idOf("sched_wakeup"),
             idOf("sched_wakeup_new"), idOf("sched_blocked_reason")};
@@ -3690,7 +3698,7 @@ struct SwitchRouting {
 class WaitScanner {
 public:
     WaitScanner(int streamId, int pid, SwitchRouting &routing);
-    bool hasSwitchFormat() const { return events.sw >= 0; }
+    bool hasSwitchFormat() const { return events.sw.available(); }
     ssize_t firstScheduledRow() const { return firstRow; }
     void read(kshark_entry **rows, ssize_t row, int pid);
     WaitIndex finish() { result.partial |= waiting.out >= 0; return std::move(result); }
@@ -3734,8 +3742,8 @@ WaitScanner::WaitScanner(int streamId, int pid, SwitchRouting &routing)
         return;
     stream = streamEvents(context, streamId);
     events = schedulingEvents(stream);
-    if (events.sw >= 0 && stream.tep) {
-        switchEvent = tep_find_event(stream.tep, events.sw);
+    if (events.sw.id >= 0 && stream.tep) {
+        switchEvent = tep_find_event(stream.tep, events.sw.id);
         if (switchEvent) {
             previousPid = tep_find_field(switchEvent, "prev_pid");
             nextPid = tep_find_field(switchEvent, "next_pid");
@@ -3824,25 +3832,25 @@ void WaitScanner::readText(kshark_entry **rows, ssize_t row, int pid, size_t ord
     const auto id = entry->event_id;
     kshark_text_sched sched{};
     if (!kshark_text_read_sched(stream.stream, entry, &sched)) {
-        if (id == events.sw) {
+        if (events.sw.matches(id)) {
             result.partial = true;
             waiting = {};
         }
         return;
     }
-    if (id == events.sw) {
+    if (events.sw.matches(id)) {
         const SwitchRoute route{sched.prev_pid, sched.next_pid};
         if (!known && ordinal == prefix.covered)
             routing.append(prefix, route, row);
         applySwitch(rows, row, pid, route, SwitchStateReader::classifyState(sched.prev_state));
     } else if (waiting.state == Blocked && sched.target_pid == pid) {
-        if (id == events.reason && waiting.reason < 0 && waiting.wake < 0 && waiting.waking < 0) {
+        if (events.reason.matches(id) && waiting.reason < 0 && waiting.wake < 0 && waiting.waking < 0) {
             setBlockedReason(row, QString::fromLocal8Bit(sched.caller, int(sched.caller_size)), sched.io_wait);
-        } else if (id == events.waking && waiting.waking < 0 && waiting.wake < 0) {
+        } else if (events.waking.matches(id) && waiting.waking < 0 && waiting.wake < 0) {
             waiting.waking = row;
             if (sched.context == KS_TEXT_CONTEXT_TASK && entry->pid > 0)
                 waiting.wakingPid = entry->pid;
-        } else if (id == events.wakeup && waiting.wake < 0) {
+        } else if (events.wakeup.matches(id) && waiting.wake < 0) {
             waiting.wake = row;
         }
     }
@@ -3851,7 +3859,7 @@ void WaitScanner::readText(kshark_entry **rows, ssize_t row, int pid, size_t ord
 
 void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
 {
-    if (events.sw < 0)
+    if (!events.sw.available())
         return;
     const auto *entry = rows[row];
     const int id = entry->event_id;
@@ -3862,11 +3870,11 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
     }
     if (row < firstRow)
         return;
-    if (id != events.sw && (waiting.out < 0 || !events.canAffectWait(id)))
+    if (!events.sw.matches(id) && (waiting.out < 0 || !events.canAffectWait(id)))
         return;
     size_t ordinal = 0;
     const SwitchRoute *route = nullptr;
-    if (id == events.sw) {
+    if (events.sw.matches(id)) {
         ordinal = nextSwitchOrdinal++;
         if (ordinal < prefix.routes.size()) {
             route = &prefix.routes[ordinal];
@@ -3892,7 +3900,7 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
         waiting = {};
         return;
     }
-    if (id == events.sw) {
+    if (events.sw.matches(id)) {
         readSwitch(rows, row, pid, record.get(), ordinal, route);
         return;
     }
@@ -3905,14 +3913,14 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
     }
     if (waiting.state != Blocked || !field(event, record.get(), "pid", target) || target != unsigned(pid))
         return;
-    if (id == events.reason && waiting.reason < 0 && waiting.wake < 0 && waiting.waking < 0) {
+    if (events.reason.matches(id) && waiting.reason < 0 && waiting.wake < 0 && waiting.waking < 0) {
         const auto text = eventText.format(event, record.get());
         const auto details = QString::fromLocal8Bit(text.data(), int(text.size()));
         const auto caller = details.section(QStringLiteral("caller="), 1).trimmed().section(QLatin1Char(' '), 0, 0);
         unsigned long long io = 2;
         const bool hasIo = field(event, record.get(), "io_wait", io) || field(event, record.get(), "iowait", io);
         setBlockedReason(row, caller, hasIo && io <= 1 ? int(io) : -1);
-    } else if (id == events.waking && waiting.waking < 0 && waiting.wake < 0) {
+    } else if (events.waking.matches(id) && waiting.waking < 0 && waiting.wake < 0) {
         waiting.waking = row;
         unsigned long long flags, emitter;
         if (field(tep_find_common_field(event, "common_flags"), record.get(), flags) && flags <= 0xff &&
@@ -3920,7 +3928,7 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
             field(tep_find_common_field(event, "common_pid"), record.get(), emitter) &&
             emitter > 0 && emitter <= unsigned(std::numeric_limits<int>::max()))
             waiting.wakingPid = int(emitter);
-    } else if (id == events.wakeup && waiting.wake < 0) {
+    } else if (events.wakeup.matches(id) && waiting.wake < 0) {
         waiting.wake = row;
     }
 }
@@ -3934,11 +3942,11 @@ class CpuActivityScan {
 public:
     using Analysis = fg::RangeAnalysis;
 
-    CpuActivityScan(kshark_entry *const *rows, int streamId, StreamEvents stream, int switchId,
+    CpuActivityScan(kshark_entry *const *rows, int streamId, StreamEvents stream, SchedulingEventIds switchIds,
                     ssize_t firstRow, Analysis::Interval interval)
-        : rows(rows), streamId(streamId), stream(stream), switchId(switchId), firstRow(firstRow), interval(interval)
+        : rows(rows), streamId(streamId), stream(stream), switchIds(switchIds), firstRow(firstRow), interval(interval)
     {
-        if (auto *event = stream.tep ? tep_find_event(stream.tep, switchId) : nullptr) {
+        if (auto *event = stream.tep ? tep_find_event(stream.tep, switchIds.id) : nullptr) {
             previousPid = tep_find_field(event, "prev_pid");
             nextPid = tep_find_field(event, "next_pid");
         }
@@ -3961,7 +3969,7 @@ public:
     Analysis::Sample sample(ssize_t row, bool backward)
     {
         const auto *entry = rows[row];
-        if (entry->stream_id != streamId || (entry->event_id != switchId && entry->event_id != KS_EVENT_OVERFLOW))
+        if (entry->stream_id != streamId || (!switchIds.matches(entry->event_id) && entry->event_id != KS_EVENT_OVERFLOW))
             return {};
         auto found = cpus.find(entry->cpu);
         if (found == cpus.end())
@@ -4028,7 +4036,7 @@ private:
 
     std::optional<SwitchRecord> read(const kshark_entry *entry) const
     {
-        if (entry->event_id != switchId)
+        if (!switchIds.matches(entry->event_id))
             return {};
 #ifdef KS_FTRACE_TEXT_FORMAT
         if (stream.text) {
@@ -4041,7 +4049,7 @@ private:
         InputLock lock(stream.stream->input_mutex);
         const auto record = readExactRecordLocked(stream.stream, entry);
         unsigned long long previous, next;
-        if (!record || tep_data_type(stream.tep, record.get()) != switchId ||
+        if (!record || tep_data_type(stream.tep, record.get()) != switchIds.id ||
             !field(previousPid, record.get(), previous) || !field(nextPid, record.get(), next) ||
             previous > unsigned(std::numeric_limits<int>::max()) || next > unsigned(std::numeric_limits<int>::max()))
             return {};
@@ -4064,7 +4072,7 @@ private:
     kshark_entry *const *rows;
     int streamId;
     StreamEvents stream;
-    int switchId;
+    SchedulingEventIds switchIds;
     ssize_t firstRow;
     Analysis::Interval interval;
     tep_format_field *previousPid = nullptr, *nextPid = nullptr;
@@ -5413,11 +5421,16 @@ public:
         layout->addWidget(waitPane, 1);
         connect(waitText, &QTextBrowser::anchorClicked, this, [this, inspectWaitCall = std::move(inspectWaitCall)](const QUrl &link) {
             const bool wakeRequest = link.scheme() == QStringLiteral("trace-wake-call");
-            if (!showingWait || (!wakeRequest && link.scheme() != QStringLiteral("trace-call")))
+            const bool originalEvent = link.scheme() == QStringLiteral("trace-event");
+            if (!showingWait || (!originalEvent && !wakeRequest && link.scheme() != QStringLiteral("trace-call")))
                 return;
             bool valid = false;
             const auto row = link.path().toLongLong(&valid);
-            if (valid)
+            if (!valid)
+                return;
+            if (originalEvent)
+                goTo(row, true, waitText);
+            else
                 inspectWaitCall(row, wakeRequest);
         });
         connect(waitEvents, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) {
@@ -6123,6 +6136,7 @@ private:
         returnValue->setFont(valueFont);
         returnValue->setText(retval.isEmpty() ? QStringLiteral("Not recorded") : retval);
         entryRow = row;
+        ++wakeMenuGeneration;
         selectedWakeRequests = wakeRequests(row, -1);
         wakeRequestsButton->setVisible(!selectedWakeRequests.rows.empty() || selectedWakeRequests.nextAfter >= 0);
         setWakeRequestReading(reading.wakeRequests);
@@ -6325,7 +6339,8 @@ private:
         if (wait.waking >= 0) {
             const auto origin = wait.wakingPid >= 0 ? QStringLiteral("PID %1 · CPU %2").arg(wait.wakingPid).arg(rows[wait.waking]->cpu)
                 : QStringLiteral("CPU %1 · no task attributed").arg(rows[wait.waking]->cpu);
-            facts += detailRow(QStringLiteral("Wake request from"), origin);
+            facts += detailHtmlRow(QStringLiteral("Wake request from"), origin.toHtmlEscaped() + QStringLiteral("<br>") +
+                detailLink(QStringLiteral("Open in Events"), wait.waking, "trace-event"), 40, false);
         }
         if (links.wakeRequest >= 0)
             facts += detailRow(QStringLiteral("Call at wake request"), QStringLiteral("Find enclosing call"),
@@ -8377,6 +8392,7 @@ private:
 
     void clearWakeRequests()
     {
+        ++wakeMenuGeneration;
         restoreFollowedWakeTabs();
         selectedWakeRequests = {};
         laterWakeRequests.reset();
@@ -8392,8 +8408,8 @@ private:
     {
         menu->clear();
         auto **rows = window->traceDataStore()->rows();
-        const auto current = [this, entry = entryRow, version = revision] {
-            return !showingWait && entryRow == entry && revision == version;
+        const auto current = [this, entry = entryRow, generation = wakeMenuGeneration] {
+            return !showingWait && entryRow == entry && wakeMenuGeneration == generation;
         };
         for (const auto &[row, target] : selectedWakeRequests.rows) {
             menu->addAction(QStringLiteral("Inspect wait · PID %1 · %2").arg(target).arg(traceTimestamp(rows[row]->ts)),
@@ -8448,6 +8464,7 @@ private:
     std::function<void(ssize_t, bool, QWidget *)> visitEvent;
     std::function<WakeRequestLinks(ssize_t, ssize_t)> wakeRequests;
     std::function<void(ssize_t)> inspectWakeWait;
+    quint64 wakeMenuGeneration = 0;
     WakeRequestLinks selectedWakeRequests;
     std::optional<WakeRequestLinks> laterWakeRequests;
     std::vector<ssize_t> wakeRequestPageStarts;
@@ -13618,7 +13635,7 @@ private:
                 }
                 auto &cpu = *cursor.cpuRows;
                 cpu.events.add(row, eventExtraRangeCount);
-                const bool isSwitch = id >= 0 && id == stream->sched.sw;
+                const bool isSwitch = stream->sched.sw.matches(id);
                 if (isSwitch || id == KS_EVENT_OVERFLOW) {
                     stream->activityRows.add(row, activityExtraRangeCount);
                     cpu.activity.add(row, activityExtraRangeCount);
@@ -13636,11 +13653,11 @@ private:
             stream->losses.add(row, extraRangeCount);
         else if (stream && id >= 0) {
             const auto &scheduling = stream->sched;
-            const auto evidence = id == scheduling.sw ? SwitchSeen : id == scheduling.reason ? BlockedReasonSeen :
+            const auto evidence = scheduling.sw.matches(id) ? SwitchSeen : scheduling.reason.matches(id) ? BlockedReasonSeen :
                 scheduling.isWake(id) ? WakeSeen : 0;
             if (evidence) {
                 stream->schedulingEvidence |= evidence;
-                if (scheduling.sw >= 0)
+                if (scheduling.sw.available())
                     stream->shared.add(row, extraRangeCount);
             }
         }
@@ -13668,7 +13685,7 @@ private:
         }
         auto &task = *cursor.lastTask.value;
 #if defined(KS_HAS_TRACE_DETAILS) && defined(KS_HAS_EVENT_MENU_EXTENSION)
-        if (stream && id == stream->sched.waking)
+        if (stream && stream->sched.waking.matches(id))
             task.rows.wakeRequests.push_back(row);
 #endif
 #ifdef KS_HAS_BOUNDED_TASK_PREVIEW
@@ -18277,7 +18294,7 @@ private:
     int attributedWakeTarget(ssize_t row, const CatalogStream &source) const
     {
         const auto *entry = window->traceDataStore()->rows()[row];
-        if (entry->stream_id != stream || entry->pid != pid || entry->event_id != source.sched.waking)
+        if (entry->stream_id != stream || entry->pid != pid || !source.sched.waking.matches(entry->event_id))
             return 0;
 #ifdef KS_FTRACE_TEXT_FORMAT
         if (source.events.text) {
@@ -18870,7 +18887,7 @@ private:
         if (entry->pid > 0 && (id == types->entry || id == types->retaddr || id == types->exit))
             return InspectionKind::Call;
         if (types->sched.canAffectWait(id))
-            return id == types->sched.sw ? InspectionKind::Switch : InspectionKind::Wait;
+            return types->sched.sw.matches(id) ? InspectionKind::Switch : InspectionKind::Wait;
         return InspectionKind::None;
     }
 

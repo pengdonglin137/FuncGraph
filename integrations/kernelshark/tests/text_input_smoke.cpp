@@ -22,6 +22,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QThread>
@@ -190,8 +191,8 @@ done
         "  41.000001 | 2) worker-8 | d..2. | |  /* sched_switch: prev_comm=worker prev_pid=8 prev_prio=120 prev_state=D ==> next_comm=other next_pid=9 next_prio=120 */\n"
         "  41.000002 | 2) worker-8 | d..2. | |  /* sched:sched_blocked_reason: pid=8 iowait=1 caller=wait_for_io+0x1/0x10 */\n"
         "  41.000003 | 2) other-9 | ...2. | |  /* sched:sched_waking: comm=worker pid=8 prio=120 target_cpu=002 */\n"
-        "  other-9 [002] dNh2. 41.000004: sched_wakeup: worker:8 [120] CPU:002\n"
-        "  other-9 [002] d..2. 41.000006: sched_switch: other:9 [120] R ==> worker:8 [120]\n"
+        "  other-9 [002] dNh2. 41.000004: sched/sched_wakeup: worker:8 [120] CPU:002\n"
+        "  other-9 [002] d..2. 41.000006: sched:sched_switch: other:9 [120] R ==> worker:8 [120]\n"
         "  41.000009 | 2) worker-8 | ...1. | 0.345 us |  resumed();\n");
 
     KsMainWindow window;
@@ -419,7 +420,7 @@ done
     require(store->size() == 7, "scheduling fixture failed to load");
     expandTask(window, 0, 8);
     require(waitCoverage(window) == QStringLiteral("Off-CPU waits: 1 complete, 1 with a matched wake-up."),
-            "text switch and wake records did not form a complete wait");
+            "mixed scheduler event names did not form a complete wait");
     window.showTraceDetailsTab(viewer);
     viewer->showAllEventTimes();
     viewer->revealRow(4);
@@ -436,11 +437,21 @@ done
             waitDetails->toPlainText().contains(QStringLiteral("PID 9")), "text wait lost the blocked caller or waking task");
     qInfo("PASS text wait phases, original wake event inspection and wake origin");
 
+    auto *resumeCpu = window.findChild<QToolButton *>(QStringLiteral("funcgraph-wait-analyze-resume-cpu"));
+    require(resumeCpu && resumeCpu->isVisible(), "mixed scheduler names did not expose resume CPU activity");
+    resumeCpu->click();
+    auto *counts = window.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-results"));
+    require(counts, "missing text analysis results");
+    waitFor([&] {
+        const auto *name = counts->item(0, 0), *duration = counts->item(0, 2);
+        return counts->isVisible() && counts->rowCount() == 1 && name && duration &&
+            name->text() == QStringLiteral("CPU 2 · other (PID 9)") && duration->data(Qt::UserRole).toLongLong() == 2000;
+    }, "CPU activity did not pair the mixed switch names across the runnable phase");
+    qInfo("PASS mixed scheduler names reconstruct 2 us of resume CPU activity");
+
     auto *count = wakeMenu.findChild<QAction *>(QStringLiteral("funcgraph-count-events-on-cpu"));
     require(count && count->isEnabled(), "missing text event count action");
     count->trigger();
-    auto *counts = window.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-results"));
-    require(counts, "missing text event count results");
     const auto countOf = [counts](const QString &event) {
         for (int row = 0; row < counts->rowCount(); ++row)
             if (const auto *name = counts->item(row, 0); name && name->toolTip() == event)
@@ -448,8 +459,9 @@ done
                     return value->text().toInt();
         return 0;
     };
-    waitFor([&] { return countOf(QStringLiteral("sched_switch")) == 2 &&
-                         countOf(QStringLiteral("sched:sched_waking")) == 1; }, "text event counts lost names or subsystem labels");
+    waitFor([&] { return countOf(QStringLiteral("sched_switch")) == 1 && countOf(QStringLiteral("sched:sched_switch")) == 1 &&
+                         countOf(QStringLiteral("sched:sched_waking")) == 1 && countOf(QStringLiteral("sched/sched_wakeup")) == 1; },
+            "text event counts lost the original names or merged scheduler aliases");
     qInfo("PASS text range event counts with recorded names and subsystems");
 
     const auto inlineSiblings = sample(directory, "inline siblings.txt",
@@ -927,19 +939,33 @@ done
     require(viewer->originalSelectedRow() == 3, "expected the wake completion to be selected before following the link");
     const auto waitBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
     const auto clickDetailsLink = [](QTextBrowser *pane, const QString &label, const QString &href) {
-        auto link = pane->document()->find(label);
-        require(!link.isNull(), "missing details link");
-        link.setPosition((link.selectionStart() + link.selectionEnd()) / 2);
-        pane->setTextCursor(link);
-        pane->ensureCursorVisible();
-        const auto point = pane->cursorRect(link).center();
-        require(pane->anchorAt(point) == href, "details link did not identify the expected record");
-        const auto scroll = pane->verticalScrollBar()->value();
-        for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
-            QMouseEvent click(type, point, Qt::LeftButton, type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(pane->viewport(), &click);
+        require(pane->isVisible(), "expected a visible pane for the details link");
+        auto *document = pane->document();
+        for (auto block = document->begin(); block.isValid(); block = block.next()) {
+            for (auto item = block.begin(); !item.atEnd(); ++item) {
+                const auto fragment = item.fragment();
+                if (fragment.charFormat().anchorHref() != href || fragment.text().trimmed() != label)
+                    continue;
+                QTextCursor cursor(document);
+                for (int offset = 0; offset < fragment.length(); ++offset) {
+                    cursor.setPosition(fragment.position() + offset);
+                    pane->setTextCursor(cursor);
+                    pane->ensureCursorVisible();
+                    const auto start = pane->cursorRect(cursor).center();
+                    cursor.movePosition(QTextCursor::NextCharacter);
+                    const auto end = pane->cursorRect(cursor).center();
+                    if (start.y() != end.y())
+                        continue;
+                    const auto point = (start + end) / 2;
+                    if (!pane->viewport()->rect().contains(point) || pane->anchorAt(point) != href)
+                        continue;
+                    const int scroll = pane->verticalScrollBar()->value();
+                    QTest::mouseClick(pane->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                    return scroll;
+                }
+            }
         }
-        return scroll;
+        qFatal("No hit-testable details link %s (%s)", qPrintable(label), qPrintable(href));
     };
     const auto clickWakeCall = [&](ssize_t request = 2) {
         return clickDetailsLink(waitDetails, QStringLiteral("Find enclosing call"), QStringLiteral("trace-wake-call:%1").arg(request));
@@ -1017,10 +1043,37 @@ done
     auto unattributedWake = wakeContextRows;
     unattributedWake.replace("...1. |         |  /* sched_waking", "..h1. |         |  /* sched_waking");
     const auto unattributedFile = sample(directory, "unattributed IRQ wake.txt", unattributedWake);
-    inspectWakee(unattributedFile);
+    inspectWakee(unattributedFile, 3, true);
     require(waitDetails->toPlainText().contains(QStringLiteral("no task attributed")) &&
             waitDetails->document()->find(QStringLiteral("Find enclosing call")).isNull(),
             "an IRQ request was offered as an attributed task call");
+#ifdef KS_HAS_EVENT_ORIGIN_PRESERVATION
+    const auto irqFilters = viewer->eventTypeFilters();
+    const auto irqBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(ssize_t(4), DualMarkerState::B);
+    window.activateWindow();
+    waitFor([&] { return window.isActiveWindow(); }, "could not activate the workspace before opening the IRQ request");
+    clickDetailsLink(waitDetails, QStringLiteral("Open in Events"), QStringLiteral("trace-event:2"));
+    waitFor([&] { return viewer->isVisible() && preview->isVisible() && viewer->originalSelectedRow() == 2 &&
+                         previewFields->text().contains(QStringLiteral("sched_waking")); },
+            "the wait summary did not preview the original filtered IRQ request");
+    require(viewer->eventTypeFilters() == irqFilters && eventsBack->accessibleName() == QStringLiteral("Back to Selection Details"),
+            "opening the IRQ request changed filters or lost the wait summary return");
+    eventsBack->click();
+    waitFor([&] { return waitDetails->isVisible() && waitDetails->hasFocus() && badge->text() == QStringLiteral("Woken · runnable"); },
+            "returning from the IRQ request did not restore the wait summary, focus and phase");
+    require(eventsBack->isVisible() && eventsBack->accessibleName() == QStringLiteral("Back to Events"),
+            "the wait summary lost its original Events return after opening the IRQ request");
+    eventsBack->click();
+    waitFor([&] { return viewer->isVisible() && viewer->originalSelectedRow() == 3 && !preview->isVisible(); },
+            "Back to Events did not restore the wake-up row after the IRQ request preview");
+    require(viewer->eventTypeFilters() == irqFilters && std::make_pair(wakeHisto->min, wakeHisto->max) == irqBounds &&
+            window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == 4,
+            "the IRQ request changed the filter, timeline or markers");
+    viewer->restoreLocalFilters(-1, {});
+    qInfo("PASS wait summary opens the exact filtered IRQ request without attributing it to the interrupted task");
+#endif
     qInfo("PASS wait summary preserves the wakee when no call matches and never attributes an IRQ request to the interrupted task");
 
     auto *callTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
@@ -1060,7 +1113,7 @@ done
     };
     for (int request = 0; request < 80; ++request)
         denseWakeRows += requestLine(3 + request, request >= 16, 200 + request);
-    denseWakeRows += requestLine(100, false, 190);
+    denseWakeRows += requestLine(100, false, 190).replace("sched_waking:", "sched:sched_waking:");
     denseWakeRows += QByteArray(wakeLines[3]).replace("49.000004", "49.000101") + '\n';
     denseWakeRows += requestLine(201, false, 199);
     denseWakeRows += QByteArray(wakeLines[4]).replace("49.000009", "49.000210") + '\n';
@@ -1068,16 +1121,24 @@ done
     require(wakeRequests->isVisible() && wakeRequests->menu() && callTabs->currentIndex() == 0,
             "dense wake requests not discoverable from the default tab");
     auto *requestMenu = wakeRequests->menu();
-    QTimer::singleShot(0, requestMenu, [requestMenu] {
+    auto *metadataPreset = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-preset"));
+    require(metadataPreset && metadataPreset->count() >= 2, "missing the source metadata preset control");
+    window.activateWindow();
+    waitFor([&] { return window.isActiveWindow(); }, "could not activate the workspace before opening the paged wake menu");
+    QTimer::singleShot(0, requestMenu, [requestMenu, metadataPreset] {
         const auto actions = requestMenu->actions();
-        require(actions.size() == 17 && actions.back()->text().startsWith(QStringLiteral("More requests")),
+        require(requestMenu->isVisible() && actions.size() == 17 && actions.back()->text().startsWith(QStringLiteral("More requests")),
                 "the menu did not keep the first page bounded and offer the next requests");
-        actions.back()->trigger();
-        requestMenu->hide();
+        const auto originalPreset = metadataPreset->currentIndex();
+        metadataPreset->setCurrentIndex(originalPreset == 0 ? 1 : 0);
+        metadataPreset->setCurrentIndex(originalPreset);
+        requestMenu->setActiveAction(actions.back());
+        QTest::keyClick(requestMenu, Qt::Key_Return);
     });
-    wakeRequests->showMenu();
+    QTest::mouseClick(wakeRequests, Qt::LeftButton);
     waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Page 1")); },
-            "More requests did not open the first Context & Timing page");
+            "More requests did not open the first Context & Timing page after a metadata refresh");
+    waitFor([&] { return timing->hasFocus(); }, "More requests did not focus Context & Timing");
     const auto followWakeLink = [&](const QString &text, const QString &href) {
         clickDetailsLink(timing, text, href);
     };

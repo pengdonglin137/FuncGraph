@@ -187,7 +187,9 @@ jobs:
             -DKERNELSHARK_SOURCE="$PWD/third_party/kernel-shark" \
             -DKERNELSHARK_GENERATED_DIR="$ks/src" -DKERNELSHARK_LIBRARY_DIR="$ks/lib"
           cmake --build "$ks/plugin" --parallel 2 --target model-smoke calltree-smoke range-analysis-smoke text-input-smoke
-          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/text-input-smoke" "$PWD/trace-function-graph.dat"
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/text-input-smoke" "$PWD/trace-function-graph.dat"
+          done
           xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
             "$ks/lib/plugin-funcgraph.so" "$preview_dir/FuncGraph-Desktop-Preview/Demo/events-browsing.dat" \
             --documented-events-interval
@@ -198,6 +200,15 @@ jobs:
           "$ks/plugin/calltree-smoke" --native-task-bounds
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/hidden-event.dat").write_bytes(container(retaddr=True, sched=True, child_name="read_value"))'
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/inspect-event.dat").write_bytes(container(retaddr=True, sched=True, interleaved_task=True, warmup_pages=1))'
+          PYTHONPATH=tests python - <<'PY'
+          from pathlib import Path
+          from raw_fixture import container
+
+          for name, paged in (("wake-call", False), ("paged-wake-call", True)):
+              Path(f"build/{name}.dat").write_bytes(container(
+                  sched=True, blocked_reason=True, waking_flags=0, waker_call=True, paged_waker_requests=paged,
+              ))
+          PY
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/source-toolbar.dat").write_bytes(container(retaddr=True))'
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/inline-sites.dat").write_bytes(container(retaddr=True, shared_inline_site=True))'
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/inline-branches.dat").write_bytes(container(retaddr=True, mixed_inline_branches=True))'
@@ -209,6 +220,10 @@ jobs:
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/inspect-event.dat" --inspect-event
             QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/hidden-event.dat" --inspect-hidden-event
+            for check in wake-call paged-wake-call; do
+              QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+                "$ks/lib/plugin-funcgraph.so" "$PWD/build/$check.dat" "--inspect-$check"
+            done
             QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/hidden-event.dat" --compact-event-columns
             QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1920x1200x24' "$ks/plugin/calltree-smoke" \
@@ -404,6 +419,10 @@ jobs:
               "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-follow-dispatch.dat" --event-follow-dispatch
           done
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-counts.dat").write_bytes(container(sched=True, sched_only=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity="complete"))'
+          for scale in 1 1.25; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
+              "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts.dat" --cpu-activity=complete
+          done
           xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
             "$ks/lib/plugin-funcgraph.so" "$PWD/build/event-counts.dat" --event-counts=from-events
           PYTHONPATH=tests python -c 'from pathlib import Path; from raw_fixture import container; Path("build/event-counts-with-calls.dat").write_bytes(container(sched=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity="complete"))'
