@@ -456,9 +456,39 @@ Release run ID / head_sha / all jobs and publish outcome:
 Local test commands, counts and every skip reason:
 Seven attachments, SHA256SUMS, desktop launch and native manifests / corresponding source:
 Downloaded-package isolated install: architecture, extras, raw, uftrace, tests:
-Pages deployment commit, seven-file comparisons and hashes:
+Pages deployment commit, eight-file comparisons and hashes:
 Uncovered cases, failures and retry reasons, if any:
 ```
+
+### Verified: v0.9.16
+
+| Item | Verified result |
+| --- | --- |
+| Publication time | 2026-12-07 06:51:27 UTC; verified as the [latest stable release](https://github.com/pengdonglin137/FuncGraph/releases/tag/v0.9.16) |
+| Release commit and tag | `47387ff9b5787aa503e84ce35af5b227b5b8656e`; annotated tag object `5fdecd70b8abad92578f7a857fba3f039d29bd46` resolves to that commit |
+| CI / Pages | [Run 47765087920](https://github.com/pengdonglin137/FuncGraph/actions/runs/47765087920): all 14 jobs passed, including both desktop GUI checks and Pages deployment for the release commit; all eight live files matched byte-for-byte, with hashes below |
+| Release | [Run 47767050694](https://github.com/pengdonglin137/FuncGraph/actions/runs/47767050694): `check-tag` and `publish` both passed for that commit |
+| Local regression | `-m unittest discover -s tests -p test_fgreport.py` passed 58 tests each on Python 3.8 and 3.10. Pin validation, bilingual Pages browser tests, Twine, and pure-Python installations also passed before tagging. The pre-release base installs each skipped four extras, raw, or bundled uftrace checks |
+| Release assets | Downloaded all seven attachments and matched GitHub's displayed SHA-256 values; all six `SHA256SUMS` entries passed. The desktop archive matched CI byte-for-byte. Both native wheels passed manifest, ELF architecture, upstream pin and patch hash checks; the x86_64 embedded source matched the standalone corresponding source |
+| Isolated install | Installed downloaded packages with `[all]` on Python 3.10. The x86_64 wheel passed all 16 `smoke_installed.py --with-extras --with-raw --with-uftrace` tests and reported uftrace v0.20. The universal wheel and sdist each passed 14 and skipped bundled uftrace and raw. ARM64 execution was verified on its CI runner, not locally |
+| Legacy `pathlib` regression | The x86_64 wheel generated a Timeline via `fgreport -P -o report.html trace.txt` in an isolated Python 3.10 environment with the actual old `pathlib.py` present. The first retry used flags for `funcgraph`; the wrapper flags worked. The user's installation was left unchanged |
+| Downloaded desktop | Ran `xvfb-run -a python3 tests/smoke_desktop_archive.py` as a regular user in an Ubuntu 24.04 x86_64 container without system Qt or shared trace libraries. The archive, registered universal wheel, and x86_64 wheel without registration opened a recording; plugins loaded and HTML conversion worked without a compiler. File-manager associations were not tested |
+
+<details>
+<summary>v0.9.16 deployed Pages SHA-256 hashes</summary>
+
+| File | SHA-256 |
+| --- | --- |
+| `index.html` | `4796ddc6aff4d2c55feac34cffb82bc937e79eb9094f62b5f5a8878b5997b7ea` |
+| `sample.html` | `46dd7436e1856e0b7892e7b1ad99aa605f083d8ad555e029b29a7b05f8ecba7b` |
+| `sample_mixed.html` | `66b27c29d608e476f8922d0221acf063e7669acce7a92649aa382ae20c486baf` |
+| `sample_compare.html` | `56424d165e84fd78369618589a8419c13888ddc470377031087350d61c76495f` |
+| `sample.png` | `30a7638f8665ef35a68bfd71772d43d79e16991b7d9687c61ebb6a87b2b8c247` |
+| `sample_mixed.png` | `b8619fcbc457874cf151c976fe58498921a746be1fe111acfc443832e51740d7` |
+| `sample_text.png` | `174bedf011e264ba85d0b1b21521b625ee3575a4b8082b9168620152fe1a881d` |
+| `.nojekyll` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+
+</details>
 
 ### Verified: v0.9.8
 

@@ -417,9 +417,39 @@ Release 运行 ID / head_sha / 全部 job 与 publish 结果：
 本地测试命令、计数、所有 skip 原因：
 七个附件、SHA256SUMS 验证、桌面启动及原生 manifest / 对应源码结果：
 实际下载包的隔离安装：架构、extras、raw、uftrace、测试结果：
-Pages 部署提交、七文件比较和哈希结果：
+Pages 部署提交、八文件比较和哈希结果：
 未覆盖项、失败及重试原因（若有）：
 ```
+
+### 已验证：v0.9.16
+
+| 项目 | 已验证结果 |
+| --- | --- |
+| 发布时间 | 2026-12-07 06:51:27 UTC；验收时为[最新正式版](https://github.com/pengdonglin137/FuncGraph/releases/tag/v0.9.16) |
+| 发布提交与标签 | `47387ff9b5787aa503e84ce35af5b227b5b8656e`；附注标签对象 `5fdecd70b8abad92578f7a857fba3f039d29bd46` 解析到该提交 |
+| CI / Pages | [运行 47765087920](https://github.com/pengdonglin137/FuncGraph/actions/runs/47765087920)：14 个 job 通过，含两种桌面开窗检查和该提交的 Pages 部署；线上八个文件逐字节一致，哈希见下 |
+| Release | [运行 47767050694](https://github.com/pengdonglin137/FuncGraph/actions/runs/47767050694)：同一提交的 `check-tag` 和 `publish` 均通过 |
+| 本地回归 | Python 3.8 和 3.10 分别运行 `-m unittest discover -s tests -p test_fgreport.py`，各通过 58 项；发布前还验证了依赖 pin、双语 Pages 浏览器测试、Twine 和纯 Python 包安装。发布前基础安装各跳过 extras、raw 和内置 uftrace 共 4 项 |
+| 发布附件 | 下载全部七个附件，均匹配 GitHub 展示的 SHA-256，`SHA256SUMS` 六项均通过；桌面包与本次 CI 字节一致；双架构 uftrace 的 manifest、ELF、上游 pin、补丁哈希通过，x86_64 内嵌源码与对应源码附件字节一致 |
+| 隔离安装 | Python 3.10 安装下载的 `[all]`：x86_64 wheel 的 `smoke_installed.py --with-extras --with-raw --with-uftrace` 16 项通过，内置 uftrace v0.20；通用 wheel 与 sdist 各通过 14 项、跳过内置 uftrace 和 raw。ARM64 实际运行由对应 CI 验证，本机只核对包内容 |
+| 旧 `pathlib` 回归 | 在隔离的 Python 3.10 x86_64 wheel 环境放入实际旧版 `pathlib.py`，用 `fgreport -P -o report.html trace.txt` 成功生成 Timeline；初次复验误用了 `funcgraph` 参数，改用包装器参数后通过，未修改用户安装 |
+| 下载的桌面包 | 无系统 Qt 和共享 trace 库的 Ubuntu 24.04 x86_64 容器中以普通用户运行 `xvfb-run -a python3 tests/smoke_desktop_archive.py`，分别验证独立包、注册后通用 wheel、以及不需注册的 x86_64 wheel；插件加载、无编译器转换 HTML 均通过。未验证文件管理器关联 |
+
+<details>
+<summary>v0.9.16 已部署的 Pages 文件 SHA-256</summary>
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `index.html` | `4796ddc6aff4d2c55feac34cffb82bc937e79eb9094f62b5f5a8878b5997b7ea` |
+| `sample.html` | `46dd7436e1856e0b7892e7b1ad99aa605f083d8ad555e029b29a7b05f8ecba7b` |
+| `sample_mixed.html` | `66b27c29d608e476f8922d0221acf063e7669acce7a92649aa382ae20c486baf` |
+| `sample_compare.html` | `56424d165e84fd78369618589a8419c13888ddc470377031087350d61c76495f` |
+| `sample.png` | `30a7638f8665ef35a68bfd71772d43d79e16991b7d9687c61ebb6a87b2b8c247` |
+| `sample_mixed.png` | `b8619fcbc457874cf151c976fe58498921a746be1fe111acfc443832e51740d7` |
+| `sample_text.png` | `174bedf011e264ba85d0b1b21521b625ee3575a4b8082b9168620152fe1a881d` |
+| `.nojekyll` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+
+</details>
 
 ### 已验证：v0.9.8
 
