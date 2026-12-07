@@ -404,6 +404,12 @@ The desktop launchers clear inherited `LD_LIBRARY_PATH`, `QT_PLUGIN_PATH`, and `
 
 **Pointer**、**Marker A**、**Marker B** 以秒为单位，保留九位小数。**A,B Delta** 显示带符号的 `B − A`。读数框按记录的时间值预留宽度，鼠标移动时不会挤动工具栏；数字可选中复制。
 
+双击原生延迟图设置 A/B 时，即使多条事件的时间戳相同，也会标记图中对应的原始事件。 / Double-clicking a native latency plot marks its exact events, even when other events share their timestamps.
+
+使用 **Add Time Offset** 调整记录流后，即使事件重新排序，A/B 和 Events 选中项仍指向原始事件，时间读数随偏移更新。 / **Add Time Offset** preserves the original A/B and Events selections when rows are reordered and updates their timestamps.
+
+如果 A/B 在不同 CPU 或不同记录流，且任一标记所在的文本记录使用本地时钟或时钟声明冲突，**A,B Delta** 显示 **Unverified**。悬浮提示保留屏幕上两个时间戳的带符号差值，但它不是已验证的耗时。A/B 的时间戳、位置和范围筛选不变。 / When A and B are on different CPUs or streams and either text recording declares a local clock or has conflicting clock declarations, **A,B Delta** shows **Unverified**. The tooltip keeps the signed difference of the displayed timestamps, not a verified elapsed time. The marker timestamps, positions, and range filters are unchanged.
+
 Use **Collapse CPUs** in the timeline toolbar or **Plots → Collapse CPUs** to make room for task tracks and the FuncGraph timeline. This hides standalone CPU plots only, not events, and keeps your time window, A/B markers, and chosen CPU plots. **Expand CPUs** restores them. If there are no task plots yet, add one from an event's right-click menu in **Events**.
 
 CPU 轨道太多时，用时间轴工具栏的 **Collapse CPUs**（也可从 **Plots** 菜单进入）给任务和 FuncGraph 腾出空间。它只隐藏独立 CPU 轨道，不过滤事件，也不改变时间窗、A/B 或已选 CPU；点击 **Expand CPUs** 即可恢复。还没加任务轨道时，可从 **Events** 的事件右键菜单添加。
@@ -804,6 +810,8 @@ To navigate rather than scan visually, choose **Resched: any / entry / return** 
 **找长等待**：选择 **Find → Off-CPU: any**，再从 **Duration** 选一个门槛，例如 **≥ 1 ms**。也可限定为 **blocked**（阻塞）、**preempted**（抢占）或 **runnable**（未被标记为抢占的可运行等待）。输入框可选填已记录的阻塞位置。结果显示切出 CPU、状态和从切出到切入的总耗时；选择结果会打开完整等待和精确的切出事件。纯调度 trace 同样可用，不需要函数调用数据。
 
 **Find long waits:** Choose **Find → Off-CPU: any**, then select a minimum such as **≥ 1 ms**. Narrow the search to **blocked**, **preempted**, or **runnable** (not marked as preempted), or enter a recorded blocked location. Results show the switch-out CPU, task state, and full switch-out-to-switch-in duration. Selecting a result opens that interval and the exact switch-out event. No function trace is required.
+
+文本记录使用本地时钟或时钟声明冲突时，若切出和切入在不同 CPU，整段耗时显示 **Unverified**。不设耗时门槛时仍可打开原始切出事件；设正值门槛则排除。**Longest first** 将这类结果按记录顺序放在所有可验证结果之后。如果切出和切入在同一 CPU，即使唤醒事件在其他 CPU，仍可对整段耗时筛选和排序。 / With a local text clock or conflicting clock declarations, waits with switch-out and switch-in on different CPUs show **Unverified**. They remain navigable without a minimum duration, are excluded by positive thresholds, and appear after verified results in trace order under **Longest first**. A wake-up on a different CPU does not invalidate a total measured between switches on the same CPU.
 
 **查找同一位置的阻塞**：右击等待切片，或打开等待详情中 **Analyze** 旁的箭头，选 **Find waits at this location**。这会切到 **Off-CPU: blocked** 并填入 `=完整位置`。只匹配记录中完全相同的位置，包括符号偏移；缺少阻塞位置时不显示此命令。不改变已有筛选、时间窗、选中的原始事件或 A/B；选中结果才跳转。
 

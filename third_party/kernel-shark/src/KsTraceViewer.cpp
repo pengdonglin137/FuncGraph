@@ -1959,7 +1959,7 @@ void KsTraceViewer::restoreBrowseOptions(const BrowseOptions &options)
 	_layout.activate();
 }
 
-void KsTraceViewer::loadAppendedData(KsDataStore *data, const ReadingPosition &position)
+void KsTraceViewer::loadReorderedData(KsDataStore *data, const ReadingPosition &position)
 {
 	const auto searchColumn = _searchFSM._columnComboBox.currentText();
 	_data = data;

@@ -385,8 +385,19 @@ KsMainWindow::KsMainWindow(QWidget *parent)
 	connect(&_view,		&KsTraceViewer::deselect,
 		this,		&KsMainWindow::_deselectActive);
 
-	connect(&_data,		&KsDataStore::updateWidgets,
-		&_view,		&KsTraceViewer::update);
+	connect(&_data, &KsDataStore::rowsAboutToReorder, this, [this] {
+		_reorderAnchors = _captureRowAnchors();
+		_view.resetRows();
+	});
+	connect(&_data, &KsDataStore::updateWidgets, this, [this](KsDataStore *data, KsDataStore::UpdateKind kind) {
+		if (kind == KsDataStore::UpdateKind::Rows && _reorderAnchors) {
+			const auto anchors = std::move(*_reorderAnchors);
+			_reorderAnchors.reset();
+			_restoreRowAnchors(anchors);
+		} else {
+			_view.update(data, kind);
+		}
+	});
 
 	connect(&_data,		&KsDataStore::updateWidgets,
 		&_graph,	&KsTraceGraph::update);
@@ -2269,17 +2280,17 @@ void KsMainWindow::selectTraceRow(size_t row)
 }
 
 /** Select given kshark_entry with a given maker. */
-void KsMainWindow::markEntry(const kshark_entry *e, DualMarkerState st)
+void KsMainWindow::markEntry(const kshark_entry *entry, DualMarkerState st)
 {
-	ssize_t row;
-
-	if (!e) {
+	if (!entry) {
 		_mState.getMarker(st).reset();
+		_mState.updateLabels(_data);
 		return;
 	}
 
-	row = kshark_find_entry_by_time(e->ts, _data.rows(),
-					0, _data.size() - 1);
+	const auto row = _data.rowOf(entry);
+	if (row < 0)
+		return;
 
 	markEntry(row, st);
 }
@@ -2963,6 +2974,28 @@ void KsMainWindow::_bugReport()
 	QDesktopServices::openUrl(bugs);
 }
 
+KsMainWindow::RowAnchors KsMainWindow::_captureRowAnchors()
+{
+	const auto entryAt = [this](ssize_t row) -> const kshark_entry * {
+		return row >= 0 && row < _data.size() ? _data.rows()[row] : nullptr;
+	};
+	return {entryAt(_mState.markerAPos()), entryAt(_mState.markerBPos()), _view.readingPosition()};
+}
+
+void KsMainWindow::_restoreRowAnchors(const RowAnchors &anchors)
+{
+	const auto relocate = [this](KsGraphMark &marker, const kshark_entry *entry) {
+		const auto row = _data.rowOf(entry);
+		if (row >= 0)
+			marker._pos = row;
+		else
+			marker.reset();
+	};
+	relocate(_mState.markerA(), anchors.markerA);
+	relocate(_mState.markerB(), anchors.markerB);
+	_view.loadReorderedData(&_data, anchors.events);
+}
+
 bool KsMainWindow::_load(const QString& fileName, bool append)
 {
 	struct stat st;
@@ -2981,13 +3014,7 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 
 	qInfo() << "Loading " << fileName;
 
-	auto markerEntry = [&](DualMarkerState state) -> const kshark_entry * {
-		const auto &marker = _mState.getMarker(state);
-		return append && marker._isSet ? _data.rows()[marker._pos] : nullptr;
-	};
-	const auto *markerA = markerEntry(DualMarkerState::A);
-	const auto *markerB = markerEntry(DualMarkerState::B);
-	const auto position = append ? _view.readingPosition() : KsTraceViewer::ReadingPosition{};
+	const auto anchors = append ? std::optional{_captureRowAnchors()} : std::nullopt;
 	bool started = false;
 	const auto begin = [&] {
 		started = true;
@@ -3040,16 +3067,6 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 	if (loaded && !append)
 		_applyTraceDetailsSplit();
 	if (append && loaded) {
-		const auto relocate = [&](DualMarkerState state, const kshark_entry *entry) {
-			auto &marker = _mState.getMarker(state);
-			const auto row = _data.rowOf(entry);
-			if (row >= 0)
-				marker._pos = row;
-			else
-				marker.reset();
-		};
-		relocate(DualMarkerState::A, markerA);
-		relocate(DualMarkerState::B, markerB);
 		kshark_context *context = nullptr;
 		if (kshark_instance(&context))
 			for (const int id : KsUtils::getStreamIdList(context))
@@ -3068,7 +3085,7 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 		_view.loadData(&_data, -1, {}, time);
 	} else {
 		if (loaded)
-			_view.loadAppendedData(&_data, position);
+			_restoreRowAnchors(*anchors);
 		else
 			_view.loadData(&_data);
 		_graph.loadData(&_data, false);
@@ -3427,7 +3444,7 @@ void KsMainWindow::_deselectActive()
 {
 	_view.clearSelection();
 	_mState.activeMarker().remove();
-	_mState.updateLabels();
+	_mState.updateLabels(_data);
 	_graph.glPtr()->model()->update();
 }
 
@@ -3439,7 +3456,7 @@ void KsMainWindow::_deselectA()
 		_view.passiveMarkerSelectRow(KS_NO_ROW_SELECTED);
 
 	_mState.markerA().remove();
-	_mState.updateLabels();
+	_mState.updateLabels(_data);
 	_graph.glPtr()->model()->update();
 }
 
@@ -3451,7 +3468,7 @@ void KsMainWindow::_deselectB()
 		_view.passiveMarkerSelectRow(KS_NO_ROW_SELECTED);
 
 	_mState.markerB().remove();
-	_mState.updateLabels();
+	_mState.updateLabels(_data);
 	_graph.glPtr()->model()->update();
 }
 

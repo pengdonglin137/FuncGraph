@@ -322,6 +322,12 @@ private:
 
 	/** Data Manager. */
 	KsDataStore	_data;
+	struct RowAnchors {
+		const kshark_entry *markerA;
+		const kshark_entry *markerB;
+		KsTraceViewer::ReadingPosition events;
+	};
+	std::optional<RowAnchors> _reorderAnchors;
 
 	/** Widget for reading and searching in the trace data. */
 	KsTraceViewer	_view;
@@ -413,6 +419,8 @@ private:
 	bool	_updateSessionSize;
 
 	bool _load(const QString& fileName, bool append);
+	RowAnchors _captureRowAnchors();
+	void _restoreRowAnchors(const RowAnchors &anchors);
 	void _initStartPage();
 	void _focusStartPage();
 	void _showTraceWorkspace(bool hasTrace);

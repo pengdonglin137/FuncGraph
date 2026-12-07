@@ -189,7 +189,7 @@ public:
 	};
 	BrowseOptions browseOptions() const;
 	void restoreBrowseOptions(const BrowseOptions &options);
-	void loadAppendedData(KsDataStore *data, const ReadingPosition &position);
+	void loadReorderedData(KsDataStore *data, const ReadingPosition &position);
 	QPair<int, QString> localFilters() const;
 	QStringList eventTypeFilters() const { return _eventTypeFilter.typeNames(); }
 	void focusEventSearch() { _focusSearch(); }

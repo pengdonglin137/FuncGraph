@@ -14204,6 +14204,23 @@ void verifyCallTreeTimestamps(KsMainWindow &window, const QString &trace)
     require(QMetaObject::invokeMethod(query, "returnPressed") &&
             count->text() == QStringLiteral("1 / 1") && view->selectedRow() == mergedReturn + 1,
             "exact time search returned a simultaneous event excluded by the stream filter");
+    stream->setCurrentIndex(0);
+    window.markEntry(data->rows()[mergedReturn], DualMarkerState::A);
+    window.markEntry(data->rows()[mergedReturn + 1], DualMarkerState::B);
+    require(window.traceMarkers()->markerAPos() == mergedReturn && window.traceMarkers()->markerBPos() == mergedReturn + 1 &&
+            view->originalSelectedRow() == mergedReturn + 1 && delta->text() == QStringLiteral("0.000000000"),
+            "event-linked markers did not select both original binary rows at the same timestamp");
+    const auto *eventA = data->rows()[mergedReturn];
+    const auto *eventB = data->rows()[mergedReturn + 1];
+    auto *offsetStore = window.findChild<KsDataStore *>();
+    require(offsetStore == data, "missing data store for marker offset");
+    offsetStore->setClockOffset(eventB->stream_id, 1000000000);
+    require(data->rowOf(eventB) > mergedReturn + 1 && window.traceMarkers()->markerAPos() == data->rowOf(eventA) &&
+            window.traceMarkers()->markerBPos() == data->rowOf(eventB) && view->originalSelectedRow() == data->rowOf(eventB),
+            "clock offset changed the original binary events selected by A/B");
+    waitFor([&] { return markers[1]->text() == QStringLiteral("1727000002.000000000") && delta->text() == QStringLiteral("1.000000000"); },
+            "clock offset left the previous numeric A/B readouts");
+    qInfo("PASS clock offset: A/B keep the original binary events and update their numeric difference");
 #endif
     qInfo("PASS Events timestamps: adjacent nanoseconds are readable and exact search selects the original row");
 }
@@ -20803,7 +20820,7 @@ void verifyLinkedCallSelection(KsMainWindow &window, bool navigationOnly, [[mayb
     waitFor([&] { return pickedByTree(3) && !findEntry(tree, 5); }, "selecting an in-range call left a stale offscreen selection");
 
     window.traceMarkers()->activeMarker().remove();
-    window.traceMarkers()->updateLabels();
+    window.traceMarkers()->updateLabels(*data);
     require(markers->markerAPos() == 0 && markers->markerBPos() < 0, "the clear-selection fixture needs only a passive marker");
     const auto beforeClear = range();
     const auto beforeClearMarkers = markerRows();

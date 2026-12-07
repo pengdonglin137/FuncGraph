@@ -171,7 +171,7 @@ inline QString timelineTimestampSample(int64_t first, int64_t last)
 	return timelineSeconds(qMax(timestampMagnitude(first), timestampMagnitude(last)), first < 0);
 }
 
-inline void sizeTimeReadout(QLabel &label, QString sample)
+inline void sizeTimeReadout(QLabel &label, QString sample, const QString &alternative = {})
 {
 	const auto metrics = label.fontMetrics();
 	QChar widest = QLatin1Char('0');
@@ -181,8 +181,8 @@ inline void sizeTimeReadout(QLabel &label, QString sample)
 	for (auto digit = sample.begin(); digit != sample.end(); ++digit)
 		if (digit->isDigit())
 			*digit = widest;
-	const int width = qMax(FONT_WIDTH * 16,
-			       metrics.horizontalAdvance(sample) + 2 * (label.frameWidth() + label.margin()) + 8);
+	const int textWidth = qMax(metrics.horizontalAdvance(sample), metrics.horizontalAdvance(alternative));
+	const int width = qMax(FONT_WIDTH * 16, textWidth + 2 * (label.frameWidth() + label.margin()) + 8);
 	if (label.minimumWidth() != width || label.maximumWidth() != width)
 		label.setFixedWidth(width);
 }
@@ -341,6 +341,8 @@ public:
 	void setClockOffset(int sd, int64_t offset);
 
 signals:
+	void rowsAboutToReorder();
+
 	/**
 	 * This signal is emitted when the data has changed and the View
 	 * widgets have to update.

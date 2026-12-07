@@ -23,6 +23,7 @@
 #include <QStatusBar>
 #include <QToolButton>
 #include <QTabWidget>
+#include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -33,8 +34,9 @@
 #include <QToolTip>
 #include <QTreeWidget>
 
-#include <cstdlib>
+#include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -688,6 +690,20 @@ done
         const auto monoResume = sample(directory, "shared clock remote wake-up.txt", "# fgcapture: clock=mono\n" + mixedResume);
         const auto conflictingResume = sample(directory, "conflicting clocks remote wake-up.txt",
             "# fgcapture: clock=local\n# fgcapture: clock=mono\n" + mixedResume);
+        const auto *markerA = window.findChild<QLabel *>(QStringLiteral("trace-marker-a-time"));
+        const auto *markerB = window.findChild<QLabel *>(QStringLiteral("trace-marker-b-time"));
+        const auto *markerDelta = window.findChild<QLabel *>(QStringLiteral("trace-marker-delta-time"));
+        require(markerA && markerB && markerDelta, "missing native A/B readouts");
+        const auto checkMarkerDelta = [&](const QString &rawDelta, bool unverified, bool differentStreams = false) {
+            require(markerDelta->text() == (unverified ? QStringLiteral("Unverified") : rawDelta),
+                    "A/B delta treated a cross-CPU text timestamp difference as elapsed or hid a verified delta");
+            require(unverified ? markerDelta->toolTip().contains(differentStreams ? QStringLiteral("different streams") : QStringLiteral("different CPUs")) &&
+                                 markerDelta->toolTip().contains(rawDelta + QStringLiteral(" s")) : markerDelta->toolTip().isEmpty(),
+                    "A/B delta lost the warning, signed raw difference, or kept a stale warning");
+            const int available = markerDelta->contentsRect().width() - 2 * markerDelta->margin();
+            require(markerDelta->fontMetrics().horizontalAdvance(markerDelta->text()) <= available,
+                    "A/B delta did not reserve room for its value");
+        };
         const auto inspectWakePhase = [&](const QString &file) {
             window.loadDataFile(file);
             expandTask(window, 0, 8);
@@ -727,12 +743,86 @@ done
             waitFor([&] { return before->isChecked() && badge->text() == QStringLiteral("Blocked"); },
                     "the earlier phase did not open after a clock warning");
             require(viewer->originalSelectedRow() == selectedEvent, "phase navigation changed the original Events selection");
+            window.markEntry(ssize_t(1), DualMarkerState::A);
+            window.markEntry(ssize_t(4), DualMarkerState::B);
+            checkMarkerDelta(QStringLiteral("0.000005000"), unverified);
+            require(markerA->text() == QStringLiteral("41.100001000") && markerB->text() == QStringLiteral("41.100006000") &&
+                    window.traceMarkers()->markerAPos() == 1 && window.traceMarkers()->markerBPos() == 4,
+                    "a clock warning changed the A/B rows or their original timestamps");
+            window.markEntry(ssize_t(4), DualMarkerState::A);
+            window.markEntry(ssize_t(1), DualMarkerState::B);
+            checkMarkerDelta(QStringLiteral("-0.000005000"), unverified);
+            window.markEntry(ssize_t(3), DualMarkerState::B);
+            checkMarkerDelta(QStringLiteral("-0.000002000"), false);
+            if (unverified) {
+                window.markEntry(ssize_t(1), DualMarkerState::B);
+                checkMarkerDelta(QStringLiteral("-0.000005000"), true);
+                const auto buttons = window.findChildren<KsMarkerButton *>();
+                const auto button = std::find_if(buttons.cbegin(), buttons.cend(), [](const auto *candidate) {
+                    return candidate->text() == QStringLiteral("Marker B");
+                });
+                require(button != buttons.cend(), "missing Marker B button");
+                QTest::mouseClick(*button, Qt::RightButton);
+                require(window.traceMarkers()->markerAPos() == 4 && window.traceMarkers()->markerBPos() < 0 &&
+                        markerB->text().isEmpty() && markerDelta->text().isEmpty() && markerDelta->toolTip().isEmpty(),
+                        "clearing a marker left stale time or clock readouts");
+            }
         };
         const auto localWarning = QStringLiteral("may not be synchronized across CPUs");
         checkClock(localClock, QStringLiteral("local"), localWarning, true);
         checkClock(remoteRequest, QStringLiteral("local"), localWarning, false);
         checkClock(monoClock, QStringLiteral("mono"), {}, false);
         checkClock(mixedClocks, QStringLiteral("conflicting headers"), QStringLiteral("Conflicting trace clock headers"), true);
+        window.loadDataFile(monoClock);
+        window.appendDataFile(localClock);
+        const auto findMarkerRow = [&](int streamId, int64_t time) -> ssize_t {
+            for (ssize_t row = 0; row < store->size(); ++row)
+                if (store->rows()[row]->stream_id == streamId && store->rows()[row]->ts == time)
+                    return row;
+            return -1;
+        };
+        const auto sharedSwitchOut = findMarkerRow(0, 41100001000);
+        const auto localSwitchOut = findMarkerRow(1, 41100001000);
+        const auto localSwitchIn = findMarkerRow(1, 41100006000);
+        require(sharedSwitchOut >= 0 && localSwitchOut >= 0 && localSwitchIn >= 0,
+                "missing marker fixtures after appending a local-clock stream");
+        window.markEntry(store->rows()[sharedSwitchOut], DualMarkerState::A);
+        window.markEntry(localSwitchIn, DualMarkerState::B);
+        checkMarkerDelta(QStringLiteral("0.000005000"), true, true);
+        window.markEntry(store->rows()[localSwitchOut], DualMarkerState::B);
+        require(window.traceMarkers()->markerAPos() == sharedSwitchOut && window.traceMarkers()->markerBPos() == localSwitchOut &&
+                viewer->originalSelectedRow() == localSwitchOut,
+                "an event-linked marker did not retain the exact row when streams shared a timestamp");
+        checkMarkerDelta(QStringLiteral("0.000000000"), true, true);
+        const auto unrecorded = *store->rows()[localSwitchOut];
+        window.markEntry(&unrecorded, DualMarkerState::A);
+        require(window.traceMarkers()->markerAPos() == sharedSwitchOut && window.traceMarkers()->markerBPos() == localSwitchOut &&
+                viewer->originalSelectedRow() == localSwitchOut, "an event outside the data store changed a marker or selected row");
+        const auto *eventA = store->rows()[sharedSwitchOut];
+        const auto *eventB = store->rows()[localSwitchOut];
+        const auto *readingEvent = store->rows()[localSwitchIn];
+        viewer->showAllEventTimes();
+        window.selectTraceRow(localSwitchIn);
+        auto *offsetStore = window.findChild<KsDataStore *>();
+        require(offsetStore == store, "missing data store for A/B offset test");
+        offsetStore->setClockOffset(1, 1000000000);
+        require(store->rowOf(eventB) > localSwitchOut && window.traceMarkers()->markerAPos() == store->rowOf(eventA) &&
+                window.traceMarkers()->markerBPos() == store->rowOf(eventB), "clock offset left markers pointing at stale row indices");
+        require(viewer->originalSelectedRow() == store->rowOf(readingEvent) && window.traceMarkers()->getState() == DualMarkerState::B,
+                "clock offset moved the Events selection to a different event or changed the active marker");
+        waitFor([&] { return markerB->text() == QStringLiteral("42.100001000"); }, "clock offset did not refresh the marked timestamp");
+        require(markerA->text() == QStringLiteral("41.100001000"), "clock offset changed the other stream's timestamp");
+        checkMarkerDelta(QStringLiteral("1.000000000"), true, true);
+        offsetStore->setClockOffset(1, 0);
+        waitFor([&] { return markerB->text() == QStringLiteral("41.100001000"); }, "reversing a clock offset did not restore the timestamp");
+        require(window.traceMarkers()->markerAPos() == store->rowOf(eventA) && window.traceMarkers()->markerBPos() == store->rowOf(eventB) &&
+                viewer->originalSelectedRow() == store->rowOf(readingEvent), "reversing the offset confused equal timestamps");
+        checkMarkerDelta(QStringLiteral("0.000000000"), true, true);
+        window.markEntry(nullptr, DualMarkerState::B);
+        require(window.traceMarkers()->markerAPos() == store->rowOf(eventA) && window.traceMarkers()->markerBPos() < 0 &&
+                markerB->text().isEmpty() && markerDelta->text().isEmpty() && markerDelta->toolTip().isEmpty(),
+                "clearing an event-linked marker left stale time or clock readouts");
+        qInfo("PASS A/B clock provenance: exact endpoints, signed raw differences, and unverified cross-CPU or cross-stream deltas");
         const auto positionOnWaitLane = [&](int64_t time) {
             graph->grabFramebuffer();
             const auto plot = graph->taskExtensionRect();
@@ -814,6 +904,62 @@ done
                     waitAnalysisStatus->text().contains(excluded) != sharedClock,
                     "whole-task wait analysis did not preserve the same-CPU phase separately");
         }
+        const auto longWait = QByteArray(mixedResume).replace("41.100006", "41.100012").replace("41.100009", "41.100013");
+        const auto sameCpuWait = QByteArray(mixedResume).replace("41.1000", "41.1001").replace("2) worker-8 | d..2.", "3) worker-8 | d..2.");
+        const auto longestWait = QByteArray(mixedResume).replace("41.100006", "41.100016").replace("41.100009", "41.100017")
+            .replace("41.1000", "41.1002");
+        const auto clockSearchTrace = longWait + sameCpuWait + longestWait;
+        auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+        auto *kind = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-kind"));
+        auto *threshold = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-duration"));
+        auto *status = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-find-status"));
+        auto *results = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-results"));
+        auto *table = window.findChild<QTableView *>(QStringLiteral("funcgraph-timeline-results-table"));
+        auto *order = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-results-order"));
+        auto *ordering = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-results-order-status"));
+        auto *close = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-close"));
+        require(find && kind && threshold && status && results && table && order && ordering && close, "missing Off-CPU Find controls");
+        for (const auto &clock : {QStringLiteral("local"), QStringLiteral("conflicting"), QStringLiteral("mono")}) {
+            const auto header = clock == QStringLiteral("conflicting") ? QByteArray("# fgcapture: clock=local\n# fgcapture: clock=mono\n")
+                : "# fgcapture: clock=" + clock.toLatin1() + '\n';
+            const bool shared = clock == QStringLiteral("mono");
+            window.loadDataFile(sample(directory, "Off-CPU Find " + clock + ".txt", header + clockSearchTrace));
+            expandTask(window, 0, 8);
+            find->trigger();
+            kind->setCurrentText(QStringLiteral("Off-CPU: any"));
+            waitFor([&] { return status->text() == QStringLiteral("3 matching waits"); }, "unfiltered Off-CPU Find dropped a recorded wait");
+            results->trigger();
+            require(table->isVisible() && order->currentIndex() == 0, "Off-CPU Find did not open trace-order results");
+            const auto cell = [&](int row, int column) { return table->model()->index(row, column).data().toString(); };
+            const auto unverified = QStringLiteral("Unverified");
+            const auto firstTime = cell(0, 1), sameCpuTime = cell(1, 1), lastTime = cell(2, 1);
+            require(cell(0, 5) == (shared ? QStringLiteral("11.000 µs") : unverified) &&
+                    cell(1, 5) == QStringLiteral("5.000 µs") &&
+                    cell(2, 5) == (shared ? QStringLiteral("15.000 µs") : unverified),
+                    "Off-CPU Find treated an unverified total as elapsed or ignored same-CPU switch endpoints");
+            order->setCurrentIndex(1);
+            waitFor([&] { return ordering->isHidden() && cell(0, 1) == (shared ? lastTime : sameCpuTime); },
+                    "Longest first did not place the longest verified wait first");
+            require(cell(1, 1) == firstTime && cell(2, 1) == (shared ? sameCpuTime : lastTime),
+                    "Longest first lost trace order among unverified waits");
+            ssize_t revealed = -1;
+            const auto link = QObject::connect(&window, &KsMainWindow::traceRowRevealed, &window,
+                [&](size_t row) { revealed = row; });
+            table->setCurrentIndex(table->model()->index(1, 0));
+            QTest::keyClick(table, Qt::Key_Return);
+            QObject::disconnect(link);
+            require(revealed == 1, "opening a ranked wait did not reveal its exact switch-out event");
+            threshold->setCurrentIndex(threshold->findData(1000));
+            waitFor([&] { return status->text() == (shared ? QStringLiteral("3 matching waits") : QStringLiteral("1 matching wait")); },
+                    "a positive minimum duration matched unverified waits or excluded a verified wait");
+            threshold->setCurrentIndex(threshold->findData(10000));
+            waitFor([&] { return status->text() == (shared ? QStringLiteral("2 matching waits") :
+                QStringLiteral("No matching Off-CPU waits")); }, "Off-CPU Find ignored the selected minimum duration");
+            threshold->setCurrentIndex(0);
+            order->setCurrentIndex(0);
+            close->trigger();
+        }
+        qInfo("PASS Off-CPU Find: unverified waits remain navigable, sort last, and never match positive duration thresholds");
         QByteArray denseLocal = "# fgcapture: clock=local\n";
         constexpr int waitCount = 13;
         for (int waitIndex = 0; waitIndex < waitCount; ++waitIndex) {

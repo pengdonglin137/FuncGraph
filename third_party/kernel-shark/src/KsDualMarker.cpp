@@ -11,6 +11,7 @@
 
 #include "KsDualMarker.hpp"
 #include "KsGLWidget.hpp"
+#include "libkshark-text.h"
 
 /**
  * Reimplemented handler for mouse press events. Right mouse click events will
@@ -235,6 +236,7 @@ void KsDualMarkerSM::reset()
 	_labelMA.setText("");
 	_labelMB.setText("");
 	_labelDelta.setText("");
+	_labelDelta.setToolTip({});
 	_reportedA = _reportedB = -1;
 	emit markersChanged();
 }
@@ -296,7 +298,7 @@ void KsDualMarkerSM::setTimestampRange(int64_t first, int64_t last)
 	const auto longest = KsUtils::timelineTimestampSample(first, last);
 	KsUtils::sizeTimeReadout(_labelMA, longest);
 	KsUtils::sizeTimeReadout(_labelMB, longest);
-	KsUtils::sizeTimeReadout(_labelDelta, KsUtils::timelineSeconds(uint64_t(last) - uint64_t(first), true));
+	KsUtils::sizeTimeReadout(_labelDelta, KsUtils::timelineSeconds(uint64_t(last) - uint64_t(first), true), tr("Unverified"));
 }
 
 /** Set the state of the Dual Marker State Machine. */
@@ -331,23 +333,52 @@ void KsDualMarkerSM::updateMarkers(const KsDataStore &data,
 	if(_markB.update(data, glw->model()->histo()))
 		glw->setMarkPoints(data, &_markB);
 
-	updateLabels();
+	updateLabels(data);
+}
+
+static bool markerDeltaHasUnverifiedClock(const kshark_entry *first, const kshark_entry *second)
+{
+	if (first->stream_id == second->stream_id && first->cpu == second->cpu)
+		return false;
+
+	kshark_context *context = nullptr;
+	if (!kshark_instance(&context))
+		return false;
+
+	const auto usesUnverifiedClock = [context](int streamId) {
+		bool conflicting = false;
+		const auto *clock = kshark_text_trace_clock(kshark_get_data_stream(context, streamId), &conflicting);
+		return conflicting || (clock && qstrcmp(clock, "local") == 0);
+	};
+	return usesUnverifiedClock(first->stream_id) ||
+	       (first->stream_id != second->stream_id && usesUnverifiedClock(second->stream_id));
 }
 
 /**
  * @brief Use this function to update the labels when the state of the model
  *	  has changed.
  */
-void KsDualMarkerSM::updateLabels()
+void KsDualMarkerSM::updateLabels(const KsDataStore &data)
 {
 	_labelMA.setText(_markA._isSet ? KsUtils::timelineTimestamp(_markA._ts) : QString());
 	_labelMB.setText(_markB._isSet ? KsUtils::timelineTimestamp(_markB._ts) : QString());
+	QString warning;
 	if (_markA._isSet && _markB._isSet) {
 		const auto first = qMin(_markA._ts, _markB._ts), last = qMax(_markA._ts, _markB._ts);
-		_labelDelta.setText(KsUtils::timelineSeconds(uint64_t(last) - uint64_t(first), _markB._ts < _markA._ts));
+		const auto delta = KsUtils::timelineSeconds(uint64_t(last) - uint64_t(first), _markB._ts < _markA._ts);
+		if (markerDeltaHasUnverifiedClock(data.rows()[_markA._pos], data.rows()[_markB._pos])) {
+			_labelDelta.setText(tr("Unverified"));
+			warning = (_markA._sd == _markB._sd
+				? tr("The markers are on different CPUs in a text stream that uses a local clock or has conflicting clock declarations.")
+				: tr("The markers are in different streams, and at least one text stream uses a local clock or has conflicting clock declarations."));
+			warning += QLatin1Char('\n') + tr("Difference in displayed timestamps: %1 s.").arg(delta);
+		} else {
+			_labelDelta.setText(delta);
+		}
 	} else {
 		_labelDelta.clear();
 	}
+	_labelDelta.setToolTip(warning);
 	const auto rowA = markerAPos(), rowB = markerBPos();
 	if (_reportedA != rowA || _reportedB != rowB) {
 		_reportedA = rowA;

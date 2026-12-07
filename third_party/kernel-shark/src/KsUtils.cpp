@@ -1426,6 +1426,7 @@ void KsDataStore::setClockOffset(int sd, int64_t offset)
 	if (!kshark_get_data_stream(kshark_ctx, sd))
 		return;
 
+	emit rowsAboutToReorder();
 	unregisterCPUCollections();
 	kshark_set_clock_offset(kshark_ctx, _rows, _dataSize, sd, offset);
 	_registerCPUCollections(nullptr, false, true);

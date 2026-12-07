@@ -3381,12 +3381,17 @@ static std::pair<ssize_t, ssize_t> waitPhaseRows(const Wait &wait, bool woken)
     return {woken ? wait.wake : wait.out, woken || wait.wake < 0 ? wait.in : wait.wake};
 }
 
+static bool waitEndpointsComparable(ssize_t first, ssize_t last, kshark_entry *const *rows, bool crossCpuClock)
+{
+    return crossCpuClock || rows[first]->cpu == rows[last]->cpu;
+}
+
 static bool waitPhaseDurationVerified(const Wait &wait, bool woken, kshark_entry *const *rows, bool crossCpuClock)
 {
     if (crossCpuClock)
         return true;
     const auto [first, last] = waitPhaseRows(wait, woken);
-    return rows[first]->cpu == rows[last]->cpu;
+    return waitEndpointsComparable(first, last, rows, crossCpuClock);
 }
 
 static fg::RangeAnalysis::Interval waitPhaseInterval(const Wait &wait, bool woken, kshark_entry *const *rows)
@@ -11639,7 +11644,8 @@ private:
         size_t size() const { return positions.empty() ? comparisons.size() : positions.size(); }
         size_t positionAt(size_t row) const { return positions.empty() ? comparisons[row].position : positions[row]; }
     };
-    static constexpr int64_t unorderedMatchDuration = -1;
+    static constexpr int64_t unverifiedWaitDuration = -1;
+    static constexpr int64_t unorderedMatchDuration = -2;
 
     struct Slice {
         int64_t startTime, endTime;
@@ -12570,6 +12576,8 @@ private:
         const int timeWidth = std::max({metrics.horizontalAdvance(QStringLiteral("Trace time")),
                                        numericWidth(traceTimestamp(first)), numericWidth(traceTimestamp(last))}) + 16;
         int durationWidth = metrics.horizontalAdvance(QStringLiteral("Duration"));
+        if (waits && !searchCanCompareWaitCpus)
+            durationWidth = std::max(durationWidth, metrics.horizontalAdvance(QStringLiteral("Unverified")));
         for (const auto upper : {int64_t(999), int64_t(999999), int64_t(999999999), span})
             durationWidth = std::max(durationWidth, numericWidth(traceDuration(std::min(upper, span))));
         durationWidth += 16;
@@ -12999,6 +13007,9 @@ private:
         searchMode = SearchMode(searchKind->currentData().toInt());
         minimumDuration = searchDuration->currentData().toInt();
         const bool waitMode = searchingWaits();
+        searchCanCompareWaitCpus = !waitMode || recordedTextClock(stream).crossCpuWarning.isEmpty();
+        searchDuration->setToolTip(searchCanCompareWaitCpus ? QStringLiteral("Minimum elapsed time of the full wait or call")
+            : QStringLiteral("Minimum elapsed time of the full wait. Unverified cross-CPU durations only match without a minimum."));
         if (previousWaitMode != waitMode) {
             const QSignalBlocker block(query);
             (previousWaitMode ? storedWaitQuery : storedCallQuery) = query->text();
@@ -13122,13 +13133,17 @@ private:
         return searchingWaits() ? waits.spans[index].out : searchCandidate(index).row;
     }
 
+    int64_t waitSearchDuration(const Wait &wait, kshark_entry *const *rows) const
+    {
+        return waitEndpointsComparable(wait.out, wait.in, rows, searchCanCompareWaitCpus)
+            ? rows[wait.in]->ts - rows[wait.out]->ts : unverifiedWaitDuration;
+    }
+
     int64_t matchDuration(size_t index) const
     {
         auto **rows = window->traceDataStore()->rows();
-        if (searchingWaits()) {
-            const auto &wait = waits.spans[index];
-            return rows[wait.in]->ts - rows[wait.out]->ts;
-        }
+        if (searchingWaits())
+            return waitSearchDuration(waits.spans[index], rows);
         const auto &call = searchCandidate(index).call;
         return callEndTime(call, rows) - rows[call.entry]->ts;
     }
@@ -13151,8 +13166,10 @@ private:
         if (!indexed || loading || position >= matches.size())
             return {};
         const auto index = matches[position];
-        if (column == SearchResultsModel::Duration)
-            return traceDuration(matchDuration(index));
+        if (column == SearchResultsModel::Duration) {
+            const auto elapsed = matchDuration(index);
+            return searchingWaits() && elapsed == unverifiedWaitDuration ? QStringLiteral("Unverified") : traceDuration(elapsed);
+        }
         if (searchingWaits())
             return waitSearchCell(waits.spans[index], column);
         const auto candidate = searchCandidate(index);
@@ -13250,8 +13267,8 @@ private:
                     if (!(searchMode == SearchWaits || (searchMode == SearchBlocked && wait.state == Blocked) ||
                           (searchMode == SearchPreempted && wait.state == Preempted) || (searchMode == SearchRunnable && wait.state == Runnable)))
                         continue;
-                    const auto elapsed = rows[wait.in]->ts - rows[wait.out]->ts;
-                    if (elapsed >= minimumDuration && (searchText.isEmpty() || matchesSearchText(wait.where)))
+                    const auto elapsed = waitSearchDuration(wait, rows);
+                    if ((!minimumDuration || elapsed >= minimumDuration) && (searchText.isEmpty() || matchesSearchText(wait.where)))
                         appendMatch(position, elapsed);
                     continue;
                 }
@@ -17611,7 +17628,7 @@ private:
         const bool woken = shape.row == wait.wake;
         const auto clock = recordedTextClock(rows[wait.out]->stream_id);
         const bool crossCpuClock = clock.crossCpuWarning.isEmpty();
-        const bool totalVerified = crossCpuClock || rows[wait.out]->cpu == rows[wait.in]->cpu;
+        const bool totalVerified = waitEndpointsComparable(wait.out, wait.in, rows, crossCpuClock);
         const bool phaseVerified = waitPhaseDurationVerified(wait, woken, rows, crossCpuClock);
         auto text = waitPhaseTitle(wait, woken);
         text += totalVerified ? QStringLiteral("\n%1 µs off-CPU")
@@ -20119,6 +20136,7 @@ private:
     std::optional<ViewReturn> viewOrigin;
     int pendingStep = 0;
     SearchMode searchMode = SearchCalls, preferredSearchMode = SearchCalls;
+    bool searchCanCompareWaitCpus = true;
     int64_t minimumDuration = 0;
     QHash<unsigned long long, bool> matchingSymbols;
     std::vector<size_t> matches;

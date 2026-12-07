@@ -154,7 +154,7 @@ public:
 	void updateMarkers(const KsDataStore &data,
 			   KsGLWidget *glw);
 
-	void updateLabels();
+	void updateLabels(const KsDataStore &data);
 
 	/** Get the index inside the data array marker A points to. */
 	ssize_t markerAPos() {return markerA()._isSet ? markerA()._pos : -1;}
