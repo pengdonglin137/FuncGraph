@@ -30289,6 +30289,8 @@ void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool ch
     require(range.first > data->rows()[call]->ts && range.second >= data->rows()[in]->ts,
             "the wait viewport must include the selected event but exclude the call entry");
     const bool hadViewReturn = returnView->isVisible();
+    wait->setMaximumHeight(2 * (wait->fontMetrics().lineSpacing() + wait->frameWidth()));
+    QApplication::processEvents();
     const auto target = QStringLiteral("trace-call:%1").arg(call);
     const int readingScroll = clickTraceLink(wait, target);
     require(title->text() == name && window.viewPtr()->selectedRow() == call, "the wait link did not select the original call row");
@@ -30326,6 +30328,93 @@ void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool ch
     window.loadDataFile(file);
     require(back->isHidden(), "loading a trace left a stale Back to wait action");
     qInfo("PASS wait-to-call navigation: %s at tied switch-out, exact phase, event, viewport and reading position", qPrintable(name));
+}
+
+void verifyWakeCallViewReturn(KsMainWindow &window)
+{
+    const auto *data = window.traceDataStore();
+    constexpr ssize_t out = 2, wakerEntry = 3, request = 5, wake = 6, in = 8;
+    require(data->size() == 11 && data->rows()[wakerEntry]->pid == 43 && data->rows()[request]->pid == 43,
+            "expected the mixed wake request fixture with a paired call on PID 43");
+    auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    auto *badge = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-badge"));
+    auto *wait = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-wait-details-text"));
+    auto *locate = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-locate"));
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
+    auto *returnView = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
+    auto *tasks = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+    require(title && badge && wait && locate && back && returnView && tasks, "missing wake request navigation controls");
+    auto *graph = window.graphPtr()->glPtr();
+    const auto *histo = graph->model()->histo();
+    const auto range = [histo] { return std::make_pair(histo->min, histo->max); };
+    const auto selectedTask = [tasks] { return tasks->currentData().toList().value(1).toInt(); };
+    auto *markers = window.traceMarkers();
+    window.markEntry(out, DualMarkerState::A);
+    window.markEntry(in, DualMarkerState::B);
+    inspectFromEvents(window, wake, QStringLiteral("funcgraph-inspect-wait"));
+    waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Woken · runnable") && selectedTask() == 42; },
+            "could not open the wakee's recorded wait");
+    if (returnView->isVisible())
+        returnView->trigger();
+    showRange(graph, data->rows()[0]->ts, data->rows()[1]->ts);
+    const auto beforeLocate = range();
+    require(beforeLocate.second < data->rows()[wake]->ts, "the original view must exclude the wake-up");
+    locate->click();
+    require(returnView->isVisible() && returnView->isEnabled() && range() != beforeLocate,
+            "Locate did not create a return point for the wakee's timeline");
+    const auto waitRange = range();
+    wait->setMaximumHeight(2 * (wait->fontMetrics().lineSpacing() + wait->frameWidth()));
+    QApplication::processEvents();
+    const auto reading = clickTraceLink(wait, QStringLiteral("trace-wake-call:%1").arg(request));
+    require(reading > 0, "expected to follow the wake request from a scrolled summary");
+    waitFor([&] { return title->isVisible() && title->text() == QStringLiteral("boundary") && back->isVisible() && selectedTask() == 43; },
+            "wake request did not open its paired call on the waker's task");
+    require(window.viewPtr()->originalSelectedRow() == request && !returnView->isVisible(),
+            "the waker did not select the exact request or exposed the wakee's viewport history");
+    back->click();
+    waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Woken · runnable") && selectedTask() == 42; },
+            "Back to wait did not restore the wakee's phase and task");
+    require(window.viewPtr()->originalSelectedRow() == wake && range() == waitRange && wait->verticalScrollBar()->value() == reading,
+            "Back to wait did not restore the original event, viewport and reading position");
+    require(returnView->isVisible() && returnView->isEnabled(), "the wake request detour discarded the wakee's Back to view");
+    returnView->trigger();
+    require(range() == beforeLocate && window.viewPtr()->originalSelectedRow() == wake && !returnView->isVisible() &&
+            markers->markerAPos() == out && markers->markerBPos() == in,
+            "Back to view did not restore the pre-Locate range independently of the wait selection and A/B markers");
+    qInfo("PASS binary wake request round trip: exact record and task, wait reading position, independent viewport return point");
+
+    expandTask(window, data->rows()[wakerEntry]);
+    showRange(graph, data->rows()[0]->ts, data->rows()[data->size() - 1]->ts);
+    window.selectTraceRow(0);
+    require(window.viewPtr()->originalSelectedRow() == 0, "could not select an unrelated event before clicking the waker");
+    window.graphPtr()->scrollToTaskExtensionLane(34);
+    graph->grabFramebuffer();
+    constexpr int laneHeight = 23;
+    const QPoint point(xAt(graph, data->rows()[request]->ts), graph->taskExtensionRect().top() + laneHeight + laneHeight / 2);
+    mouse(graph, QEvent::MouseButtonPress, point);
+    mouse(graph, QEvent::MouseButtonRelease, point);
+    waitFor([&] { return title->isVisible() && title->text() == QStringLiteral("boundary") && selectedTask() == 43 &&
+                         window.viewPtr()->originalSelectedRow() == wakerEntry; },
+            "clicking the waker slice did not open its details directly");
+    auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    auto *context = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-context"));
+    require(overview && context, "missing the waker's Context & Timing tab");
+    overview->setCurrentWidget(context);
+    waitFor([&] { return context->isVisible() && context->toPlainText().contains(QStringLiteral("Wake requests")); },
+            "directly selected waker did not list the recorded request");
+    const auto callRange = range();
+    clickTraceLink(context, QStringLiteral("trace-wake-wait:%1").arg(request));
+    waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Blocked") && selectedTask() == 42 && back->isVisible(); },
+            "the recorded request did not open the wakee's blocked phase");
+    require(window.viewPtr()->originalSelectedRow() == request && back->accessibleName() == QStringLiteral("Back to wake call"),
+            "the wakee selected a different event or did not offer a return to the waker");
+    back->click();
+    waitFor([&] { return title->isVisible() && title->text() == QStringLiteral("boundary") && context->isVisible() && selectedTask() == 43; },
+            "Back to wake call did not restore the directly selected waker and its context tab");
+    require(range() == callRange && window.viewPtr()->originalSelectedRow() == wakerEntry && back->isHidden() &&
+            markers->markerAPos() == out && markers->markerBPos() == in,
+            "the wakee detour lost the waker's selection, timeline or markers");
+    qInfo("PASS directly selected binary waker: Context & Timing, exact wakee request, and return to the original call");
 }
 #endif
 
@@ -36930,6 +37019,11 @@ done
 #endif
         if (option == QStringLiteral("--inspect-wait-call=child") || option == QStringLiteral("--inspect-wait-call=root")) {
             verifyWaitCallNavigation(window, QString::fromLocal8Bit(argv[2]), option.endsWith(QStringLiteral("=child")));
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--inspect-wake-call")) {
+            verifyWakeCallViewReturn(window);
             window.close();
             return;
         }

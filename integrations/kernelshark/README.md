@@ -675,6 +675,12 @@ If wait phases share a pixel, the gray pixel zooms in on click. At maximum zoom 
 
 In wait details, **Call at switch-out** opens the deepest complete call that was still active when the task switched out. This is execution context, not proof of the blocking cause; **Blocked at** reports `sched_blocked_reason` separately. The **Back to wait** arrow restores the original phase, selected event, timeline viewport, and reading position without changing A/B or filters. The link is omitted when no matching call is recorded.
 
+如果 `sched_waking` 可归因到任务且该任务有调用记录，**Call at wake request → Find enclosing call** 会查找发起侧调用。**Back to wait** 切回被唤醒任务的原等待详情。没有完整调用包含该请求时，保留原等待详情并提示；不为未归因的 IRQ 请求提供任务调用链接。 / If the wake request is attributed to a task with call records, **Call at wake request → Find enclosing call** locates the enclosing call on the request side. **Back to wait** returns to the wakee's original wait. A failed lookup returns to the wait with a message. Unattributed IRQ requests do not link to a task call.
+
+切回被唤醒任务后，跳转前可用的 **Back to view** 仍可回到原先的时间范围。 / After returning to the wakee, any **Back to view** point from before the detour is still available.
+
+也可直接选中发起侧切片，在 **Context & Timing → Wake requests** 点选目标 PID，打开与该条 `sched_waking` 匹配的等待，再用 **Back to wake call** 回到原切片。列表不把未归因的 IRQ 请求算作任务发起；列表截断时可在 Events 中浏览调用区间。 / Select the waker slice directly and use **Context & Timing → Wake requests** to open the matching wait for a recorded `sched_waking`. **Back to wake call** restores the original call. Unattributed IRQ requests are excluded. If the list is truncated, browse the call interval in Events.
+
 右击单个函数切片或等待段，可显式打开 **Selection Details**（即使详情区已收起），或选择 **Fit this interval** 放大该段。用 **Original events** 直接跳到记录中的入口、返回或调度事件；缺失的事件不会出现在菜单中。函数切片还可复制全名。打开菜单本身不改变选择或 A/B 标记。
 
 Right-click an individual slice to explicitly open **Selection Details**, fit the interval, or jump to a recorded event via **Original events**. Function slices also let you copy the full name. Opening the menu does not select the slice or move A/B markers.
@@ -895,7 +901,9 @@ Choose **Browse events in this call** from the same menu to replace only the tim
 
 For other events in recordings with function graph data, use `Enter`, **Inspect**, or **Find enclosing call in FuncGraph** without first expanding the timeline. Only an explicit request starts indexing. It opens details for the innermost complete call in the same task and stream without moving the time window, or stays in Events with a message if none is recorded. On an indexed task, the menu reads **Inspect enclosing call in FuncGraph**. `Alt+Left` returns to the original event. Matched waits and switch-in/switch-out choices keep their existing behavior.
 
-A folded text leaf can supply this context when an event on the same CPU falls inside its printed duration. Its calculated end is excluded; recorded entry/return pairs still use original event order. / 同一 CPU 上的事件若落在折叠文本叶子的打印耗时内，可定位到该叶子；推算的结束时刻不计入。成对记录的调用仍按原始入口、返回事件顺序判断。
+A folded text leaf can supply this context when an event on the same CPU falls inside its printed duration, even if the trace has no separate return records. Its calculated end is excluded; recorded entry/return pairs still use original event order. / 同一 CPU 上的事件若落在折叠文本叶子的打印耗时内，即使整份记录没有独立返回行，也可定位到该叶子；推算的结束时刻不计入。成对记录的调用仍按原始入口、返回事件顺序判断。
+
+唤醒事件的菜单可分别查找发起侧的 **enclosing call** 和被唤醒侧的等待。发起侧无需预先索引；主动查找才开始索引。/ For a wake event, the menu can find the enclosing call on the recorded execution side or inspect the wakee's wait. You can request the enclosing call without indexing the task first.
 
 如果只想看调用树，选中事件后点击 **Inspect** 旁的箭头，或右击该事件，选 **Find enclosing call in Call Tree**（已索引时为 **Show enclosing call in Call Tree**）。对于函数入口或返回行，则选 **Show in Call Tree**。它直接选中那次调用，不打开详情、不缩放、不移动 A/B；调用在 A/B 范围外时会单独列出。按 `Alt+←` 返回原事件。直接点 **Inspect** 或按 `Enter` 还是打开详情；调度切换事件则打开切出/切入任务菜单。 / Use the **Inspect** arrow or Events context menu to go to **Call Tree** without opening Selection Details or moving the viewport or A/B markers. `Alt+Left` returns to the original event. Clicking the main **Inspect** button or pressing `Enter` keeps the existing action.
 
@@ -1728,6 +1736,8 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/lib/plu
 用 `container(sched=True, sched_only=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, waking_flags=0)` 和 `--wait-flow=task` 验证请求、唤醒和切入的端点。将 `waking_flags` 改为 `8` 对应 `--wait-flow=irq`，验证不会把 IRQ 归因给被打断的任务；加 `record_wakeup=False` 对应 `--wait-flow=no-wakeup`，验证只记录请求时不生成就绪阶段。
 
 用 `container(sched=True, blocked_reason=True, child_duration=99, switch_out_before_return=True)` 生成混合样本，运行 `--inspect-wait-call=child` 验证切出时的调用链接和返回路径。改用 `switch_out_before_return=False` 和 `--inspect-wait-call=root`，验证同一时间戳下，先返回的子调用不会被选中。
+
+用 `container(sched=True, blocked_reason=True, waking_flags=0, waker_call=True)` 和 `--inspect-wake-call` 验证 `.dat` 中从被唤醒侧的等待跳到发起侧的成对调用，再用 **Back to wait** 和 **Back to view** 分别恢复等待与跳转前的视口。该用例也直接点击发起侧切片，验证 **Wake requests** 和 **Back to wake call**。
 
 同一混合样本可用 `--display-preferences` 完成跨进程测试：拖动两个分隔线、重启验证设置、在窄窗重置，再次重启检查默认值。测试使用独立的配置目录。
 

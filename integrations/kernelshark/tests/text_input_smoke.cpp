@@ -23,6 +23,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTextBrowser>
+#include <QTextCursor>
 #include <QThread>
 #include <QTimer>
 #include <QToolTip>
@@ -828,6 +829,177 @@ done
                 "text context inspection lost the original scheduling event or moved the viewport");
     }
     qInfo("PASS text enclosing-call inspection uses a same-CPU leaf tail but excludes its estimated end");
+
+    const auto leafOnlyContext = sample(directory, "context without text return rows.txt",
+        "  48.000000 | 2) worker-184 | ...1. | 10.000 us |  only_leaf();\n"
+        "  48.000005 | 2) worker-184 | ...1. |           |  /* inside leaf */\n"
+        "  48.000010 | 2) worker-184 | ...1. |           |  /* at estimated end */\n");
+    for (const bool intoTree : {false, true}) {
+        window.loadDataFile(leafOnlyContext);
+        require(store->size() == 3 && kshark_find_event_id(context->stream[0], "funcgraph_exit") < 0,
+                "leaf-only context fixture must not have a return event type");
+        window.showTraceDetailsTab(viewer);
+        viewer->showAllEventTimes();
+        viewer->revealRow(1);
+        QApplication::processEvents();
+        const auto *contextHisto = graph->model()->histo();
+        const auto bounds = std::make_pair(contextHisto->min, contextHisto->max);
+        QMenu menu;
+        viewer->prepareEventContextMenu(&menu, 1);
+        auto *find = menu.findChild<QAction *>(intoTree ? QStringLiteral("funcgraph-show-context-in-call-tree") :
+            QStringLiteral("funcgraph-inspect-context"));
+        require(find && find->isEnabled() && find->text().startsWith(QStringLiteral("Find enclosing call")),
+                "an unindexed leaf-only text stream did not offer to find the enclosing call");
+        find->trigger();
+        waitFor([&] {
+            if (!intoTree)
+                return contextTitle->isVisible() && contextTitle->text() == QStringLiteral("only_leaf");
+            const auto *item = tailTree->currentItem();
+            return tailTree->isVisible() && item && item->text(0) == QStringLiteral("only_leaf") &&
+                item->data(0, Qt::UserRole).toLongLong() == 0 && !item->data(0, Qt::UserRole + 1).isValid();
+        }, "the Events action did not locate the only recorded leaf");
+        require(viewer->originalSelectedRow() == 1 && bounds == std::make_pair(contextHisto->min, contextHisto->max),
+                "leaf-only context navigation changed the original event or viewport");
+        window.showTraceDetailsTab(viewer);
+        QMenu endMenu;
+        viewer->prepareEventContextMenu(&endMenu, 2);
+        require(!endMenu.findChild<QAction *>(QStringLiteral("funcgraph-inspect-context")),
+                "the leaf-only context included an event at the estimated end");
+    }
+    qInfo("PASS Events opens a leaf-only text context in Selection Details or Call Tree without a recorded return");
+
+    const QByteArray wakeContextRows =
+        "  49.000000 | 2) sleeper-190 | ...1. |         |  /* sched_switch: prev_comm=sleeper prev_pid=190 prev_prio=120 prev_state=S ==> next_comm=waker next_pid=191 next_prio=120 */\n"
+        "  49.000001 | 2) waker-191   | ...1. | 8.000 us |  wake_source();\n"
+        "  49.000003 | 2) waker-191   | ...1. |         |  /* sched_waking: comm=sleeper pid=190 prio=120 target_cpu=002 */\n"
+        "  49.000004 | 2) waker-191   | ...1. |         |  /* sched_wakeup: comm=sleeper pid=190 prio=120 target_cpu=002 */\n"
+        "  49.000009 | 2) waker-191   | ...1. |         |  /* sched_switch: prev_comm=waker prev_pid=191 prev_prio=120 prev_state=R ==> next_comm=sleeper next_pid=190 next_prio=120 */\n";
+    const auto wakeContext = sample(directory, "enclosing call on a wake event.txt", wakeContextRows);
+    for (const bool intoTree : {false, true}) {
+        window.loadDataFile(wakeContext);
+        const ssize_t row = intoTree ? 3 : 2;
+        require(store->size() == 5 && store->rows()[row]->pid == 191, "missing original wake event or waker PID");
+        window.showTraceDetailsTab(viewer);
+        viewer->showAllEventTimes();
+        viewer->revealRow(row);
+        QMenu menu;
+        viewer->prepareEventContextMenu(&menu, row);
+        auto *find = menu.findChild<QAction *>(intoTree ? QStringLiteral("funcgraph-show-context-in-call-tree") :
+            QStringLiteral("funcgraph-inspect-context"));
+        require(find && find->isEnabled() && find->text().startsWith(QStringLiteral("Find enclosing call")),
+                "an unindexed wake event did not offer to find its enclosing call");
+        const auto bounds = std::make_pair(graph->model()->histo()->min, graph->model()->histo()->max);
+        find->trigger();
+        waitFor([&] {
+            if (!intoTree)
+                return contextTitle->isVisible() && contextTitle->text() == QStringLiteral("wake_source");
+            const auto *item = tailTree->currentItem();
+            return tailTree->isVisible() && item && item->text(0) == QStringLiteral("wake_source") &&
+                item->data(0, Qt::UserRole).toLongLong() == 1;
+        }, "the wake event did not locate the waker's call");
+        require(viewer->originalSelectedRow() == row && bounds == std::make_pair(graph->model()->histo()->min, graph->model()->histo()->max),
+                "locating the wake call replaced the original event or moved the viewport");
+    }
+    auto *inspectSelected = window.findChild<QToolButton *>(QStringLiteral("funcgraph-inspect-selected-event"));
+    const auto inspectWakee = [&](const QString &path) {
+        window.loadDataFile(path);
+        window.showTraceDetailsTab(viewer);
+        viewer->showAllEventTimes();
+        viewer->revealRow(3);
+        require(inspectSelected && inspectSelected->isEnabled(), "wake event has no default Inspect button");
+        inspectSelected->click();
+        waitFor([&] { return waitDetails->isVisible() && badge->text() == QStringLiteral("Woken · runnable"); },
+                "default Inspect no longer opens the wakee's wait");
+    };
+    inspectWakee(wakeContext);
+    require(viewer->originalSelectedRow() == 3 && waitDetails->toPlainText().contains(QStringLiteral("PID 191")),
+            "inspecting the wakee lost the original wake-up event or the waker identity");
+    qInfo("PASS cold wake actions locate the waker's call and keep the default wakee wait");
+
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(ssize_t(4), DualMarkerState::B);
+    window.selectTraceRow(3);
+    const auto *wakeHisto = graph->model()->histo();
+    waitDetails->setMaximumHeight(2 * (waitDetails->fontMetrics().lineSpacing() + waitDetails->frameWidth()));
+    QApplication::processEvents();
+    require(viewer->originalSelectedRow() == 3, "expected the wake completion to be selected before following the link");
+    const auto waitBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
+    const auto clickWakeCall = [&] {
+        auto link = waitDetails->document()->find(QStringLiteral("Find enclosing call"));
+        require(!link.isNull(), "wait summary did not link to the attributed wake request call");
+        link.setPosition((link.selectionStart() + link.selectionEnd()) / 2);
+        waitDetails->setTextCursor(link);
+        waitDetails->ensureCursorVisible();
+        const auto point = waitDetails->cursorRect(link).center();
+        require(waitDetails->anchorAt(point) == QStringLiteral("trace-wake-call:2"), "summary did not link to the original wake request");
+        const auto scroll = waitDetails->verticalScrollBar()->value();
+        for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent click(type, point, Qt::LeftButton, type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(waitDetails->viewport(), &click);
+        }
+        return scroll;
+    };
+    const auto reading = clickWakeCall();
+    require(reading > 0, "expected to follow the wake request from a scrolled summary");
+    auto *backToWait = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
+    waitFor([&] { return contextTitle->text() == QStringLiteral("wake_source") && backToWait && backToWait->isVisible(); },
+            "the wake request call did not offer a return to the wakee's wait");
+    require(viewer->originalSelectedRow() == 2 && backToWait->accessibleName() == QStringLiteral("Back to wait"),
+            "the wake request detour selected the wake completion instead of the request");
+    window.activateWindow();
+    backToWait->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return backToWait->hasFocus(); }, "could not focus Back to wait before returning across tasks");
+    backToWait->click();
+    waitFor([&] { return waitDetails->isVisible() && badge->text() == QStringLiteral("Woken · runnable") &&
+                         waitDetails->verticalScrollBar()->value() == reading && waitDetails->hasFocus(); },
+            "Back to wait did not restore the original phase, scroll and focus across tasks");
+    require(viewer->originalSelectedRow() == 3 && backToWait->isHidden(), "Back to wait did not restore the original event");
+    require(std::make_pair(wakeHisto->min, wakeHisto->max) == waitBounds, "Back to wait did not restore the original viewport");
+    require(window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == 4,
+            "Back to wait changed the markers");
+    waitDetails->setMaximumHeight(QWIDGETSIZE_MAX);
+    qInfo("PASS wait summary opens the waker call and returns to the wakee's original phase and reading position");
+
+    auto noEnclosingWake = wakeContextRows;
+    noEnclosingWake.replace("8.000 us", "1.000 us");
+    const auto noEnclosingFile = sample(directory, "wake outside caller's duration.txt", noEnclosingWake);
+    inspectWakee(noEnclosingFile);
+    clickWakeCall();
+    waitFor([&] { return waitDetails->isVisible() && badge->text() == QStringLiteral("Woken · runnable") &&
+                         window.statusBar()->currentMessage().contains(QStringLiteral("No complete recorded call encloses")); },
+            "a wake request without an enclosing call did not return to the wait with an explanation");
+    require(viewer->originalSelectedRow() == 3 && backToWait->isHidden(), "the failed lookup changed the original wake selection");
+
+    auto unattributedWake = wakeContextRows;
+    unattributedWake.replace("...1. |         |  /* sched_waking", "..h1. |         |  /* sched_waking");
+    const auto unattributedFile = sample(directory, "unattributed IRQ wake.txt", unattributedWake);
+    inspectWakee(unattributedFile);
+    require(waitDetails->toPlainText().contains(QStringLiteral("no task attributed")) &&
+            waitDetails->document()->find(QStringLiteral("Find enclosing call")).isNull(),
+            "an IRQ request was offered as an attributed task call");
+    qInfo("PASS wait summary preserves the wakee when no call matches and never attributes an IRQ request to the interrupted task");
+
+    auto *callTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
+    require(callTabs && timing, "missing Context & Timing for the waker's call");
+    for (const auto &path : {wakeContext, noEnclosingFile, unattributedFile}) {
+        window.loadDataFile(path);
+        window.showTraceDetailsTab(viewer);
+        viewer->showAllEventTimes();
+        viewer->revealRow(1);
+        QMenu menu;
+        viewer->prepareEventContextMenu(&menu, 1);
+        auto *inspect = menu.findChild<QAction *>(QStringLiteral("funcgraph-inspect-event"));
+        require(inspect && inspect->isEnabled(), "text waker entry did not offer inspection");
+        inspect->trigger();
+        waitFor([&] { return contextTitle->isVisible() && contextTitle->text() == QStringLiteral("wake_source"); },
+                "could not inspect the folded waker call");
+        callTabs->setCurrentWidget(timing);
+        waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Call context")); },
+                "could not read the text waker's Context & Timing");
+        const bool hasRequest = timing->toHtml().contains(QStringLiteral("trace-wake-wait:2"));
+        require(hasRequest == (path == wakeContext), "waker links did not respect the leaf's duration or IRQ attribution");
+    }
+    qInfo("PASS folded text waker lists only the attributed wake request inside the call");
 
     for (int index = 2; index < std::min(argc, 4); ++index) {
         window.loadDataFile(QString::fromLocal8Bit(argv[index]));
