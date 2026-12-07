@@ -30291,9 +30291,11 @@ void verifyWaitCallNavigation(KsMainWindow &window, const QString &file, bool ch
     const bool hadViewReturn = returnView->isVisible();
     const auto target = QStringLiteral("trace-call:%1").arg(call);
     const int readingScroll = clickTraceLink(wait, target);
-    require(title->text() == name && window.viewPtr()->selectedRow() == call && back->isVisible() &&
-            back->accessibleName() == QStringLiteral("Back to wait") && readingScroll > 0 &&
-            range != std::make_pair(histo->min, histo->max), "the wait link did not move to the off-screen call from a scrolled summary");
+    require(title->text() == name && window.viewPtr()->selectedRow() == call, "the wait link did not select the original call row");
+    require(back->isVisible() && back->accessibleName() == QStringLiteral("Back to wait"),
+            "opening the wait link did not offer a return to the wait");
+    require(range != std::make_pair(histo->min, histo->max), "the wait link did not move the viewport to the off-screen call");
+    require(readingScroll > 0, "the wait summary was not scrolled before navigation");
     require(!phaseBar->isVisible(), "wait phase controls remained visible in function details");
     if (childActive) {
         require(depth->currentData().toInt() == 1 && window.statusBar()->currentMessage().contains(QStringLiteral("filter hides")),

@@ -305,6 +305,13 @@ public:
 	/** Get the size of the data array. */
 	ssize_t size() const {return _dataSize;}
 	int64_t timelineEnd() const;
+	int64_t latestTextLeafEnd() const {return _textLeafEnd;}
+	static constexpr ssize_t textLeafBlockRows = 256;
+	int64_t textLeafBlockEnd(ssize_t row) const
+	{
+		const auto block = size_t(row / textLeafBlockRows);
+		return block < _textLeafBlockEnds.size() ? _textLeafBlockEnds[block] : INT64_MIN;
+	}
 
 	/** Set the size of the data (number of entries). */
 	void setSize(ssize_t s) {_dataSize = s;}
@@ -347,6 +354,7 @@ private:
 	/** The size of the data array. */
 	ssize_t			_dataSize;
 	int64_t			_textLeafEnd = INT64_MIN;
+	std::vector<int64_t>	_textLeafBlockEnds;
 	EventCatalog		_eventCatalog;
 	QVector<QPair<ssize_t, ssize_t>> _eventStreamRows;
 	QHash<quint64, QPair<ssize_t, ssize_t>> _taskRows;

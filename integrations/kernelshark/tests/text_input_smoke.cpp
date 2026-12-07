@@ -13,6 +13,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -29,6 +30,7 @@
 
 #include <cstdlib>
 #include <array>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <sys/resource.h>
@@ -582,22 +584,95 @@ done
 
     const auto tail = sample(directory, "leaf beyond final event.txt",
         "  44.000000 | 2) worker-8 | ...1. | 40.000 us |  longest_tail();\n"
+        "  44.000004 | 2) worker-8 | ...1. | 15.000 us |  medium_tail();\n"
         "  44.000010 | 2) worker-8 | ...1. |  1.000 us |  final_event();\n");
     constexpr int64_t firstTail = 44000000000, lastRecorded = firstTail + 10000, tailEnd = firstTail + 40000;
+    constexpr ssize_t lastTailRow = 2;
     window.loadDataFile(tail);
     auto *tailHisto = graph->model()->histo();
-    require(store->size() == 2 && store->rows()[1]->ts == lastRecorded && tailHisto->max == tailEnd,
+    require(store->size() == 3 && store->rows()[lastTailRow]->ts == lastRecorded && tailHisto->max == tailEnd,
             "full text overview clipped the longest leaf at the last recorded event or invented a row");
     expandTask(window, 0, 8);
-    require(graph->zoomToTimeRange(firstTail + 16000, firstTail + 20000) && tailHisto->min > lastRecorded &&
-            tailHisto->max <= tailEnd && tailHisto->tot_count == 0,
-            "fit could not enter the leaf tail without inventing events");
+    window.traceMarkers()->reset();
+    window.showTraceDetailsTab(viewer);
+    window.selectTraceRow(0);
+    const auto zoomToTail = [&](int64_t start) {
+        require(graph->zoomToTimeRange(firstTail + start, firstTail + start + 4000) &&
+                tailHisto->min > lastRecorded && tailHisto->max <= tailEnd && tailHisto->tot_count == 0,
+                "fit could not enter the leaf tail without inventing events");
+    };
+    zoomToTail(16000);
+    auto *tailTree = openTree(window);
+    auto *treeScope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-call-tree-scope"));
+    require(tailTree && treeScope, "missing Call Tree scope controls");
+    const auto treeCalls = [&](std::initializer_list<const char *> names) {
+        if (!tailTree->isEnabled() || tailTree->topLevelItemCount() != int(names.size()))
+            return false;
+        int row = 0;
+        for (const auto *name : names)
+            if (tailTree->topLevelItem(row++)->text(0) != QLatin1String(name))
+                return false;
+        return true;
+    };
+    for (const auto *scope : {"Selected task", "Selected CPU", "All tasks"}) {
+        treeScope->setCurrentText(QLatin1String(scope));
+        waitFor([&] { return treeCalls({"longest_tail", "medium_tail"}); },
+                "Call Tree missed folded leaves whose tails are the only calls in view");
+        zoomToTail(24000);
+        waitFor([&] { return treeCalls({"longest_tail"}); },
+                "Call Tree kept a leaf after a pan with the same empty event range");
+        zoomToTail(16000);
+        waitFor([&] { return treeCalls({"longest_tail", "medium_tail"}); },
+                "Call Tree did not restore a leaf when panning back into its tail");
+    }
+    const auto *firstLeaf = tailTree->topLevelItem(0);
+    require(firstLeaf && firstLeaf->data(0, Qt::UserRole).toLongLong() == 0 &&
+            !firstLeaf->data(0, Qt::UserRole + 1).isValid(), "Call Tree invented a return row for a visible text tail");
+    window.showTraceDetailsTab(viewer);
+    qInfo("PASS Call Tree tracks folded text tails through empty viewports in task, CPU and all-task scopes");
     const auto tailView = std::make_pair(tailHisto->min, tailHisto->max);
+    auto *find = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    auto *findQuery = window.findChild<QLineEdit *>(QStringLiteral("funcgraph-timeline-find-query"));
+    auto *findScope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-find-scope"));
+    auto *findStatus = window.findChild<QLabel *>(QStringLiteral("funcgraph-timeline-find-status"));
+    auto *findNext = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-next"));
+    auto *findClose = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find-close"));
+    require(find && findQuery && findScope && findStatus && findNext && findClose, "missing Timeline Find controls");
+    find->trigger();
+    findScope->setCurrentText(QStringLiteral("In view"));
+    findQuery->setText(QStringLiteral("=longest_tail"));
+    waitFor([&] { return findStatus->text() == QStringLiteral("1 matching call"); },
+            "Find In view missed a text leaf with only its measured tail in view");
+    findQuery->setText(QStringLiteral("=final_event"));
+    waitFor([&] { return findStatus->text() == QStringLiteral("No matching calls in current filters"); },
+            "Find In view included a leaf ending before the viewport");
+    window.markEntry(lastTailRow, DualMarkerState::A);
+    window.markEntry(lastTailRow, DualMarkerState::B);
+    findScope->setCurrentText(QStringLiteral("Between A/B"));
+    findQuery->setText(QStringLiteral("=longest_tail"));
+    waitFor([&] { return findStatus->text() == QStringLiteral("1 matching call"); },
+            "Find Between A/B missed a text leaf overlapping the marker time");
+    ssize_t revealed = -1;
+    const auto connection = QObject::connect(&window, &KsMainWindow::traceRowRevealed, &window,
+        [&](size_t row) { revealed = row; });
+    findNext->trigger();
+    QObject::disconnect(connection);
+    require(revealed == 0 && store->size() == 3 && window.traceMarkers()->markerAPos() == lastTailRow &&
+            window.traceMarkers()->markerBPos() == lastTailRow, "Find did not inspect the single real leaf row without changing A/B");
+    findClose->trigger();
+    zoomToTail(16000);
+    openTree(window);
+    waitFor([&] { return treeCalls({"longest_tail", "medium_tail", "final_event"}); },
+            "Call Tree did not use the zero-width A/B range instead of the tail viewport");
+    require(tailView == std::make_pair(tailHisto->min, tailHisto->max) && window.traceMarkers()->markerAPos() == lastTailRow &&
+            window.traceMarkers()->markerBPos() == lastTailRow, "opening the text Call Tree changed the viewport or A/B");
+    window.showTraceDetailsTab(viewer);
+    qInfo("PASS Timeline Find includes text leaf tails in the viewport and A/B range without inventing events");
     graph->model()->shiftForward(tailHisto->n_bins);
     require(tailHisto->min > tailView.first && tailHisto->max > tailView.second && tailHisto->max <= tailEnd &&
             tailHisto->tot_count == 0, "panning stopped at the last real row instead of the displayed call end");
     graph->model()->quickZoomOut();
-    require(tailHisto->min == firstTail && tailHisto->max == tailEnd && tailHisto->tot_count == 2,
+    require(tailHisto->min == firstTail && tailHisto->max == tailEnd && tailHisto->tot_count == 3,
             "full zoom-out did not preserve the separate text timeline extent");
     for (auto *action : window.findChildren<QAction *>()) {
         if (action->text() == QStringLiteral("FuncGraph Range Analysis")) {
@@ -624,10 +699,135 @@ done
     constexpr int64_t offset = 1000000;
     mutableStore->setClockOffset(0, offset);
     graph->model()->quickZoomOut();
-    require(store->size() == 2 && store->rows()[1]->ts == lastRecorded + offset &&
+    require(store->size() == 3 && store->rows()[lastTailRow]->ts == lastRecorded + offset &&
             tailHisto->min == firstTail + offset && tailHisto->max == tailEnd + offset,
             "text leaf extent did not follow its stream's clock offset");
     qInfo("PASS text leaf tails extend fit, pan, Home and analysis without creating an event; clock offset follows the stream");
+
+    QByteArray denseTail =
+        "  45.000000 | 2) worker-177 | ...1. | 20000.000 us |  far_on_cpu();\n"
+        "  45.000001 | 3) other-178  | ...1. | 16000.000 us |  far_other_cpu();\n"
+        "  45.000002 | 2) worker-177 | ...1. |   100.000 us |  already_ended();\n";
+    for (int usec = 1000; usec < 6000; ++usec)
+        denseTail += "  45." + QByteArray::number(usec).rightJustified(6, '0') +
+                     " | 2) worker-177 | ...1. | |  /* unrelated event */\n";
+    const auto denseTailFile = sample(directory, "text leaf before scan window.txt", denseTail);
+    window.loadDataFile(denseTailFile);
+    require(store->size() == 5003, "dense tail fixture did not load all original rows");
+    window.traceMarkers()->reset();
+    window.showTraceDetailsTab(viewer);
+    window.selectTraceRow(store->size() - 1);
+    constexpr int64_t denseTailStart = 45000000000;
+    const auto denseTailView = [&](int64_t start, int64_t clockOffset = 0) {
+        const auto left = denseTailStart + start + clockOffset;
+        require(graph->zoomToTimeRange(left, left + 1000000) &&
+                graph->model()->histo()->tot_count == 0, "dense tail viewport should contain no events");
+    };
+    denseTailView(12000000);
+    openTree(window);
+    treeScope->setCurrentText(QStringLiteral("All tasks"));
+    waitFor([&] { return treeCalls({"far_on_cpu", "far_other_cpu"}); },
+            "all-task Call Tree missed folded leaves starting before the context scan");
+    treeScope->setCurrentText(QStringLiteral("Selected CPU"));
+    waitFor([&] { return treeCalls({"far_on_cpu"}); }, "CPU Call Tree lost or misfiltered a far folded leaf");
+    treeScope->setCurrentText(QStringLiteral("Selected task"));
+    waitFor([&] { return treeCalls({"far_on_cpu"}); }, "unindexed task Call Tree missed a far folded leaf");
+    treeScope->setCurrentText(QStringLiteral("All tasks"));
+    denseTailView(17000000);
+    waitFor([&] { return treeCalls({"far_on_cpu"}); }, "Call Tree retained a far leaf that ended before the view");
+    const auto *farLeaf = tailTree->topLevelItem(0);
+    require(farLeaf->data(0, Qt::UserRole).toLongLong() == 0 && !farLeaf->data(0, Qt::UserRole + 1).isValid() &&
+            store->size() == 5003, "far leaf did not keep its original entry row or invented a return row");
+    constexpr int64_t denseClockOffset = 50000000;
+    mutableStore->setClockOffset(0, denseClockOffset);
+    denseTailView(12000000, denseClockOffset);
+    waitFor([&] { return treeCalls({"far_on_cpu", "far_other_cpu"}); },
+            "far-leaf block index did not follow the calibrated clock");
+    qInfo("PASS unindexed Call Tree includes far folded text tails without widening the context scan");
+
+    constexpr int pagedLeaves = 10005;
+    QByteArray pagedTail;
+    for (int usec = 0; usec < pagedLeaves; ++usec)
+        pagedTail += "  46." + QByteArray::number(usec).rightJustified(6, '0') +
+                     " | 2) worker-179 | ...1. | 30000.000 us |  paged_tail();\n";
+    window.loadDataFile(sample(directory, "paged text tails.txt", pagedTail));
+    window.traceMarkers()->reset();
+    require(store->size() == pagedLeaves && graph->zoomToTimeRange(46020000000, 46021000000) &&
+            graph->model()->histo()->tot_count == 0, "paging fixture needs a range after the last event");
+    const auto *pagedHisto = graph->model()->histo();
+    const auto pagedRange = std::make_pair(pagedHisto->min, pagedHisto->max);
+    const auto originalRow = viewer->originalSelectedRow();
+    openTree(window);
+    treeScope->setCurrentText(QStringLiteral("All tasks"));
+    auto *earlier = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-tree-earlier"));
+    auto *later = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-tree-later"));
+    auto *page = window.findChild<QLabel *>(QStringLiteral("funcgraph-call-tree-page"));
+    require(earlier && later && page, "missing Call Tree page controls");
+    const auto verifyTailPage = [&](int first, int count, const QString &label, bool hasEarlier, bool hasLater) {
+        waitFor([&] {
+            return tailTree->isEnabled() && tailTree->topLevelItemCount() == count && page->text() == label &&
+                tailTree->topLevelItem(0)->data(0, Qt::UserRole).toLongLong() == first;
+        }, "Call Tree page skipped or duplicated folded text leaves");
+        for (int index = 0; index < count; ++index) {
+            const auto *item = tailTree->topLevelItem(index);
+            require(item->data(0, Qt::UserRole).toLongLong() == first + index &&
+                    !item->data(0, Qt::UserRole + 1).isValid(), "paging lost a leaf identity or invented a return event");
+        }
+        require(earlier->isEnabled() == hasEarlier && later->isEnabled() == hasLater &&
+                std::make_pair(pagedHisto->min, pagedHisto->max) == pagedRange && viewer->originalSelectedRow() == originalRow &&
+                window.traceMarkers()->markerAPos() < 0 && window.traceMarkers()->markerBPos() < 0,
+                "paging changed the viewport, selection, or marker state, or offered the wrong continuation");
+    };
+    verifyTailPage(0, 5000, QStringLiteral("Page 1"), false, true);
+    require(page->toolTip().contains(QStringLiteral("event #5000)")), "pager hid the first omitted text entry");
+    later->click();
+    verifyTailPage(5000, 5000, QStringLiteral("Page 2"), true, true);
+    later->click();
+    verifyTailPage(10000, 5, QStringLiteral("Page 3 (end)"), true, false);
+    earlier->click();
+    verifyTailPage(5000, 5000, QStringLiteral("Page 2"), true, true);
+    earlier->click();
+    verifyTailPage(0, 5000, QStringLiteral("Page 1"), false, true);
+    qInfo("PASS Call Tree pages through all folded leaves in an event-free viewport, without skips or duplicates");
+
+    const auto contextTail = sample(directory, "event inside text leaf.txt",
+        "  47.000000 | 2) worker-180 | ...1. |           |  enclosing_parent() {\n"
+        "  47.000001 | 2) worker-180 | ...1. | 20.000 us |    enclosing_leaf();\n"
+        "  47.000003 | 2) worker-180 | ...1. |  2.000 us |    expired_leaf();\n"
+        "  47.000009 | 2) worker-180 | ...1. |           |    /* sched_wakeup: comm=peer pid=181 */\n"
+        "  47.000010 | 3) worker-180 | ...1. |           |    /* sched_wakeup: comm=peer pid=182 */\n"
+        "  47.000021 | 2) worker-180 | ...1. |           |    /* sched_wakeup: comm=peer pid=183 */\n"
+        "  47.000031 | 2) worker-180 | ...1. | 31.000 us |  } /* enclosing_parent */\n");
+    window.loadDataFile(contextTail);
+    require(store->size() == 7, "missing folded context test events");
+    expandTask(window, 0, 180);
+    openTree(window);
+    treeScope->setCurrentText(QStringLiteral("Selected task"));
+    auto *contextTitle = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    require(contextTitle, "missing context inspection title");
+    const auto contextBounds = std::make_pair(graph->model()->histo()->min, graph->model()->histo()->max);
+    for (const auto &test : {std::make_pair(3, "enclosing_leaf"), std::make_pair(4, "enclosing_parent"),
+                             std::make_pair(5, "enclosing_parent")}) {
+        openTree(window);
+        window.selectTraceRow(test.first);
+        waitFor([&] {
+            const auto *item = tailTree->currentItem();
+            return item && tailTree->isEnabled() && item->text(0) == QLatin1String(test.second);
+        }, "Call Tree did not highlight the innermost call enclosing the text event");
+        window.showTraceDetailsTab(viewer);
+        viewer->showAllEventTimes();
+        QMenu eventMenu;
+        viewer->prepareEventContextMenu(&eventMenu, test.first);
+        auto *inspectContext = eventMenu.findChild<QAction *>(QStringLiteral("funcgraph-inspect-context"));
+        require(inspectContext && inspectContext->isEnabled(), "text event lacks its enclosing-call action");
+        inspectContext->trigger();
+        waitFor([&] { return contextTitle->isVisible() && contextTitle->text() == QLatin1String(test.second); },
+                "Events inspected a different text call than Call Tree");
+        require(viewer->originalSelectedRow() == test.first &&
+                std::make_pair(graph->model()->histo()->min, graph->model()->histo()->max) == contextBounds,
+                "text context inspection lost the original scheduling event or moved the viewport");
+    }
+    qInfo("PASS text enclosing-call inspection uses a same-CPU leaf tail but excludes its estimated end");
 
     for (int index = 2; index < std::min(argc, 4); ++index) {
         window.loadDataFile(QString::fromLocal8Bit(argv[index]));

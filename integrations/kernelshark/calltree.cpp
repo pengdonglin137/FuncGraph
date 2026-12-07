@@ -288,7 +288,13 @@ struct RescheduleReference {
 
 struct CallBlock {
     ssize_t lastReturn = -1;
+    int64_t lastFoldedEnd = INT64_MIN;
     uint64_t symbolLow = 0, symbolHigh = 0;
+
+    bool endsBefore(ssize_t row, int64_t time) const
+    {
+        return lastReturn < row && lastFoldedEnd < time;
+    }
 
     void addSymbol(uint32_t hash)
     {
@@ -582,6 +588,12 @@ int64_t callEndTime(const Call &call, kshark_entry *const *rows)
     return timestamp;
 }
 
+bool completedCallEndsBefore(const Call &call, kshark_entry *const *rows, ssize_t row, int64_t time)
+{
+    return call.exit >= 0 && call.exit < row &&
+        (call.entry != call.exit || !call.hasDuration || callEndTime(call, rows) < time);
+}
+
 class InputLock {
 public:
     explicit InputLock(pthread_mutex_t &mutex) : mutex(mutex) { pthread_mutex_lock(&mutex); }
@@ -851,12 +863,13 @@ public:
     }
 
 #endif
-    void read(const kshark_entry *entry, ssize_t row, bool inRange, Scope scope, const std::optional<CallTreeTarget> &target);
+    void read(const kshark_entry *entry, ssize_t row, bool inRange, Scope scope, const std::optional<CallTreeTarget> &target,
+              std::optional<int64_t> foldedMinEnd = {});
     Scan result;
 
 private:
     void decode(const StreamEvents &stream, QVector<int> &stack, const kshark_entry *entry, ssize_t row,
-                bool inRange, bool indexTask = false, bool inputLocked = false);
+                bool inRange, bool indexTask = false, bool inputLocked = false, std::optional<int64_t> foldedMinEnd = {});
     CallRecordCache *records;
     kshark_context *context = nullptr;
     QHash<QPair<int, int>, QVector<int>> stacks;
@@ -867,11 +880,14 @@ private:
 #endif
 };
 
-void CallScanner::read(const kshark_entry *entry, ssize_t row, bool inRange, Scope scope, const std::optional<CallTreeTarget> &target)
+void CallScanner::read(const kshark_entry *entry, ssize_t row, bool inRange, Scope scope, const std::optional<CallTreeTarget> &target,
+                       std::optional<int64_t> foldedMinEnd)
 {
     if (!context || (target && entry->stream_id != target->stream))
         return;
     if (entry->event_id == KS_EVENT_OVERFLOW) {
+        if (foldedMinEnd)
+            return;
         result.lost = true;
         for (auto stack = stacks.begin(); stack != stacks.end(); ++stack)
             if (stack.key().first == entry->stream_id)
@@ -884,14 +900,14 @@ void CallScanner::read(const kshark_entry *entry, ssize_t row, bool inRange, Sco
     auto stream = result.streams.find(entry->stream_id);
     if (stream == result.streams.end())
         stream = result.streams.insert(entry->stream_id, streamEvents(context, entry->stream_id));
-    if (!stream->stream || (entry->event_id != stream->exit && entry->event_id != stream->entry &&
+    if (!stream->stream || (foldedMinEnd && !stream->text) || (entry->event_id != stream->exit && entry->event_id != stream->entry &&
                          entry->event_id != stream->retaddrEntry))
         return;
-    decode(*stream, stacks[callTaskKey(entry)], entry, row, inRange);
+    decode(*stream, stacks[callTaskKey(entry)], entry, row, inRange, false, false, foldedMinEnd);
 }
 
 void CallScanner::decode(const StreamEvents &stream, QVector<int> &stack, const kshark_entry *entry, ssize_t row,
-                         bool inRange, bool indexTask, bool inputLocked)
+                         bool inRange, bool indexTask, bool inputLocked, std::optional<int64_t> foldedMinEnd)
 {
     const bool returning = entry->event_id == stream.exit;
     const auto *layout = returning ? &stream.exitFields : entry->event_id == stream.entry ? &stream.entryFields
@@ -901,6 +917,11 @@ void CallScanner::decode(const StreamEvents &stream, QVector<int> &stack, const 
     const auto record = inputLocked ? decodeCallRecordLocked(stream, *layout, entry, returning)
         : records ? records->read(stream, *layout, entry, row, returning)
                   : decodeCallRecord(stream, *layout, entry, returning);
+    if (foldedMinEnd) {
+        const auto end = __int128(entry->ts) + record.duration;
+        if (!record.leaf || !record.hasDuration || record.duration == 0 || end > INT64_MAX || end < *foldedMinEnd)
+            return;
+    }
     const int depth = record.depth;
     if (depth < 0) {
         stack.clear();
@@ -1821,13 +1842,23 @@ private:
 
     class CallSpans {
     public:
-        void append(const kshark_entry *entry, const Call &call, QTreeWidgetItem *item)
+        void append(kshark_entry *const *rows, const Call &call, QTreeWidgetItem *item)
         {
-            auto &spans = tasks[callTaskKey(entry)];
+            const auto *entry = rows[call.entry];
+            if (call.exit == call.entry) {
+                const auto end = callEndTime(call, rows);
+                if (end > entry->ts) {
+                    auto &folded = tasks[callTaskKey(entry)].folded[entry->cpu];
+                    const auto prefixEnd = folded.empty() ? end : std::max(end, folded.back().prefixEnd);
+                    folded.push_back({call.entry, end, prefixEnd, call.depth, item});
+                }
+                return;
+            }
+            auto &spans = tasks[callTaskKey(entry)].paired;
             auto parent = int(spans.size()) - 1;
             while (parent >= 0 && spans[parent].exit <= call.entry)
                 parent = spans[parent].parent;
-            spans.push_back({call.entry, call.exit, parent, item});
+            spans.push_back({call.entry, call.exit, parent, call.depth, item});
         }
 
         QTreeWidgetItem *containing(const kshark_entry *entry, ssize_t row) const
@@ -1835,33 +1866,63 @@ private:
             const auto task = tasks.constFind(callTaskKey(entry));
             if (task == tasks.cend())
                 return nullptr;
-            const auto &spans = task.value();
+            const auto &spans = task->paired;
             const auto after = std::lower_bound(spans.cbegin(), spans.cend(), row,
                 [](const Span &span, ssize_t target) { return span.entry < target; });
-            for (auto index = int(after - spans.cbegin()) - 1; index >= 0; index = spans[index].parent)
-                if (row < spans[index].exit)
-                    return spans[index].item;
-            return nullptr;
+            const Span *paired = nullptr;
+            for (auto index = int(after - spans.cbegin()) - 1; index >= 0; index = spans[index].parent) {
+                if (row < spans[index].exit) {
+                    paired = &spans[index];
+                    break;
+                }
+            }
+            auto *best = paired ? paired->item : nullptr;
+            int depth = paired ? paired->depth : -1;
+            const auto folded = task->folded.constFind(entry->cpu);
+            if (folded != task->folded.cend()) {
+                auto upper = std::lower_bound(folded->cbegin(), folded->cend(), row,
+                    [](const FoldedSpan &span, ssize_t target) { return span.entry < target; });
+                while (upper != folded->cbegin()) {
+                    const auto &span = *--upper;
+                    if (span.prefixEnd <= entry->ts)
+                        break;
+                    if (span.end > entry->ts && span.depth > depth) {
+                        best = span.item;
+                        depth = span.depth;
+                    }
+                }
+            }
+            return best;
         }
 
     private:
         struct Span {
             ssize_t entry, exit;
-            int parent;
+            int parent, depth;
             QTreeWidgetItem *item;
         };
-        QHash<QPair<int, int>, std::vector<Span>> tasks;
+        struct FoldedSpan {
+            ssize_t entry;
+            int64_t end, prefixEnd;
+            int depth;
+            QTreeWidgetItem *item;
+        };
+        struct TaskSpans {
+            std::vector<Span> paired;
+            QHash<int, std::vector<FoldedSpan>> folded;
+        };
+        QHash<QPair<int, int>, TaskSpans> tasks;
     };
 
-    using RequestedView = std::tuple<bool, Scope, int, int, int, ssize_t, ssize_t>;
+    using RequestedView = std::tuple<bool, Scope, int, int, int, ssize_t, ssize_t, int64_t>;
     struct FocusPage {
         RequestedView view;
         ssize_t start;
-        bool entriesOnly = false;
+        ssize_t entryFloor = -1;
 
         bool operator==(const FocusPage &other) const
         {
-            return view == other.view && start == other.start && entriesOnly == other.entriesOnly;
+            return view == other.view && start == other.start && entryFloor == other.entryFloor;
         }
     };
 
@@ -1871,7 +1932,7 @@ private:
         int cpu;
     };
 
-    using PageKey = std::tuple<bool, Scope, int, int, int, ssize_t, ssize_t, bool, bool, bool, bool>;
+    using PageKey = std::tuple<bool, Scope, int, int, int, ssize_t, ssize_t, bool, bool, bool, ssize_t, int64_t>;
 
     struct PageSummary {
         PageKey key;
@@ -1939,6 +2000,7 @@ private:
 
     struct PendingTree {
         std::unique_ptr<CallScanner> scanner;
+        ssize_t foldedRow = 0;
         ssize_t scanBegin = 0, scanRow = 0, scanEnd = 0;
         size_t cursor = 0;
         ssize_t firstOmitted = -1;
@@ -2089,7 +2151,7 @@ private:
         return publishedPage && (!pageHistory.empty() || publishedPage->location.start > publishedPage->first);
     }
 
-    void showPagePosition(kshark_entry **rows)
+    void showPagePosition(kshark_entry **rows, ssize_t size, int64_t rangeStart)
     {
         const auto &page = *publishedPage;
         const auto start = page.location.start;
@@ -2103,7 +2165,8 @@ private:
         const auto label = fromStart ? QStringLiteral("Page %1").arg(pageHistory.size() + 1) : QStringLiteral("Mid-range");
         pagePosition->setText(later ? label : label + QStringLiteral(" (end)"));
         const auto rowLabel = [rows](ssize_t row) { return QStringLiteral("%1 (event #%2)").arg(traceTimestamp(rows[row]->ts)).arg(row); };
-        auto description = QStringLiteral("Page starts at %1").arg(rowLabel(start));
+        const auto entryStart = page.location.entryFloor >= 0 ? page.location.entryFloor : start;
+        auto description = QStringLiteral("Page starts at %1").arg(entryStart < size ? rowLabel(entryStart) : traceTimestamp(rangeStart));
         if (later)
             description += QStringLiteral("\nNext page starts at %1").arg(rowLabel(page.next));
         else
@@ -2125,7 +2188,8 @@ private:
         }
         if (forward) {
             pageHistory.push_back(publishedPage->location);
-            focusPage = FocusPage{publishedPage->location.view, publishedPage->next, true};
+            focusPage = FocusPage{publishedPage->location.view, std::max(publishedPage->location.start, publishedPage->next),
+                                  publishedPage->next};
         } else if (pageHistory.empty()) {
             focusPage = FocusPage{publishedPage->location.view, publishedPage->first};
         } else {
@@ -2820,7 +2884,14 @@ private:
             [](const kshark_entry *entry, int64_t time) { return entry->ts < time; }) - rows;
         const ssize_t last = std::upper_bound(rows + first, rows + size, high,
             [](int64_t time, const kshark_entry *entry) { return time < entry->ts; }) - rows;
-        const RequestedView requested{between, selection, stream, task, selection == Cpu ? -1 : cpu, first, last};
+        int64_t foldedViewStart = INT64_MAX;
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (first > 0 && low <= data->latestTextLeafEnd())
+            foldedViewStart = low;
+#endif
+        const auto pageStartTime = [&](ssize_t begin) { return begin > first && begin < size ? rows[begin]->ts : low; };
+        const RequestedView requested{between, selection, stream, task, selection == Cpu ? -1 : cpu, first, last,
+                                      foldedViewStart};
         if (!recentPages.empty() && recentPages.back().page.location.view != requested)
             recentPages.clear();
         if (selectedPage && (selectedPage->location.view != requested || selectedPage->linkedRow != highlightRow)) {
@@ -2837,11 +2908,11 @@ private:
         }
         ssize_t viewBegin = focusPage ? focusPage->start : first;
         ssize_t viewEnd = std::min(last, viewBegin + rowLimit);
-        bool entriesOnly = focusPage && focusPage->entriesOnly;
+        ssize_t entryFloor = focusPage ? focusPage->entryFloor : -1;
         const bool followInRange = followPending && !selectionCleared && focusRow >= first && focusRow < last;
         const auto planFocusPage = [&](ssize_t anchor) {
             const auto start = std::max(first, anchor - itemLimit / 2);
-            if (start == viewBegin && !entriesOnly)
+            if (start == viewBegin && entryFloor < 0)
                 return false;
             pageHistory.clear();
             browsingPage = false;
@@ -2867,7 +2938,8 @@ private:
             else if (endpoint != FunctionEndpoint::None) {
                 const auto *call = endpoint == FunctionEndpoint::Entry ? callAt(*index, focusRow) : callReturningAt(*index, focusRow);
                 if (call) {
-                    absent = call->entry >= viewEnd || call->exit < viewBegin;
+                    absent = call->entry >= viewEnd || call->exit < 0 ||
+                        completedCallEndsBefore(*call, rows, viewBegin, pageStartTime(viewBegin));
                     anchor = std::max(first, call->entry);
                 }
             }
@@ -2875,10 +2947,10 @@ private:
             if (absent && planFocusPage(anchor)) {
                 viewBegin = focusPage->start;
                 viewEnd = std::min(last, viewBegin + rowLimit);
-                entriesOnly = false;
+                entryFloor = -1;
             }
         }
-        const bool rangeLimited = viewBegin != first || viewEnd != last;
+        const bool rangeLimited = viewBegin != first || viewEnd != last || entryFloor >= 0;
         const auto repageForSelection = [&](const Endpoints &items, bool limited) {
             if (!limited || !followInRange || items.contains(focusRow) || functionEndpoint(target) == FunctionEndpoint::None ||
                 !planFocusPage(focusRow))
@@ -2893,7 +2965,7 @@ private:
         const RawScanKey rawKey{selection, stream, task, cpu, viewBegin, viewEnd};
         const bool cacheRawScan = !scanCpu && !index && viewEnd - viewBegin >= treeScanRowsPerTick;
         const auto key = std::make_tuple(between, selection, stream, task, cpu, viewBegin, viewEnd, viewBegin > first, viewEnd < last,
-                                         index != nullptr, entriesOnly);
+                                         index != nullptr, entryFloor, foldedViewStart);
         if (cached && key == lastKey) {
             publishedPage->location.view = requested;
             publishedPage->first = first;
@@ -2943,6 +3015,26 @@ private:
         QElapsedTimer budget;
         budget.start();
         auto &job = *pending;
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (job.foldedRow < job.scanBegin && viewBegin > 0) {
+            const auto foldedMinEnd = rows[viewBegin - 1]->ts;
+            if (data->latestTextLeafEnd() < foldedMinEnd)
+                job.foldedRow = job.scanBegin;
+            while (job.foldedRow < job.scanBegin && !budget.hasExpired(treeBudgetMs)) {
+                const auto end = std::min(job.scanBegin, job.foldedRow + KsDataStore::textLeafBlockRows);
+                if (data->textLeafBlockEnd(job.foldedRow) < foldedMinEnd) {
+                    job.foldedRow = end;
+                    continue;
+                }
+                for (; job.foldedRow < end; ++job.foldedRow)
+                    job.scanner->read(rows[job.foldedRow], job.foldedRow, false, selection, scopeTarget, foldedMinEnd);
+            }
+            if (job.foldedRow < job.scanBegin) {
+                timer.start(1);
+                return;
+            }
+        }
+#endif
         const auto tickEnd = std::min(job.scanEnd, job.scanRow + treeScanRowsPerTick);
         while (job.scanRow < tickEnd && !budget.hasExpired(treeBudgetMs)) {
             const auto end = std::min(tickEnd, job.scanRow + treeBatchRows);
@@ -2976,8 +3068,8 @@ private:
                 job.scanner.reset();
         }
         const auto &result = scan ? *scan : job.scanner->result;
-        if (!appendTreeItems(job, result, rows, viewBegin, viewEnd, selection == Cpu ? cpu : -1,
-                                                        index != nullptr, entriesOnly, budget)) {
+        if (!appendTreeItems(job, result, rows, viewBegin, viewEnd, pageStartTime(viewBegin), selection == Cpu ? cpu : -1,
+                             index != nullptr, entryFloor, budget)) {
             showBuildStatus(QStringLiteral("Preparing rows"));
             timer.start(1);
             return;
@@ -2987,8 +3079,8 @@ private:
             return;
         }
 
-        const auto next = job.firstOmitted >= 0 ? std::max(viewBegin, job.firstOmitted) : viewEnd < last ? viewEnd : -1;
-        const PublishedPage page{{requested, viewBegin, entriesOnly}, first, next, cpu};
+        const auto next = job.firstOmitted >= 0 ? job.firstOmitted : viewEnd < last ? viewEnd : -1;
+        const PublishedPage page{{requested, viewBegin, entryFloor}, first, next, cpu};
         PageRows prepared{{key, job.items.size(), job.limited, result.lost || job.open || result.incomplete},
                           std::move(job.endpoints), std::move(job.spans), std::move(job.roots)};
         publishPage(page, std::move(prepared), focusRow, highlightRow, low, high);
@@ -2998,7 +3090,8 @@ private:
     {
         const auto *data = window->traceDataStore();
         auto **rows = data->rows();
-        const auto [between, selection, stream, task, cpu, begin, end, hasEarlier, hasLater, indexed, entriesOnly] = prepared.summary.key;
+        const auto [between, selection, stream, task, cpu, begin, end, hasEarlier, hasLater, indexed, entryFloor, foldedViewStart] =
+            prepared.summary.key;
         const bool repaint = tree->updatesEnabled();
         if (repaint)
             tree->setUpdatesEnabled(false);
@@ -3017,8 +3110,10 @@ private:
             text += count ? QStringLiteral(" · %1 calls on this page").arg(count) : QStringLiteral(" · No calls on this page");
         else
             text += count ? QStringLiteral(" · %1 calls").arg(count) : QStringLiteral(" · No function calls found");
-        if (page.location.start > page.first)
-            text += QStringLiteral(" · From %1").arg(traceTimestamp(rows[page.location.start]->ts));
+        if (page.location.entryFloor >= 0 || page.location.start > page.first) {
+            const auto start = page.location.entryFloor >= 0 ? page.location.entryFloor : page.location.start;
+            text += QStringLiteral(" · From %1").arg(traceTimestamp(rows[start]->ts));
+        }
         if (prepared.summary.incomplete)
             text += QStringLiteral(" · Incomplete calls or missing events");
         if (selection == Task && stream < 0)
@@ -3055,7 +3150,7 @@ private:
             if (followSelection)
                 highlight(highlightRow, rows);
         }
-        showPagePosition(rows);
+        showPagePosition(rows, data->size(), low);
         releaseTree(true);
         syncTimelineHover();
         updateButtons();
@@ -3074,10 +3169,11 @@ private:
     }
 
     static bool appendTreeItems(PendingTree &job, const Scan &result, kshark_entry **rows, ssize_t viewBegin,
-                                ssize_t viewEnd, int cpu, bool indexed, bool entriesOnly, const QElapsedTimer &budget)
+                                ssize_t viewEnd, int64_t viewStartTime, int cpu, bool indexed, ssize_t entryFloor,
+                                const QElapsedTimer &budget)
     {
-        if (entriesOnly && job.cursor == 0)
-            job.cursor = std::lower_bound(result.calls.cbegin(), result.calls.cend(), viewBegin,
+        if (entryFloor >= 0 && job.cursor == 0)
+            job.cursor = std::lower_bound(result.calls.cbegin(), result.calls.cend(), entryFloor,
                 [](const Call &call, ssize_t row) { return call.entry < row; }) - result.calls.cbegin();
         while (job.cursor < result.calls.size() && !budget.hasExpired(treeBudgetMs)) {
             const auto end = std::min(job.cursor + treeBatchRows, result.calls.size());
@@ -3085,7 +3181,7 @@ private:
                 if (result.calls[job.cursor].entry >= viewEnd)
                     return true;
                 if (indexed && !result.blocks.empty() && job.cursor % callRangeBlock == 0 &&
-                    result.blocks[job.cursor / callRangeBlock].lastReturn < viewBegin) {
+                    result.blocks[job.cursor / callRangeBlock].endsBefore(viewBegin, viewStartTime)) {
                     const auto nextBlock = std::min(job.cursor + callRangeBlock, result.calls.size());
                     if (result.calls[nextBlock - 1].entry < viewBegin) {
                         job.cursor = nextBlock;
@@ -3095,7 +3191,7 @@ private:
                 const auto callIndex = job.cursor++;
                 const auto &call = result.calls[callIndex];
                 const auto *entry = rows[call.entry];
-                if ((call.exit >= 0 && call.exit < viewBegin) || (cpu >= 0 && entry->cpu != cpu) ||
+                if (completedCallEndsBefore(call, rows, viewBegin, viewStartTime) || (cpu >= 0 && entry->cpu != cpu) ||
                     (indexed && call.exit < 0 && call.entry < viewBegin))
                     continue;
                 if (job.items.size() == itemLimit) {
@@ -3118,7 +3214,7 @@ private:
                 job.endpoints.insert(call.entry, item);
                 if (call.exit >= 0) {
                     job.endpoints.insert(call.exit, item);
-                    job.spans.append(entry, call, item);
+                    job.spans.append(rows, call, item);
                 }
             }
         }
@@ -12730,6 +12826,7 @@ private:
         const int visibleLevels = levels();
         const int highestDepth = visibleLevels ? lanes[visibleLevels - 1].first : -1;
         const int cpuFilter = cpu->currentData().toInt();
+        const auto searchStartTime = searchWindow ? searchWindow->first : INT64_MAX;
         const auto *waitLane = waitMode ? &waits.laneForCpu(cpuFilter) : nullptr;
         auto orderedDuration = lastOrderedMatchDuration;
         const auto appendMatch = [&](size_t position, int64_t elapsed) {
@@ -12743,7 +12840,8 @@ private:
         do {
             if (useBlocks && searchPosition % callRangeBlock == 0) {
                 const auto &block = calls.blocks[searchPosition / callRangeBlock];
-                if (block.lastReturn < searchFirstRow || (!searchSymbolHashes.empty() &&
+                const bool endsBeforeRange = block.endsBefore(searchFirstRow, searchStartTime);
+                if (endsBeforeRange || (!searchSymbolHashes.empty() &&
                     std::none_of(searchSymbolHashes.cbegin(), searchSymbolHashes.cend(),
                                  [&](uint32_t hash) { return block.mayContainSymbol(hash); }))) {
                     searchPosition = std::min(total, searchPosition + callRangeBlock);
@@ -12767,8 +12865,10 @@ private:
                 const auto candidate = searchCandidate(position);
                 const auto &call = candidate.call;
                 const auto *entry = rows[call.entry];
-                if ((searchSamples && !(searchSamples & candidate.endpoint)) || call.exit < searchFirstRow ||
+                if ((searchSamples && !(searchSamples & candidate.endpoint)) || call.exit < 0 ||
                     call.depth > highestDepth || (cpuFilter >= 0 && entry->cpu != cpuFilter))
+                    continue;
+                if (searchSamples ? call.exit < searchFirstRow : completedCallEndsBefore(call, rows, searchFirstRow, searchStartTime))
                     continue;
                 const auto elapsed = callEndTime(call, rows) - entry->ts;
                 if (elapsed < minimumDuration)
@@ -14120,6 +14220,8 @@ private:
                 block.addSymbol(symbols.entries.at(symbol).hash);
                 auto &lane = laneBuilder[call.depth];
                 const auto endTime = callEndTime(call, rows);
+                if (call.entry == call.exit)
+                    block.lastFoldedEnd = std::max(block.lastFoldedEnd, endTime);
                 const bool followsInlineSibling = indexInlineSiblings(lane, sliceIndex, rows, endTime);
                 lane.slices.push_back({entry->ts, endTime, call.entry, call.exit,
                                        symbol, call.depth, call.context, call.rescheduleSamples, followsInlineSibling,
@@ -15430,12 +15532,39 @@ private:
 
     const Call *callContainingRow(ssize_t row) const
     {
+        const auto *data = window->traceDataStore();
+        if (row < 0 || row >= data->size())
+            return nullptr;
+        const auto *event = data->rows()[row];
+        const auto source = calls.streams.constFind(stream);
+        const bool foldedText = source != calls.streams.cend() && source->text && event->stream_id == stream &&
+            event->pid == pid && event->ts < INT64_MAX;
         for (auto lane = lanes.rbegin(); lane != lanes.rend(); ++lane) {
-            const auto &slices = lane->second.slices;
+            const auto &depthLane = lane->second;
+            const auto &slices = depthLane.slices;
             const auto slice = std::upper_bound(slices.cbegin(), slices.cend(), row,
                 [](ssize_t target, const Slice &candidate) { return target < candidate.end; });
             if (slice != slices.cend() && slice->entry < row)
                 return callAt(calls, slice->entry);
+            if (!foldedText)
+                continue;
+            const auto subset = depthLane.byCpu.constFind(event->cpu);
+            if (subset == depthLane.byCpu.cend())
+                continue;
+            const auto sliceOf = [&](size_t index) -> const Slice & { return slices[index]; };
+            const auto begin = subset->positions.cbegin();
+            const auto after = std::lower_bound(begin, subset->positions.cend(), row,
+                [&](size_t index, ssize_t target) { return sliceOf(index).entry < target; });
+            ssize_t latest = -1;
+            for (auto candidate = subset->ends.firstAtOrAfter(begin, begin, after, event->ts + 1, sliceOf);
+                 candidate != after;
+                 candidate = subset->ends.firstAtOrAfter(begin, candidate + 1, after, event->ts + 1, sliceOf)) {
+                const auto &folded = sliceOf(*candidate);
+                if (folded.entry == folded.end)
+                    latest = folded.entry;
+            }
+            if (latest >= 0)
+                return callAt(calls, latest);
         }
         return nullptr;
     }

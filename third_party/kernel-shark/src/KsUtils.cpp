@@ -902,6 +902,7 @@ void KsDataStore::_freeData()
 	_rows = nullptr;
 	_dataSize = 0;
 	_textLeafEnd = INT64_MIN;
+	_textLeafBlockEnds.clear();
 	_eventCatalog = {};
 	_eventStreamRows.clear();
 	_taskRows.clear();
@@ -1030,10 +1031,20 @@ void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *c
 
 	const auto streamIds = KsUtils::getStreamIdList(kshark_ctx);
 	const bool rebuildStreamRows = rebuildEventCatalog || rowsReordered;
+	QVector<kshark_data_stream *> timedTextStreams;
 	if (rebuildStreamRows) {
 		_textLeafEnd = INT64_MIN;
-		for (const int sd : streamIds)
-			_textLeafEnd = std::max(_textLeafEnd, kshark_text_leaf_end(kshark_ctx->stream[sd]));
+		for (const int sd : streamIds) {
+			auto *stream = kshark_ctx->stream[sd];
+			const auto end = kshark_text_leaf_end(stream);
+			if (end == INT64_MIN)
+				continue;
+			if (timedTextStreams.isEmpty())
+				timedTextStreams.resize(kshark_ctx->stream_info.max_stream_id + 1);
+			timedTextStreams[sd] = stream;
+			_textLeafEnd = std::max(_textLeafEnd, end);
+		}
+		_textLeafBlockEnds.assign(timedTextStreams.isEmpty() ? 0 : (_dataSize - 1) / textLeafBlockRows + 1, INT64_MIN);
 	}
 	constexpr int taskRangeLimit = 65536;
 	bool buildTaskRanges = rebuildStreamRows && _dataSize >= 100000;
@@ -1128,6 +1139,17 @@ void KsDataStore::_registerCPUCollections(const kshark_cpu_visibility_changes *c
 		for (ssize_t row = 0; row < _dataSize; ++row) {
 			const auto *entry = _rows[row];
 			const int sd = entry->stream_id, cpu = entry->cpu;
+			if (!timedTextStreams.isEmpty() && sd >= 0 && sd < timedTextStreams.size() && timedTextStreams[sd]) {
+				kshark_text_call call;
+				if (kshark_text_read_call(timedTextStreams[sd], entry, &call) &&
+				    call.kind == KS_TEXT_CALL_LEAF && call.duration_ns > 0) {
+					const auto end = __int128(entry->ts) + call.duration_ns;
+					if (end <= INT64_MAX) {
+						auto &blockEnd = _textLeafBlockEnds[row / textLeafBlockRows];
+						blockEnd = std::max(blockEnd, int64_t(end));
+					}
+				}
+			}
 			if (filterKeys) {
 				const quint32 filterCpu = cpu < 0 ? compactIdLimit : cpu;
 				const quint32 filterStream = sd < 0 ? compactIdLimit : sd;

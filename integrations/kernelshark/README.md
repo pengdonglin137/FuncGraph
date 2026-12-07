@@ -797,6 +797,8 @@ Choosing a **Find** result opens its details without moving keyboard focus out o
 
 **Limit the time range:** **Whole task** is the default. **In view** snapshots the viewport; pans, zooms and result jumps do not change the search range. Use the adjacent refresh button to capture the current view again. **Between A/B** follows both markers in either order. Boundaries are inclusive: calls and waits match on overlap and keep their full duration, while reschedule samples match by the entry or return event time.
 
+A folded text leaf can match even when only its measured tail overlaps the range. Opening the result still selects its one recorded row. / 折叠为单行的文本叶子调用，即使只有按打印耗时绘制的尾部与范围重叠，也能被找到；打开结果仍定位到唯一的原始事件行。
+
 查找结果、**Inspect**、**Locate**、`F`、双击切片、**Fit this interval** 或定位屏外原始事件改变时间轴的范围或滚动位置后，点击主时间轴工具栏里的左箭头 **Back to view**，可回到第一次跳转前的视图。它在 FuncGraph 轨道未展开时也可用，例如从 Events 启动分析后使用 **Zoom to bin**。多次跳转共用一个返回点；返回保留当前事件、详情、手动设置的筛选和 A/B。关闭 **Find** 后仍可返回；切换任务、关闭 FuncGraph 时间轴或重新加载记录会清除返回点。
 
 After a search result, **Inspect**, **Locate**, `F`, a slice double-click, **Fit this interval**, or locating an off-screen original event changes the time range or scroll position, use the **Back to view** arrow in the main timeline toolbar. At wider sizes the label can stay visible even when the A/B controls sit on their own row. In a narrow window the arrow and **View → Back to view** are both available. It also works without an expanded FuncGraph track, for example after **Zoom to bin** in an analysis opened from Events. Multiple jumps share the same return point. Going back preserves the selected event, details, manually set filters, and A/B, even after closing **Find**. Switching tasks, closing the FuncGraph Timeline, or reloading the trace clears the return point.
@@ -892,6 +894,8 @@ Choose **Browse events in this call** from the same menu to replace only the tim
 从普通事件查调用不必先展开时间轴。选中事件后按 `Enter` 或点 **Inspect**，也可右键选 **Find enclosing call in FuncGraph**。只在主动查找时按需索引，找到后打开同一记录流、同一任务的最内层完整调用的详情，不移动时间窗；没有匹配会留在 Events 并说明原因。已索引时右键显示 **Inspect enclosing call in FuncGraph**。按 `Alt+←` 返回原事件。已匹配的等待阶段仍优先打开等待详情；调度切换仍可选择切出或切入的任务。
 
 For other events in recordings with function graph data, use `Enter`, **Inspect**, or **Find enclosing call in FuncGraph** without first expanding the timeline. Only an explicit request starts indexing. It opens details for the innermost complete call in the same task and stream without moving the time window, or stays in Events with a message if none is recorded. On an indexed task, the menu reads **Inspect enclosing call in FuncGraph**. `Alt+Left` returns to the original event. Matched waits and switch-in/switch-out choices keep their existing behavior.
+
+A folded text leaf can supply this context when an event on the same CPU falls inside its printed duration. Its calculated end is excluded; recorded entry/return pairs still use original event order. / 同一 CPU 上的事件若落在折叠文本叶子的打印耗时内，可定位到该叶子；推算的结束时刻不计入。成对记录的调用仍按原始入口、返回事件顺序判断。
 
 如果只想看调用树，选中事件后点击 **Inspect** 旁的箭头，或右击该事件，选 **Find enclosing call in Call Tree**（已索引时为 **Show enclosing call in Call Tree**）。对于函数入口或返回行，则选 **Show in Call Tree**。它直接选中那次调用，不打开详情、不缩放、不移动 A/B；调用在 A/B 范围外时会单独列出。按 `Alt+←` 返回原事件。直接点 **Inspect** 或按 `Enter` 还是打开详情；调度切换事件则打开切出/切入任务菜单。 / Use the **Inspect** arrow or Events context menu to go to **Call Tree** without opening Selection Details or moving the viewport or A/B markers. `Alt+Left` returns to the original event. Clicking the main **Inspect** button or pressing `Enter` keeps the existing action.
 
@@ -1292,6 +1296,10 @@ When both rows are ready, **Peak** selects the highest-rate bin across them and 
 5. 选中完整调用后，按 `Enter` 或点 **Inspect call**，打开对应任务的时间轴和 **Selection Details**。如果已选中这次调用的返回行，就保留该行，包括被筛选隐藏的返回。切片太小或未完整显示时才缩放，不改变 A/B、CPU 或深度筛选。
 
 The Call Tree tab follows the viewport, or the A/B interval when both markers are set. Choose a task or CPU scope, or all tasks. Click a call or use the arrow keys to select the invocation in Events and in the expanded timeline without moving the time window. Reselecting it keeps an already selected return. Use **Go to entry** or **Go to return** to jump to either event explicitly. A/B stays in place; Events previews a hidden target without changing its filters.
+
+Folded text leaves can appear when their printed duration overlaps the range, even if their only recorded row precedes the normal context scan. If the enclosing call was not recovered, the leaf appears at the top level. These leaves have no separate **Go to return** target. / 文本中折叠成单行的叶子按打印耗时判断是否与范围相交，即使唯一的原始行早于常规上下文扫描窗口也可以显示。未恢复父调用时，该叶子显示在顶层。这类叶子没有独立的 **Go to return** 目标。
+
+**Later** continues at the first omitted call, including entries before the selected time range. **Earlier** returns to the previous page without moving the timeline. / **Later** 从第一条未显示的调用继续，即使它的入口早于所选时间范围；**Earlier** 返回上一页，不移动时间轴。
 
 鼠标悬停时，**Call Tree** 高亮当前行，时间轴标出窗口内的入口时间，并给已显示的对应切片描边。滚动列表时，两处预览都跟随鼠标下的新行，无需移动鼠标。同名调用按原始入口行区分。悬停不改变选中项、时间窗、筛选或 A/B，也不自动展开轨道。离开列表或切换页签会清除预览。 Hover highlights the Call Tree row under the pointer and previews its entry time and visible slice on the timeline. The highlights follow the row under a stationary pointer when the list scrolls. Hover leaves selection, the time window, filters, tracks, and A/B unchanged. Leave the list or switch tabs to dismiss the preview.
 
