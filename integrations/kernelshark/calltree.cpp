@@ -364,8 +364,11 @@ struct WaitReading {
 };
 
 struct WakeRequestReading {
+    struct OriginTabs { QString page, overviewPage; };
     std::vector<ssize_t> pageStarts;
     int scroll = 0;
+    std::optional<std::pair<ssize_t, int>> followed;
+    std::optional<OriginTabs> originTabs;
 };
 
 struct DetailsReading {
@@ -5002,7 +5005,7 @@ public:
                              std::function<WakeRequestLinks(ssize_t, ssize_t)> wakeRequests, std::function<void(ssize_t)> inspectWakeWait,
                              std::function<void()> fitSelection, std::function<bool(bool)> selectWaitPhase,
                              std::function<void(QWidget *)> analyzeInterval, std::function<void(QWidget *)> analyzeResume,
-                             std::function<void(ssize_t)> visitEvent, std::function<void(QWidget *)> showInCallTree,
+                             std::function<void(ssize_t, bool, QWidget *)> visitEvent, std::function<void(QWidget *)> showInCallTree,
                              std::function<void(const QString &)> findSymbol,
                              std::function<void(const QString &)> findBlockedLocation)
         : QWidget(window), window(window), selectFrame(std::move(selectFrame)), fitSelection(std::move(fitSelection)),
@@ -5158,7 +5161,7 @@ public:
         wakeRequestsButton->setObjectName(QStringLiteral("funcgraph-selection-wake-requests"));
         wakeRequestsButton->setText(QStringLiteral("Wake requests"));
         wakeRequestsButton->setAccessibleName(wakeRequestsButton->text());
-        wakeRequestsButton->setToolTip(QStringLiteral("Inspect waits for wake requests issued during this call"));
+        wakeRequestsButton->setToolTip(QStringLiteral("Inspect waits or open recorded wake requests from this call"));
         wakeRequestsButton->setIcon(style()->standardIcon(QStyle::SP_ArrowForward));
         wakeRequestsButton->setPopupMode(QToolButton::InstantPopup);
         wakeRequestsButton->setFocusPolicy(Qt::StrongFocus);
@@ -5423,7 +5426,7 @@ public:
             bool valid = false;
             const auto row = link.path().toLongLong(&valid);
             if (valid)
-                goTo(row);
+                goTo(row, true);
         });
         connect(entryAction, &QAction::triggered, this, [this] { goTo(entryRow); });
         connect(returnAction, &QAction::triggered, this, [this] { goTo(returnRow); });
@@ -5446,7 +5449,7 @@ public:
                 if (!valid)
                     return;
                 if (scheme == QStringLiteral("trace-event"))
-                    goTo(row);
+                    goTo(row, true);
                 else
                     this->inspectWakeWait(row);
             } else {
@@ -5580,6 +5583,23 @@ public:
             page->setFocus(Qt::OtherFocusReason);
     }
 
+    void showFollowedWakeRequest(ssize_t row, int target)
+    {
+        if (showingWait || entryRow < 0)
+            return;
+        if (lastFunctionPage && lastFunctionPage != context) {
+            const auto *overview = overviewTabs->widget(wideOverviewTab);
+            followedWakeOriginTabs = WakeRequestReading::OriginTabs{lastFunctionPage->objectName(),
+                overview ? overview->objectName() : QString()};
+        }
+        followedWakeRequest = std::make_pair(row, target);
+        pendingContextScroll = 0;
+        const bool rendered = !callContextHtml.isEmpty();
+        restoreReadingPage(context->objectName(), false);
+        if (rendered)
+            renderWakeRequestPage();
+    }
+
 #ifdef KS_HAS_SESSION_EXTENSIONS
     QJsonValue sessionPreset() const
     {
@@ -5656,6 +5676,22 @@ public:
                 directCalls->dirty ? 0 : callees->verticalScrollBar()->value()});
         reading.source = sourceReadingPosition();
         reading.wakeRequests = wakeRequestReading();
+        return reading;
+    }
+
+    DetailsReading taskReadingPosition(bool wait) const
+    {
+        auto reading = readingPosition(wait);
+        auto &requests = reading.wakeRequests;
+        if (requests.originTabs && reading.page == context->objectName()) {
+            reading.page = requests.originTabs->page;
+            reading.overviewPage = requests.originTabs->overviewPage;
+        }
+        if (requests.followed) {
+            requests.followed.reset();
+            requests.originTabs.reset();
+            requests.scroll = 0;
+        }
         return reading;
     }
 
@@ -5987,6 +6023,11 @@ private:
         if (!fromStack)
             clearStackTrail();
         if (!showingWait && entryRow == row && directCalls && directCalls->scan == &scan) {
+            if (followedWakeRequest != reading.wakeRequests.followed) {
+                setWakeRequestReading(reading.wakeRequests);
+                if (!callContextHtml.isEmpty())
+                    renderWakeRequestPage();
+            }
             refreshMetadataIfChanged();
             return;
         }
@@ -6149,16 +6190,32 @@ private:
 
     WakeRequestReading wakeRequestReading() const
     {
-        return {wakeRequestPageStarts, pendingContextScroll.value_or(context->verticalScrollBar()->value())};
+        return {wakeRequestPageStarts, pendingContextScroll.value_or(context->verticalScrollBar()->value()),
+                followedWakeRequest, followedWakeOriginTabs};
+    }
+
+    void restoreFollowedWakeTabs()
+    {
+        const auto origin = std::exchange(followedWakeOriginTabs, std::nullopt);
+        if (!origin || lastFunctionPage != context)
+            return;
+        DetailsReading reading;
+        reading.page = origin->page;
+        reading.overviewPage = origin->overviewPage;
+        restoreReadingTabs(reading, false);
     }
 
     void setWakeRequestReading(WakeRequestReading reading)
     {
+        if (followedWakeRequest != reading.followed)
+            restoreFollowedWakeTabs();
         wakeRequestPageStarts = std::move(reading.pageStarts);
         laterWakeRequests.reset();
         if (!wakeRequestPageStarts.empty())
             laterWakeRequests = wakeRequests(entryRow, wakeRequestPageStarts.back());
         pendingContextScroll = reading.scroll;
+        followedWakeRequest = reading.followed;
+        followedWakeOriginTabs = std::move(reading.originTabs);
     }
 
     const WakeRequestLinks &wakeRequestPage() const
@@ -6188,6 +6245,13 @@ private:
         const bool paged = !wakeRequestPageStarts.empty() || page.nextAfter >= 0;
         QString wakeHtml;
         auto **rows = window->traceDataStore()->rows();
+        QString followedHtml;
+        if (followedWakeRequest) {
+            const auto [row, target] = *followedWakeRequest;
+            const auto link = detailLink(QStringLiteral("Open in Events"), row, "trace-event");
+            const auto content = QStringLiteral("PID %1&nbsp; · ").arg(target) + link;
+            followedHtml = section(QStringLiteral("Followed wake request"), detailHtmlRow(traceTimestamp(rows[row]->ts), content, 40, false));
+        }
         for (const auto &[row, target] : page.rows) {
             const auto waitLink = detailLink(QStringLiteral("Inspect wait · PID %1").arg(target), row, "trace-wake-wait");
             const auto eventLink = detailLink(QStringLiteral("Open in Events"), row, "trace-event");
@@ -6204,7 +6268,7 @@ private:
             if (page.rows.empty())
                 wakeHtml += detailRow(QStringLiteral("Wake requests"), QStringLiteral("No task-attributed requests on this page."));
         }
-        context->setHtml((wakeHtml.isEmpty() ? QString() : section(QStringLiteral("Wake requests"), wakeHtml)) + callContextHtml);
+        context->setHtml(followedHtml + (wakeHtml.isEmpty() ? QString() : section(QStringLiteral("Wake requests"), wakeHtml)) + callContextHtml);
         if (pendingContextScroll)
             context->verticalScrollBar()->setValue(*std::exchange(pendingContextScroll, std::nullopt));
     }
@@ -6485,6 +6549,8 @@ private:
             preferWaitEvents = page == waitEvents;
             return;
         }
+        if (page != context)
+            followedWakeOriginTabs.reset();
         lastFunctionPage = page;
         if (page != source.page)
             wideOverviewTab = overviewTabs->indexOf(page);
@@ -8304,18 +8370,21 @@ private:
             render(arguments, reason);
     }
 
-    void goTo(ssize_t row)
+    void goTo(ssize_t row, bool preserveEventOrigin = false, QWidget *returnFocus = nullptr)
     {
-        visitEvent(row);
+        visitEvent(row, preserveEventOrigin, returnFocus);
     }
 
     void clearWakeRequests()
     {
+        restoreFollowedWakeTabs();
         selectedWakeRequests = {};
         laterWakeRequests.reset();
         wakeRequestPageStarts.clear();
         pendingContextScroll.reset();
+        followedWakeRequest.reset();
         callContextHtml.clear();
+        context->clear();
         wakeRequestsButton->hide();
     }
 
@@ -8333,8 +8402,17 @@ private:
                     inspectWakeWait(row);
             });
         }
-        if (selectedWakeRequests.nextAfter >= 0) {
-            menu->addAction(QStringLiteral("More requests in Context && Timing"), this, [this, current] {
+        const bool more = selectedWakeRequests.nextAfter >= 0;
+        if (!more && selectedWakeRequests.rows.size() == 1) {
+            const auto row = selectedWakeRequests.rows.front().first;
+            menu->addAction(QStringLiteral("Open wake request in Events"), this, [this, current, row] {
+                if (current())
+                    goTo(row, true, wakeRequestsButton);
+            });
+        } else if (more || !selectedWakeRequests.rows.empty()) {
+            const auto label = more ? QStringLiteral("More requests in Context && Timing")
+                                    : QStringLiteral("View requests in Context && Timing");
+            menu->addAction(label, this, [this, current] {
                 if (current()) {
                     overviewTabs->setCurrentWidget(context);
                     QTimer::singleShot(0, this, [this, current] {
@@ -8367,13 +8445,15 @@ private:
     KsMainWindow *window;
     std::function<bool(ssize_t, ssize_t)> selectFrame;
     std::function<void()> fitSelection;
-    std::function<void(ssize_t)> visitEvent;
+    std::function<void(ssize_t, bool, QWidget *)> visitEvent;
     std::function<WakeRequestLinks(ssize_t, ssize_t)> wakeRequests;
     std::function<void(ssize_t)> inspectWakeWait;
     WakeRequestLinks selectedWakeRequests;
     std::optional<WakeRequestLinks> laterWakeRequests;
     std::vector<ssize_t> wakeRequestPageStarts;
     std::optional<int> pendingContextScroll;
+    std::optional<std::pair<ssize_t, int>> followedWakeRequest;
+    std::optional<WakeRequestReading::OriginTabs> followedWakeOriginTabs;
     QString callContextHtml;
     std::vector<CallNavigation> stackTrail;
     std::optional<DirectCalls> directCalls;
@@ -9672,7 +9752,9 @@ public:
                                       [this](bool woken) { return selectWaitPhase(woken); },
                                       [this](QWidget *focus) { analyzeInspectedInterval(focus); },
                                       [this](QWidget *focus) { analyzeInspectedResumeCpu(focus); },
-                                      [this](ssize_t row) { visitOriginalEvent(row); },
+                                      [this](ssize_t row, bool preserveEventOrigin, QWidget *returnFocus) {
+                                          visitOriginalEvent(row, nullptr, false, preserveEventOrigin, returnFocus);
+                                      },
                                       [this](QWidget *focus) { showInspectedCallTree(focus); },
                                       [this](const QString &symbol) { findFunction(symbol); },
                                       [this](const QString &location) { findBlockedLocation(location); });
@@ -13303,7 +13385,8 @@ private:
         return focus && rangeAnalysis && rangeAnalysis->isAncestorOf(focus) ? focus : nullptr;
     }
 
-    void visitOriginalEvent(ssize_t row, QWidget *originPage = nullptr, bool fromTimeline = false)
+    void visitOriginalEvent(ssize_t row, QWidget *originPage = nullptr, bool fromTimeline = false,
+                            [[maybe_unused]] bool preserveEventOrigin = false, [[maybe_unused]] QWidget *returnFocus = nullptr)
     {
         const auto *data = window->traceDataStore();
         if (row < 0 || row >= data->size())
@@ -13318,10 +13401,16 @@ private:
             viewer->eventTable()->setFocus(Qt::OtherFocusReason);
         } else {
 #ifdef KS_HAS_TRACE_DETAILS_RETURN
+            auto *origin = originPage ? originPage : details->isVisible() ? details : nullptr;
+#ifdef KS_HAS_EVENT_ORIGIN_PRESERVATION
+            if (preserveEventOrigin && origin)
+                window->visitTraceRowPreservingEventOrigin(row, origin, returnFocus);
+            else
+#endif
             if (originPage && originPage == rangeAnalysis)
                 window->visitAnalysisTraceRow(row, originPage);
             else
-                window->visitOriginalTraceRow(row, originPage ? originPage : details->isVisible() ? details : nullptr, false);
+                window->visitOriginalTraceRow(row, origin, false);
 #else
             window->showTraceDetailsTab(window->viewPtr());
             selectOriginalEvent(window, row);
@@ -13744,7 +13833,7 @@ private:
         TaskView view{cpu->currentData().toInt(), depth->currentData().toInt(), std::nullopt, lastInspection, {}, {}};
 #ifdef KS_HAS_TRACE_DETAILS
         if (view.inspection) {
-            view.reading = details->readingPosition(view.inspection->wait);
+            view.reading = details->taskReadingPosition(view.inspection->wait);
             view.eventsRowAtSave = originalSelectedEvent(window);
             view.inspectionHighlighted = picked.has_value();
         }
@@ -19263,6 +19352,8 @@ private:
                 revealed = true;
             }
             if (revealed) {
+                if (toCall)
+                    details->showFollowedWakeRequest(row, event.detourOrigin->task.second);
                 setDetourReturn(event.detourOrigin);
                 details->focusInspection();
             } else {

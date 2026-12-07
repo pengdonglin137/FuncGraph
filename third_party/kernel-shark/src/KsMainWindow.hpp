@@ -162,6 +162,8 @@ public:
 	void visitOriginalTraceRow(size_t row, QWidget *origin);
 	void visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport);
 	void visitAnalysisTraceRow(size_t row, QWidget *analysis);
+#define KS_HAS_EVENT_ORIGIN_PRESERVATION 1
+	void visitTraceRowPreservingEventOrigin(size_t row, QWidget *origin, QWidget *returnFocus = nullptr);
 #define KS_HAS_TRACE_SLICE_EVENTS 1
 	void visitTraceSliceEvents(int64_t first, int64_t last);
 #define KS_HAS_TRACE_RANGE_EVENTS 1
@@ -301,7 +303,8 @@ private:
 	bool		_traceDetailsGrown = false;
 	bool		_traceDetailsSessionLayout = false;
 	QTimer		_traceDetailsPreferenceWrite;
-	void _visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport, bool preserveEventOrigin);
+	void _visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport, bool preserveEventOrigin,
+				   QWidget *returnFocus = nullptr);
 	void _visitTraceSliceEvents(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task);
 	void _focusEventsFromTimeline();
 	void _showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus,

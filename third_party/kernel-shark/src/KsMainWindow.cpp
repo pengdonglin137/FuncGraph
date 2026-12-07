@@ -975,7 +975,12 @@ void KsMainWindow::visitOriginalTraceRow(size_t row, QWidget *origin, bool moveV
 
 void KsMainWindow::visitAnalysisTraceRow(size_t row, QWidget *analysis)
 {
-	_visitOriginalTraceRow(row, analysis, false, true);
+	visitTraceRowPreservingEventOrigin(row, analysis);
+}
+
+void KsMainWindow::visitTraceRowPreservingEventOrigin(size_t row, QWidget *origin, QWidget *returnFocus)
+{
+	_visitOriginalTraceRow(row, origin, false, true, returnFocus);
 }
 
 void KsMainWindow::visitTraceSliceEvents(int64_t first, int64_t last)
@@ -1025,11 +1030,12 @@ void KsMainWindow::_visitTraceSliceEvents(int64_t first, int64_t last, std::opti
 	_view.eventTable()->setFocus(Qt::OtherFocusReason);
 }
 
-void KsMainWindow::_visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport, bool preserveEventOrigin)
+void KsMainWindow::_visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport, bool preserveEventOrigin,
+					 QWidget *returnFocus)
 {
 	if (_data.size() <= 0 || row >= static_cast<size_t>(_data.size()))
 		return;
-	_showLinkedTraceDetailsTab(origin, &_view, QApplication::focusWidget(), preserveEventOrigin);
+	_showLinkedTraceDetailsTab(origin, &_view, returnFocus ? returnFocus : QApplication::focusWidget(), preserveEventOrigin);
 	if (moveViewport)
 		revealTraceRow(row);
 	else
