@@ -1531,26 +1531,35 @@ function wakerLink(off, wake, label, row = false) {
         '" title="' + esc(label) + '" aria-label="' + (row ? 'Go to waker for ' + esc(trackLabel(TRACKS[off[0]])) + ': ' : 'Go to waker: ') +
         esc(trackLabel(TRACKS[wake[0]])) + '">' + esc(label) + '</button>';
 }
-function wakeeLink(index, phase = null, back = false) {
-    const off = D.offcpu[index], wake = WAKE_OF_OFF.get(index);
-    const label = (back ? 'Back to wakee: ' : 'Go to wakee: ') + trackLabel(TRACKS[off[0]]) + ' · ' + fmtDur(wake[1]);
-    return '<div><button type="button" class="tl-link tl-detail-link" data-wakee-off="' + index +
-        '" data-wakee-phase="' + (phase || '') + '">' + esc(label) + '</button></div>';
+function wakeTargetLabel(wake) { return trackLabel(TRACKS[wake[2]]) + ' · ' + fmtDur(wake[1]); }
+function wakeeLink(wake, phase = null, back = false) {
+    const label = (back ? 'Back to wakee: ' : 'Go to wakee: ') + wakeTargetLabel(wake);
+    return '<button type="button" class="tl-link tl-detail-link" data-wakee-off="' + wake[5] +
+        '" data-wakee-phase="' + (phase || '') + '">' + esc(label) + '</button>';
 }
-function wakeeLinksPage(waits, page, back) {
-    const start = page * WAKE_LINK_PAGE, end = Math.min(start + WAKE_LINK_PAGE, waits.length);
-    return waits.slice(start, end).map(index => wakeeLink(index, index === back?.index ? back.phase : null)).join('') +
-        (waits.length > WAKE_LINK_PAGE ? '<div class="an-wake-pages">' + (start + 1) + '–' + end + ' of ' + waits.length + ' · ' +
-            '<button type="button" class="tl-btn" data-wake-page="' + (page - 1) + '"' + (start ? '' : ' disabled') + '>Previous wakees</button> ' +
-            '<button type="button" class="tl-btn" data-wake-page="' + (page + 1) + '"' + (end < waits.length ? '' : ' disabled') + '>Next wakees</button></div>' : '');
+function wakeRequestItem(wake, slice, back) {
+    const linked = WAKE_OF_OFF.get(wake[5]) === wake;
+    const target = linked ? wakeeLink(wake, wake === back?.wake ? back.phase : null) :
+        '<span>Wake request for ' + esc(wakeTargetLabel(wake)) + '</span>';
+    const source = wake[4] === slice ? 'Recorded in this call' : 'Recorded in descendant: ' + nameOf(wake[4]);
+    return '<li>' + target + '<div class="an-wake-evidence">' + esc(source) +
+        (linked ? '' : ' · No matching Off-CPU wait recorded') + '</div></li>';
+}
+function wakeeLinksPage(slice, page, back) {
+    const [first, limit] = WAKE_REQUEST_RANGES.get(slice), count = limit - first;
+    const start = page * WAKE_LINK_PAGE, end = Math.min(start + WAKE_LINK_PAGE, count);
+    return '<ul class="an-wake-requests">' + WAKE_REQUESTS.slice(first + start, first + end)
+        .map(wake => wakeRequestItem(wake, slice, back)).join('') + '</ul>' +
+        (count > WAKE_LINK_PAGE ? '<div class="an-wake-pages">' + (start + 1) + '–' + end + ' of ' + count + ' · ' +
+            '<button type="button" class="tl-btn" data-wake-page="' + (page - 1) + '"' + (start ? '' : ' disabled') + '>Previous requests</button> ' +
+            '<button type="button" class="tl-btn" data-wake-page="' + (page + 1) + '"' + (end < count ? '' : ' disabled') + '>Next requests</button></div>' : '');
 }
 function wakeeLinksHtml(slice) {
-    const waits = WAITS_BY_WAKER_SLICE.get(slice);
-    if (!waits?.length) return '';
+    if (!WAKE_REQUEST_RANGES.has(slice)) return '';
     const back = inspectedWake?.wake[4] === slice ? inspectedWake : null;
     return '<section class="an-wake-links" aria-label="Wakeup links"><strong>Wakeups</strong>' +
-        (back ? wakeeLink(back.index, back.phase, true) : '') +
-        '<div data-wake-links-list>' + wakeeLinksPage(waits, 0, back) + '</div></section>';
+        (back ? '<div>' + wakeeLink(back.wake, back.phase, true) + '</div>' : '') +
+        '<div data-wake-links-list>' + wakeeLinksPage(slice, 0, back) + '</div></section>';
 }
 function locateWake(wake) {
     const span = view.e - view.s;
@@ -1567,19 +1576,19 @@ function openWaker(off) {
     const hasSlice = slice >= 0 && slice < N && sTask[slice] === wake[0];
     if (hasSlice && displayCall(slice)) {
         setSelection(slice);
-        inspectedWake = { index, phase, wake };
+        inspectedWake = { phase, wake };
         showDetail(slice);
         revealRow(slice, { nearest: true });
     } else {
         range = null;
         setSelection(-1);
         AN.kind = 'waker';
-        inspectedWake = { index, phase, wake };
+        inspectedWake = { phase, wake };
         const label = trackLabel(track);
         openDetail('<div class="tl-detail-head"><span class="tl-detail-title">Waker · ' + esc(label) + '</span>' +
             '<button class="tl-close" title="Close (Esc)">×</button></div>' +
             '<section class="an-wake-links" aria-label="Wakeup links"><div>Wake request at ' + fmtDur(wake[1]) +
-            ' · ' + esc(CTX_NAMES[wake[3]]) + '</div>' + wakeeLink(index, phase, true) +
+            ' · ' + esc(CTX_NAMES[wake[3]]) + '</div><div>' + wakeeLink(wake, phase, true) + '</div>' +
             '<div class="tl-context-note">' + (hasSlice ? 'The recorded call is hidden by the current CPU or depth setting.' :
                 'No function slice was recorded at the wake request.') + '</div></section>');
         revealTaskTrack(track);
@@ -2087,7 +2096,8 @@ elDetail.addEventListener('click', ev => {
         ev.stopImmediatePropagation();
         if (wakeLink.hasAttribute('data-wake-page')) {
             const list = wakeLink.closest('[data-wake-links-list]'), page = +wakeLink.dataset.wakePage;
-            list.innerHTML = wakeeLinksPage(WAITS_BY_WAKER_SLICE.get(sel), page, inspectedWake);
+            if (!WAKE_REQUEST_RANGES.has(sel)) return;
+            list.innerHTML = wakeeLinksPage(sel, page, inspectedWake);
             list.querySelector('[data-wakee-off], [data-wake-page]:enabled')?.focus({ preventScroll: true });
         } else if (wakeLink.hasAttribute('data-waker-off')) openWaker(D.offcpu[+wakeLink.dataset.wakerOff]);
         else openWakee(D.offcpu[+wakeLink.dataset.wakeeOff], wakeLink.dataset.wakeePhase || null);

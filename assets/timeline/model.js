@@ -772,7 +772,47 @@ for (const track of TRACKS) {
 const WAKES = D.wakeups || [];
 const OFF_IDX = new Map(D.offcpu.map((r, i) => [r, i]));
 const WAKE_OF_OFF = new Map();
-const WAITS_BY_WAKER_SLICE = new Map();
+const WAKE_REQUEST_RANGES = new Map();
+const WAKE_REQUESTS = [];
+function* indexWakeRequests(direct) {
+    const nodes = new Map(), roots = [], status = 'Indexing wakeup call trees…';
+    for (const source of direct.keys()) {
+        let slice = source, child = null;
+        while (!nodes.has(slice)) {
+            const node = {slice, children: child ? [child] : null, next: 0, start: -1};
+            nodes.set(slice, node);
+            if (nodes.size % PREPARE_BATCH === 0) yield status;
+            const parent = sParent[slice];
+            if (parent < 0 || parent >= N || sTask[parent] !== sTask[slice] || sDepth[parent] >= sDepth[slice]) {
+                roots.push(node);
+                child = null;
+                break;
+            }
+            child = node;
+            slice = parent;
+        }
+        if (child) (nodes.get(slice).children ||= []).push(child);
+    }
+    for (const root of roots) {
+        const stack = [root];
+        while (stack.length) {
+            const node = stack[stack.length - 1];
+            if (node.start < 0) {
+                node.start = WAKE_REQUESTS.length;
+                for (const wake of direct.get(node.slice) || []) {
+                    WAKE_REQUESTS.push(wake);
+                    if (WAKE_REQUESTS.length % PREPARE_BATCH === 0) yield status;
+                }
+            }
+            if (node.children && node.next < node.children.length) stack.push(node.children[node.next++]);
+            else {
+                WAKE_REQUEST_RANGES.set(node.slice, [node.start, WAKE_REQUESTS.length]);
+                stack.pop();
+                if (WAKE_REQUEST_RANGES.size % PREPARE_BATCH === 0) yield status;
+            }
+        }
+    }
+}
 const WAIT_EVIDENCE = new Map();
 for (const [index, ...lines] of D.wait_evidence || []) {
     if (WAIT_EVIDENCE.size && WAIT_EVIDENCE.size % PREPARE_BATCH === 0) yield 'Indexing wait evidence…';
@@ -810,6 +850,7 @@ const ORDER = TRACKS.filter(t => t.lo >= 0 || t.off.length || PROCESS_BY_TASK.ha
     return b.busy - a.busy;
 });
 if (WAKES.length) {
+    const direct = new Map();
     const trackOrdinals = new Int32Array(TRACKS.length).fill(-1);
     for (let index = 0; index < ORDER.length; index++) trackOrdinals[ORDER[index].id] = index;
     for (let start = 0, block = 0; start < WAKES.length; start += WAKE_BLOCK_SIZE, block += 2) {
@@ -818,13 +859,11 @@ if (WAKES.length) {
         const stop = Math.min(start + WAKE_BLOCK_SIZE, WAKES.length);
         for (let index = start; index < stop; index++) {
             const wake = WAKES[index], off = wakeOff(wake);
-            if (wake[5] >= 0) {
-                WAKE_OF_OFF.set(wake[5], wake);
-                const slice = wake[4];
-                if (slice >= 0 && slice < N && sTask[slice] === wake[0] && off?.[0] === wake[2]) {
-                    if (!WAITS_BY_WAKER_SLICE.has(slice)) WAITS_BY_WAKER_SLICE.set(slice, []);
-                    WAITS_BY_WAKER_SLICE.get(slice).push(wake[5]);
-                }
+            if (off && off[0] === wake[2]) WAKE_OF_OFF.set(wake[5], wake);
+            const slice = wake[4];
+            if (slice >= 0 && slice < N && sTask[slice] === wake[0] && TRACKS[wake[2]]) {
+                if (!direct.has(slice)) direct.set(slice, []);
+                direct.get(slice).push(wake);
             }
             earliest = Math.min(earliest, wake[1]);
             latest = Math.max(latest, off ? off[2] : wake[1]);
@@ -843,6 +882,7 @@ if (WAKES.length) {
         WAKE_TRACK_BOUNDS[block] = firstTrack;
         WAKE_TRACK_BOUNDS[block + 1] = lastTrack;
     }
+    yield* indexWakeRequests(direct);
 }
 yield 'Preparing scheduling context…';
 // ---- CPU tracks: which task ran on each CPU, plus irq/softirq strips ----

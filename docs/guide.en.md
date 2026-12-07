@@ -1595,7 +1595,9 @@ The error navigator in the toolbar (`◀ N errors · to user ▶`): click the la
 
 ### 7.5 Wait chain (click an off-CPU segment)
 
-Click the **Waker** link in the detail header or a **woken by** link in the table to jump to the recorded wake request. If the waker's call was recorded and is visible, the report opens that slice; otherwise it shows the task and event time without guessing a call. **Back to wakee** returns to the original wait and selected phase. A waker slice's **Wakeups** section also lists other recorded waits it woke; click **Go to wakee** to inspect one. These links follow recorded wake requests, not inferred dependencies between waits.
+Click **Go to waker** near the top of the details or a **woken by** link in the table to jump to the recorded wake request. If the waker's call was recorded and is visible, the report opens that slice; otherwise it shows the task and event time without guessing a call. **Back to wakee** returns to the original wait and selected phase.
+
+You can also select a function slice directly. **Wakeups** lists `sched_waking` requests recorded in the call or its descendants, with the target task, time, and the function where the request was recorded. **Go to wakee** opens the wait chain when the request matches an Off-CPU wait. Otherwise, the report shows the request without inferring a wait or resume. The list follows recorded parent-child relationships, not overlapping times.
 
 Select **Replay wait** to inspect the selected wait. Pick a step directly, scrub between events, or use the previous/next buttons. **Play steps** uses fixed pauses without rescaling trace time; **Zoom to phase** frames the current interval. **Open line … in Text** is available when the report has a source line. Missing events are not invented, and a task that was already runnable at switch-out does not need a wakeup. **Seen running** marks the first subsequent observation rather than claiming an exact switch-in.
 

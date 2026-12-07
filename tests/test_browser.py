@@ -4235,6 +4235,50 @@ class BrowserSmokeTest(unittest.TestCase):
             return probe.offXY([wait[0], timestamp, timestamp, ...wait.slice(3)]);
         }''', timestamp)
 
+    def test_wakeup_details_include_descendants_but_not_siblings_or_unrelated_calls(self):
+        names = ['waiting', 'parent', 'branch', '<event_frame>', 'sibling', 'other_root']
+        tasks = [dict(pid=1, comm='wakee', kind=0, cpu=0), dict(pid=2, comm='waker', kind=0, cpu=1)]
+        self.open_range_data(names, starts=[0, 0, 100000, 120000, 400000, 900000],
+                             durations=[1000000, 800000, 200000, 100000, 80000, 80000],
+                             parents=[-1, -1, 1, 2, 1, -1],
+                             columns={'task': [0, 1, 1, 1, 1, 1], 'depth': [0, 0, 1, 2, 1, 0]},
+                             extra={'tasks': tasks, 'offcpu': [[0, 120000, 200000, 1, -1, -1, 0, 0, 0, 1]],
+                                    'wakeups': [[1, 130000, 0, 0, 3, 0], [1, 430000, 0, 0, 4, -1],
+                                                [1, 930000, 0, 0, 5, -1]]})
+        self.page.mouse.click(*self.ev("fgView('timeline').probe().xyOf(1)"))
+        requests = self.page.locator('.an-wake-requests li')
+        self.assertEqual(requests.count(), 2)
+        self.assertIn('Recorded in descendant: <event_frame>', requests.nth(0).inner_text())
+        self.assertIn('Recorded in descendant: sibling', requests.nth(1).inner_text())
+        self.assertIn('No matching Off-CPU wait recorded', requests.nth(1).inner_text())
+        self.assertEqual(requests.nth(1).get_by_role('button').count(), 0)
+        self.assertEqual(self.page.get_by_role('button', name='Back to wakee:', exact=False).count(), 0)
+        requests.nth(0).get_by_role('button', name='Go to wakee:', exact=False).click()
+        self.page.get_by_text('Wait chain · wakee 1', exact=True).wait_for()
+
+        for index, expected in ((2, 'Recorded in descendant: <event_frame>'),
+                                (3, 'Recorded in this call'), (5, 'No matching Off-CPU wait recorded')):
+            with self.subTest(slice=index):
+                self.ev("index => fgView('timeline').probe().select(index)", index)
+                self.assertEqual(requests.count(), 1)
+                self.assertIn(expected, requests.first.inner_text())
+                self.assertEqual(requests.get_by_role('button').count(), 0 if index == 5 else 1)
+
+    def test_wakeup_details_page_requests_without_a_matching_wait(self):
+        names = ['parent', 'child']
+        self.open_range_data(names, starts=[0, 100], durations=[100000, 99000], parents=[-1, 0],
+                             columns={'depth': [0, 1]},
+                             extra={'wakeups': [[0, 1000 + index * 1000, 0, 0, 1, -1] for index in range(13)]})
+        self.ev("fgView('timeline').probe().select(0)")
+        requests = self.page.locator('.an-wake-requests li')
+        self.assertEqual(requests.count(), 12)
+        self.page.get_by_role('button', name='Next requests').press('Enter')
+        self.assertEqual(requests.count(), 1)
+        self.assertIn('13–13 of 13', self.page.locator('.an-wake-pages').inner_text())
+        self.assertIn('Recorded in descendant: child', requests.first.inner_text())
+        self.page.keyboard.press('Enter')
+        self.assertEqual(requests.count(), 12)
+
     def test_wait_chain_wakeup_links_round_trip_to_the_exact_wait_phase(self):
         records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1],
                    [0, 400000, 600000, 1, 0, -1, 0, 1, 0, 1]]

@@ -921,6 +921,9 @@ table.tl-sum td.err { color: #c62828; }
 .an-wake-links { position: sticky; left: 0; padding: 6px 12px; font-size: 12px; overflow-wrap: anywhere; }
 .an-wake-links > strong { display: block; margin-bottom: 3px; }
 .an-wake-links .tl-link, [data-waker-off] { text-decoration: underline; text-underline-offset: 2px; }
+.an-wake-requests { list-style: none; margin: 4px 0 0; padding: 0; }
+.an-wake-requests li + li { margin-top: 6px; }
+.an-wake-evidence { color: var(--text-muted); }
 .an-wake-pages { margin-top: 4px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .an-wait-replay { position: sticky; left: 0; padding: 6px 12px; }
 .an-wait-shortcuts { display: flex; align-items: center; gap: 8px; }
