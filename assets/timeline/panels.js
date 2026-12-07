@@ -1312,7 +1312,7 @@ function showDetail(i, dense, revealOnOpen = null) {
             '><summary>Function prototype <span class="tl-muted">· BTF' + (btf.clone ? ' · original function' : '') +
             '</span></summary>' + (opened ? btfPrototypeBody(btf) : '') + '</details>';
     }
-    h += callNavigationHtml(i, navigation) + '<div class="tl-detail-body tl-recorded-call-body"><div class="tl-left"><div class="tl-kv tl-call-facts">';
+    h += callNavigationHtml(i, navigation) + wakeeLinksHtml(i) + '<div class="tl-detail-body tl-recorded-call-body"><div class="tl-left"><div class="tl-kv tl-call-facts">';
     h += kv('duration', timing.duration, 'tl-call-duration');
     h += kv('self', timing.self, 'tl-call-self');
     h += kv('start', callStartHtml(i));
@@ -2410,6 +2410,7 @@ function openDetail(html, fillContent, sliceIndex = null, dense = null, initialS
     scheduleDetailScrollReset();
 }
 function hideDetail() {
+    inspectedWake = null;
     AN.waitPhase = null;
     AN.locatedWait = null;
     childListReturn = null;
@@ -2702,7 +2703,7 @@ function setMax(on, restoreFocus = false) {
     fullscreenButton.querySelector('.tl-toolbar-long').textContent = label;
     fullscreenButton.querySelector('.tl-toolbar-short').textContent = on ? 'Exit' : 'Full';
     fullscreenButton.setAttribute('aria-label', label);
-    fullscreenButton.title = on ? 'Exit full screen (M / Escape)' : 'Enter full screen (M); Escape to exit';
+    fullscreenButton.title = on ? 'Exit full screen (Shift+M / Escape)' : 'Enter full screen (Shift+M); Escape to exit';
     fullscreenHelp.hidden = !on;
     syncToolbar();
     resizeAfterToolbarLayout();
@@ -3950,19 +3951,20 @@ ${N ? '' : '<p>No function calls were recorded. Search has no call matches; shar
 <h4>Colors</h4>
 <p><b>Tools → Color → Total time</b> includes child calls and recorded waits; <b>Self time</b> excludes child calls. Both use a blue-to-red log scale from zero to the maximum across all recorded calls, independent of zoom and filters. Neither measures CPU time. The legend inside Tools follows the theme and Overhead setting; slice positions and widths stay as recorded. Error overlays take priority; turn off <b>Errors</b> to compare duration colors. Duration colors are unavailable without durations or recorded calls. <b>Context</b> remains the default.</p>
 <h4>Select</h4><ul>
+<li>Click a slice to select it and show its start/end guides. Clicking empty space leaves details open. <kbd>M</kbd> pins or unpins the guides for the slice under the pointer or the current selection. <kbd>Escape</kbd> clears the guides and selection outside full screen.</li>
 <li>Call details group <b>Duration distribution</b> and <b>Open in Text</b> under <b>Actions</b>. Use arrow keys / Home / End inside the menu; Escape closes it before leaving full screen. Text is disabled when it is not included in the report.</li>
 <li><b>Actions → Focus this task / Focus this function</b> adds an exact task or space-qualified raw symbol to the current filter draft. Choose <b>Apply</b> to confirm; <b>Undo focus</b> restores the previously applied filter. Missing task identity disables task focus. Reports without filtering omit these actions.</li>
 <li><b>Tools → Saved views…</b>: name a position, selected call or range and applied filter, with optional notes. Click a saved name to restore it. Import / export transfers views for matching report data only; share the report separately. Browser storage failures are shown in the dialog.</li>
 <li>Call details have native navigation buttons: <kbd>↑</kbd> recorded parent · <kbd>↓</kbd> first recorded child · <kbd>[</kbd>/<kbd>]</kbd> recorded siblings (task roots stay within the task); synthetic frames are skipped</li>
 <li><kbd>E</kbd>/<kbd>Shift+E</kbd> next/prev error · <kbd>/</kbd> search, <kbd>N</kbd>/<kbd>Shift+N</kbd> next/prev match</li>
-<li>Click an off-CPU segment: wait chain (who woke the task, wake latency, and who woke the waker)</li>
+<li>Click an off-CPU segment to see its wait chain. Use <b>Go to waker</b> and <b>Back to wakee</b> to jump between recorded endpoints.</li>
 <li><b>Tasks</b>: find recorded tasks by name / PID / CPU, including tasks without traced calls; browse 100 identities per page with Previous / Next and export all matching rows, not just this page</li>
 <li><kbd>G</kbd> or <b>Go to…</b>: center at an offset without changing zoom, or enter start/end to show an exact interval. Timestamped reports accept ns/us/ms/s; recorded timestamps require a known exact origin. Packed and call-order coordinates are explicitly not wall-clock time. Selection, filters and analysis stay unchanged.</li>
 <li><b>Errors</b>: independent pages of 200 kernel error groups, 200 user API hint groups and 100 atomic groups. Previous / Next replaces rows without losing a group's occurrence position; CSV exports include the complete current scope, not just the page. User hints match explicit API symbol conventions, not captured errno or verified propagation. <code>result:failure</code> matches both spaces; <code>ret:all</code> remains kernel errno only.</li>
 <li><b>Duration distribution</b>: browse 50 slowest-first calls per page. Previous / Next do not change percentiles or histogram scope; CSV includes all calls in the selected function, call site and duration bucket, not just the page. Toggle <b>Histogram</b> to give calls more room while keeping all six statistics; this report-local choice does not change the saved panel split.</li>
 <li><b>Explore all children</b> in call details: parent-scoped groups/calls, <b>Page → Go</b> for direct paging, longest-call navigation and full CSV</li>
 <li><kbd>I</kbd>: show / hide inlined functions as dashed frames (extent = first to last traced call inside)</li>
-<li><kbd>M</kbd> or <b>Full screen</b>: give Timeline the whole screen; <b>Exit full screen</b> or <kbd>Escape</kbd> restores the page. If the browser disallows native full screen, the page viewport is used instead. Zoom, selection, filters and the panel split stay unchanged.</li>
+<li><kbd>Shift+M</kbd> or <b>Full screen</b>: give Timeline the whole screen; <b>Exit full screen</b> or <kbd>Escape</kbd> restores the page. If the browser disallows native full screen, the page viewport is used instead. Zoom, selection, filters and the panel split stay unchanged.</li>
 <li>Drag the divider to resize details, or focus it and use <kbd>↑</kbd>/<kbd>↓</kbd> for height or <kbd>←</kbd>/<kbd>→</kbd> for width (16px). Use <kbd>Home</kbd>/<kbd>End</kbd> for the limits, or <kbd>Enter</kbd> or double-click to reset.</li>
 <li>In a very short detail panel, the expand icon next to Close borrows the chart area. Press it again to restore the split; closing the panel restores the chart too. The saved panel height, query and current task page are not changed.</li>
 <li><kbd>O</kbd>: durations as measured / with the tracing overhead subtracted</li>

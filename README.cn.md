@@ -225,15 +225,60 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 
 | 想录什么 | 选哪个模式 | 输出与要求 |
 | --- | --- | --- |
-| 只看内核，不重编应用 | `fgcapture`（默认） | 文本文件；需要 Linux tracefs 和 root。 |
-| 只录全系统调度，不录函数调用 | `fgcapture --raw` | `trace.dat`，FuncGraph 和 KernelShark 都能打开；采集端需要 Linux tracefs、root 和 `trace-cmd`。 |
-| 只看用户态调用 | `fgcapture --user` | uftrace 目录；需要应用插桩和补丁版 uftrace，不需要 root。 |
-| 同一次运行中关联用户态与内核态 | `fgcapture --mixed` | uftrace 目录；在用户态要求之外，还需要 root 和空闲的专用 tracefs。 |
+| 看内核调用，不重编应用 | `fgcapture --kernel`（默认） | ftrace 文本；需要 Linux tracefs 和 root，不需要 uftrace 或 `trace-cmd`。 |
+| 只录全系统调度，不录函数调用 | `fgcapture --raw` | trace-cmd `.dat`；采集端需要 root、tracefs 实例支持和 `trace-cmd`。 |
+| 只看用户态调用 | `fgcapture --user` | uftrace 目录；需要对应用插桩并使用补丁版 uftrace，不需要 root 或 tracefs。 |
+| 看同一次运行中的用户态与内核态调用 | `fgcapture --mixed` | uftrace 目录；在用户态要求之外，还需要 root 和专用测试机上的空闲 tracefs。 |
 
-先按[采集清单](docs/capture.cn.md#先决定要采集什么)选好要录的证据，并用短录核对。只需调度事件时，按[短时二进制采集步骤](docs/raw-input.cn.md#采集新记录)操作；需要在内核文本报告中同时看函数与调度时，在采集命令的 `--` 前加 `--sched`。如果 Android 内核提供 `sched:sched_blocked_reason`，内核调度采集也会记录它；在 Timeline 的 **Wait chain** 查看阻塞位置和 I/O wait 标记。
+### 同时录制内核调用与调度事件
 
-用户态和混合模式每次使用新的采集目录，录完用 `fgreport --open --uftrace DIR` 打开。
-可以先试[无 root 的用户态采集](docs/capture.cn.md#用户态采集)。如果要同时观察一次运行的用户态和内核态调用，再到[专用测试机做混合采集](docs/capture.cn.md#混合采集)。两条路线都提供编译示例和生成报告的步骤。跟踪额外事件见[函数调用与额外事件一起采集](docs/capture.cn.md#函数调用与额外事件一起采集)。
+在 tracefs 空闲的 Linux 测试机上，给内核采集加 `--sched`。`--` 后的工作负载也以 root 运行；生成 HTML 用普通用户即可。
+
+```bash
+work=$(mktemp -d "$PWD/funcgraph-kernel.XXXXXX") &&
+sudo "$(command -v fgcapture)" --kernel --sched -o "$work/kernel.txt" -- cat /etc/hostname &&
+fgreport -P -o "$work/kernel.html" "$work/kernel.txt" -- --no-config
+```
+
+在 Timeline 开启 **Off-CPU**，点击等待区间打开 **Wait chain**。内核支持 `sched:sched_blocked_reason` 时，还可查看阻塞函数和 I/O wait 标记。想缩小内核采集范围，用 `-g FUNC` 指定调用树根函数，或用 `-p TID[,TID]` [跟踪已运行进程的指定线程](docs/capture.cn.md#跟踪正在运行的进程的线程)；这两个参数不会把调度事件限制在对应调用或线程。要[加录其他事件](docs/capture.cn.md#函数调用与额外事件一起采集)，用 `-e SYSTEM:EVENT`。
+
+### 录制全系统调度，供 FuncGraph 或 KernelShark 查看
+
+先录一个短窗口，在采集期间用另一个终端复现问题。`--raw` 默认记录调度事件，不录函数调用。
+
+```bash
+work=$(mktemp -d "$PWD/funcgraph-raw.XXXXXX") &&
+sudo "$(command -v fgcapture)" --raw -d 2 -o "$work/sched.dat" &&
+fgreport -P -o "$work/sched.html" "$work/sched.dat" -- --no-config
+```
+
+保留原始 `.dat`，也可直接用 [KernelShark](#试用-kernelshark-桌面包) 打开。转 HTML 不需要 KernelShark，但需要[二进制解码器](docs/raw-input.cn.md#可选依赖)；受支持的 x86_64 发布 wheel 已内置。想让 `.dat` 同时包含内核调用，先确认 [`--function-graph` 对 tracefs 实例的要求](docs/raw-input.cn.md#采集新记录)。
+
+### 录制用户态调用，或关联同次运行的内核调用
+
+安装[对应架构的 Linux 原生 wheel，或单独构建补丁版 uftrace](docs/capture.cn.md#选择安装包与采集模式)。原生 wheel 自带采集器，但仍需要兼容的系统库。从 FuncGraph 仓库[编译带插桩和调试信息的示例](docs/capture.cn.md#编译并准备输入)，并准备 `demo-input.txt`：x86_64 用 `-pg`，ARM64 用 `-fpatchable-function-entry=2`。先用普通用户试录：
+
+```bash
+: > demo-output.txt &&
+fgcapture --user -o user.data -- ./demo_mixed demo-input.txt demo-output.txt &&
+fgreport -P --uftrace user.data -o user.html -- --no-config
+```
+
+需要把同一次运行中的用户态与内核态调用放到同一条时间轴上时，在 tracefs 空闲的专用测试机改用混合模式：
+
+```bash
+: > demo-output.txt &&
+sudo "$(command -v fgcapture)" --mixed -o mixed.data -- ./demo_mixed demo-input.txt demo-output.txt &&
+fgreport -P --uftrace mixed.data -o mixed.html -- --no-config
+```
+
+每次录制都换一个新的 `-o` 路径。打开报告后搜索 `dispatch_datagram`，确认用户态调用确实录到了。混合模式只录选定的内核调用树，不是所有内核函数；范围见[默认行为](docs/capture.cn.md#默认行为)。
+
+### 采集后核对并保留原始记录
+
+- **保留原始记录和采集日志。** uftrace 要保留完整目录及同级的 `.fgcapture` 目录，不要只复制其中的 `.dat` 文件。若只是转 HTML 失败，重试转换即可，不用重录。
+- **检查工作负载退出状态和丢事件告警。** 生成了 HTML 不代表被测程序成功，也不代表事件齐全。内核事件有丢失时，缩短录制时间、减少事件，或用 `-b KB` 增大每 CPU 缓冲区。详见[采集报错后核对保存了什么](docs/capture.cn.md#采集报错后核对保存了什么)。
+- **tracefs 忙时，不要关闭别人的采集。** 换一台空闲测试机，或先[重放内置样例](#重放内置样例)。用[采集清单](docs/capture.cn.md#先决定要采集什么)核对短录结果是否覆盖要分析的问题。
 
 ## 源码与类型信息
 

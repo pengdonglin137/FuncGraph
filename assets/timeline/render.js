@@ -542,15 +542,35 @@ function drawCursor() {
         }
         if (updateRangeOverlay) renderRangeOverlay();
         if (rangePick || !elRangeAnchor.hidden) renderRangeAnchor();
+        renderSliceGuides();
         renderWaitPlayhead();
         renderCursor();
         if (hover) renderHoverTip(hover);
     });
 }
+function renderSliceGuides() {
+    const scale = W / (view.e - view.s);
+    for (let index = 0; index < elSliceGuides.length; index++) {
+        const guide = elSliceGuides[index];
+        const slice = index >= 2 ? markedSlice : sel === markedSlice ? -1 : sel;
+        const time = (index % 2 ? sEnd : sStart)[slice];
+        const offset = (time - view.s) * scale;
+        const hidden = !W || !H || !Number.isFinite(offset) || offset < 0 || offset > W ||
+            (index % 2 === 1 && sStart[slice] === time);
+        if (guide.hidden !== hidden) guide.hidden = hidden;
+        if (!hidden) {
+            const transform = 'translateX(' + Math.min(W - 1, Math.round(offset)) + 'px)';
+            if (guide.style.transform !== transform) guide.style.transform = transform;
+        }
+    }
+}
 function renderWaitPlayhead() {
     const step = waitReplay?.steps[waitReplay.position];
-    const offset = step?.time == null ? -1 : (step.time - view.s) * W / (view.e - view.s);
-    const hidden = offset < 0 || offset >= W || !H || !ov.off || !displayWait(waitReplay.off) || TRACKS[waitReplay.off[0]].hidden;
+    const wake = AN.kind === 'waker' ? inspectedWake?.wake : null;
+    const time = step?.time ?? wake?.[1];
+    const offset = time == null ? -1 : (time - view.s) * W / (view.e - view.s);
+    const visible = wake ? !TRACKS[wake[0]].hidden : waitReplay && ov.off && displayWait(waitReplay.off) && !TRACKS[waitReplay.off[0]].hidden;
+    const hidden = offset < 0 || offset >= W || !H || !visible;
     if (elWaitPlayhead.hidden !== hidden) elWaitPlayhead.hidden = hidden;
     if (!hidden) {
         const transform = 'translateX(' + Math.min(W - 1, Math.round(offset)) + 'px)';

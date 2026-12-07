@@ -226,15 +226,60 @@ fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --p
 
 | What do you need to record? | Mode | Output and requirements |
 | --- | --- | --- |
-| Kernel only, without rebuilding the app | `fgcapture` (default) | Text file; Linux tracefs and root. |
-| System-wide scheduling without function calls | `fgcapture --raw` | `trace.dat` for FuncGraph or KernelShark; Linux tracefs, root and `trace-cmd` on the capture host. |
-| User-space calls only | `fgcapture --user` | uftrace directory; application instrumentation and patched uftrace, no root. |
-| User and kernel calls from the same run | `fgcapture --mixed` | uftrace directory; user-mode requirements plus root and idle dedicated tracefs. |
+| Kernel calls without rebuilding the app | `fgcapture --kernel` (default) | ftrace text; Linux tracefs and root. No uftrace or `trace-cmd` needed. |
+| System-wide scheduling without function calls | `fgcapture --raw` | trace-cmd `.dat`; root, tracefs instances and `trace-cmd` on the recording host. |
+| User-space calls only | `fgcapture --user` | uftrace directory; instrumented application and patched uftrace. No root or tracefs needed. |
+| User and kernel calls from the same run | `fgcapture --mixed` | uftrace directory; user-mode requirements plus root and idle tracefs on a dedicated test host. |
 
-Use the [capture checklist](docs/capture.md#decide-what-to-record) to choose which events to record and verify them in a pilot. If you only need scheduling, follow the [short raw-capture recipe](docs/raw-input.md#capture-a-new-recording). If you need scheduling alongside kernel function calls in a text report, add `--sched` before `--` in the kernel capture command. On Android kernels that provide `sched:sched_blocked_reason`, kernel scheduling capture also records it; inspect the blocking function and I/O-wait flag in Timeline's **Wait chain**.
+### Kernel calls and scheduling in one text report
 
-For user or mixed capture, use a new recording directory for each run and open it with `fgreport --open --uftrace DIR`.
-Try [user-only capture without root](docs/capture.md#user-only-capture) first. If you need both user and kernel calls from the same run, use [mixed capture on a dedicated test host](docs/capture.md#mixed-capture). Both routes show how to build the demo and generate a report. See [recording extra events](docs/capture.md#record-functions-and-extra-events-together) for event selection.
+On a Linux test host with idle tracefs, add `--sched` to kernel capture. The workload after `--` also runs as root; HTML generation does not.
+
+```bash
+work=$(mktemp -d "$PWD/funcgraph-kernel.XXXXXX") &&
+sudo "$(command -v fgcapture)" --kernel --sched -o "$work/kernel.txt" -- cat /etc/hostname &&
+fgreport -P -o "$work/kernel.html" "$work/kernel.txt" -- --no-config
+```
+
+Enable **Off-CPU** in Timeline and click a wait to open **Wait chain**. When the kernel exposes `sched:sched_blocked_reason`, that event can also supply the blocking function and I/O-wait flag. To narrow a kernel recording, use `-g FUNC` to select a call-tree root or `-p TID[,TID]` to [record existing threads](docs/capture.md#trace-threads-in-a-running-process). These options don't restrict the scheduler event stream to those calls or threads. Use `-e SYSTEM:EVENT` to [add tracepoints](docs/capture.md#record-functions-and-extra-events-together).
+
+### System-wide scheduling for FuncGraph or KernelShark
+
+Record a short window and reproduce the issue in another terminal during that window. `--raw` defaults to scheduler events, not function calls.
+
+```bash
+work=$(mktemp -d "$PWD/funcgraph-raw.XXXXXX") &&
+sudo "$(command -v fgcapture)" --raw -d 2 -o "$work/sched.dat" &&
+fgreport -P -o "$work/sched.html" "$work/sched.dat" -- --no-config
+```
+
+Keep the original `.dat`: you can also open it directly in [KernelShark](#try-the-kernelshark-desktop-preview). KernelShark is not required for HTML conversion, but a [raw decoder](docs/raw-input.md#optional-dependencies) is; supported x86_64 release wheels bundle it. To add function calls to the `.dat`, check the [per-instance tracefs requirements for `--function-graph`](docs/raw-input.md#capture-a-new-recording) first.
+
+### User-space and mixed capture
+
+Use a [native Linux wheel or a separate patched uftrace build](docs/capture.md#choose-a-package-and-capture-mode). Native wheels bundle the recorder, but still need compatible system libraries. From a FuncGraph checkout, [build the demo with instrumentation and debug info](docs/capture.md#build-the-demo-and-prepare-input): `-pg` on x86_64, `-fpatchable-function-entry=2` on ARM64. This also prepares `demo-input.txt`. Start with the user-only route as a regular user:
+
+```bash
+: > demo-output.txt &&
+fgcapture --user -o user.data -- ./demo_mixed demo-input.txt demo-output.txt &&
+fgreport -P --uftrace user.data -o user.html -- --no-config
+```
+
+If you need user and kernel calls in the same timeline, use mixed mode on a dedicated test host with idle tracefs:
+
+```bash
+: > demo-output.txt &&
+sudo "$(command -v fgcapture)" --mixed -o mixed.data -- ./demo_mixed demo-input.txt demo-output.txt &&
+fgreport -P --uftrace mixed.data -o mixed.html -- --no-config
+```
+
+Use a new `-o` path each time. In either report, search for `dispatch_datagram` to verify that user calls were recorded. Mixed capture records selected kernel call trees, not every kernel call; see [defaults and controls](docs/capture.md#defaults-and-controls).
+
+### Check the recording before sharing it
+
+- **Keep the original and the capture log.** For uftrace, keep the whole recording directory and its sibling `.fgcapture` directory, not just the individual `.dat` files inside. If only HTML generation failed, retry conversion without recapturing.
+- **Check workload status and lost-event warnings.** A generated HTML file does not prove that the workload succeeded or that all events were recorded. If kernel records were lost, shorten the capture, select fewer events or increase the per-CPU buffer with `-b KB`. See [what to check after an error](docs/capture.md#check-what-was-saved-after-a-capture-error).
+- **If tracefs is busy, don't stop someone else's session.** Use an idle test host or [replay the samples](#replay-the-included-samples). See the [capture checklist](docs/capture.md#decide-what-to-record) for what to verify in a short pilot.
 
 ## Source and type information
 

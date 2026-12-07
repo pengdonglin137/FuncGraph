@@ -2512,7 +2512,7 @@ glxinfo() {
             configuration = tempfile.TemporaryDirectory(prefix='fg-readme-config-')
             self.addCleanup(configuration.cleanup)
             environment = dict(os.environ, FG_CONFIG=str(Path(configuration.name) / 'config.ini'), FG_PRESET='')
-            counts = {'fgreport': 0, 'funcgraph': 0, 'init': 0, 'kernel': 0}
+            counts = dict.fromkeys(('fgreport', 'funcgraph', 'init', 'default', 'kernel', 'raw', 'user', 'mixed'), 0)
             for block in shell_blocks(document):
                 for line in block.replace('\\\n', '').splitlines():
                     with self.subTest(document=document.name, command=line):
@@ -2538,19 +2538,32 @@ glxinfo() {
                             self.assertTrue(parsed.timeline and parsed.enable_fold and parsed.filter)
                             self.assertTrue(parsed.output)
                             counts['fgreport'] += 1
-                        launcher = line.lstrip().split(' 2>&1 | tee ', 1)[0]
-                        match = re.match(r'^(?:fgcapture|sudo "\$recorder") (.*)$', launcher)
+                        launcher = line.lstrip().split(' 2>&1 | tee ', 1)[0].removesuffix(' &&')
+                        match = re.match(r'^(fgcapture|sudo "\$recorder"|sudo "\$\(command -v fgcapture\)") (.*)$', launcher)
                         if match:
-                            arguments = shlex.split(match[1])
+                            arguments = shlex.split(match[2])
+                            if arguments[0] == '--raw':
+                                parsed = capture.raw_parser().parse_args(arguments[1:])
+                                self.assertEqual(parsed.d, '2')
+                                self.assertTrue(parsed.output.endswith('sched.dat'))
+                                self.assertFalse(parsed.function_graph or parsed.command)
+                                self.assertTrue(match[1].startswith('sudo '))
+                                counts['raw'] += 1
+                                continue
                             parsed = capture.parser().parse_args(arguments)
                             self.assertEqual(parsed.command[0], '--')
                             self.assertTrue(parsed.output)
-                            self.assertFalse(parsed.kernel or parsed.user or parsed.mixed)
-                            with patch.object(capture, 'kernel_command', return_value=0) as kernel_command:
-                                self.assertEqual(capture.main(arguments), 0)
-                                kernel_command.assert_called_once_with(arguments)
-                            counts['kernel'] += 1
-            self.assertEqual(counts, {'fgreport': 8, 'funcgraph': 2, 'init': 1, 'kernel': 1})
+                            mode = next((mode for mode in ('kernel', 'user', 'mixed') if getattr(parsed, mode)), 'default')
+                            self.assertEqual(match[1].startswith('sudo '), mode != 'user')
+                            if mode == 'kernel':
+                                self.assertTrue(parsed.sched)
+                            if mode in ('default', 'kernel'):
+                                with patch.object(capture, 'kernel_command', return_value=0) as kernel_command:
+                                    self.assertEqual(capture.main(arguments), 0)
+                                    kernel_command.assert_called_once_with(arguments)
+                            counts[mode] += 1
+            self.assertEqual(counts, {'fgreport': 12, 'funcgraph': 2, 'init': 1,
+                                      'default': 1, 'kernel': 1, 'raw': 1, 'user': 1, 'mixed': 1})
 
     def test_readme_offline_replay_keeps_mixed_arguments_callers_and_sources(self):
         with tempfile.TemporaryDirectory(prefix='fg-readme-') as directory:

@@ -1524,6 +1524,85 @@ elDetail.addEventListener('click', ev => {
 const WAIT_PAGE = 100, WAIT_MAX_GAP = 50e6, WAIT_CSV_DEFER_ROWS = 2048;
 const WAIT_LOOKUP_BATCH = 2048;
 let waitCache = null, waitCsvJob = null;
+let inspectedWake = null;
+const WAKE_LINK_PAGE = 12;
+function wakerLink(off, wake, label, row = false) {
+    return '<button type="button" class="tl-link tl-detail-link" data-waker-off="' + OFF_IDX.get(off) +
+        '" title="' + esc(label) + '" aria-label="' + (row ? 'Go to waker for ' + esc(trackLabel(TRACKS[off[0]])) + ': ' : 'Go to waker: ') +
+        esc(trackLabel(TRACKS[wake[0]])) + '">' + esc(label) + '</button>';
+}
+function wakeeLink(index, phase = null, back = false) {
+    const off = D.offcpu[index], wake = WAKE_OF_OFF.get(index);
+    const label = (back ? 'Back to wakee: ' : 'Go to wakee: ') + trackLabel(TRACKS[off[0]]) + ' · ' + fmtDur(wake[1]);
+    return '<div><button type="button" class="tl-link tl-detail-link" data-wakee-off="' + index +
+        '" data-wakee-phase="' + (phase || '') + '">' + esc(label) + '</button></div>';
+}
+function wakeeLinksPage(waits, page, back) {
+    const start = page * WAKE_LINK_PAGE, end = Math.min(start + WAKE_LINK_PAGE, waits.length);
+    return waits.slice(start, end).map(index => wakeeLink(index, index === back?.index ? back.phase : null)).join('') +
+        (waits.length > WAKE_LINK_PAGE ? '<div class="an-wake-pages">' + (start + 1) + '–' + end + ' of ' + waits.length + ' · ' +
+            '<button type="button" class="tl-btn" data-wake-page="' + (page - 1) + '"' + (start ? '' : ' disabled') + '>Previous wakees</button> ' +
+            '<button type="button" class="tl-btn" data-wake-page="' + (page + 1) + '"' + (end < waits.length ? '' : ' disabled') + '>Next wakees</button></div>' : '');
+}
+function wakeeLinksHtml(slice) {
+    const waits = WAITS_BY_WAKER_SLICE.get(slice);
+    if (!waits?.length) return '';
+    const back = inspectedWake?.wake[4] === slice ? inspectedWake : null;
+    return '<section class="an-wake-links" aria-label="Wakeup links"><strong>Wakeups</strong>' +
+        (back ? wakeeLink(back.index, back.phase, true) : '') +
+        '<div data-wake-links-list>' + wakeeLinksPage(waits, 0, back) + '</div></section>';
+}
+function locateWake(wake) {
+    const span = view.e - view.s;
+    if (wake[1] < view.s || wake[1] >= view.e) panTo(wake[1] - span / 2, span);
+}
+function openWaker(off) {
+    const index = OFF_IDX.get(off), wake = WAKE_OF_OFF.get(index);
+    if (!off || !wake || wake[2] !== off[0]) return;
+    const track = TRACKS[wake[0]], slice = wake[4], phase = AN.off === off ? AN.waitPhase : null;
+    if (!track) return;
+    if (detailExpanded) setDetailExpanded(false);
+    revealTaskTrack(track);
+    locateWake(wake);
+    const hasSlice = slice >= 0 && slice < N && sTask[slice] === wake[0];
+    if (hasSlice && displayCall(slice)) {
+        setSelection(slice);
+        inspectedWake = { index, phase, wake };
+        showDetail(slice);
+        revealRow(slice, { nearest: true });
+    } else {
+        range = null;
+        setSelection(-1);
+        AN.kind = 'waker';
+        inspectedWake = { index, phase, wake };
+        const label = trackLabel(track);
+        openDetail('<div class="tl-detail-head"><span class="tl-detail-title">Waker · ' + esc(label) + '</span>' +
+            '<button class="tl-close" title="Close (Esc)">×</button></div>' +
+            '<section class="an-wake-links" aria-label="Wakeup links"><div>Wake request at ' + fmtDur(wake[1]) +
+            ' · ' + esc(CTX_NAMES[wake[3]]) + '</div>' + wakeeLink(index, phase, true) +
+            '<div class="tl-context-note">' + (hasSlice ? 'The recorded call is hidden by the current CPU or depth setting.' :
+                'No function slice was recorded at the wake request.') + '</div></section>');
+        revealTaskTrack(track);
+    }
+    elDetail.scrollTop = elDetail.scrollLeft = 0;
+    elDetail.querySelector('[data-wakee-off]')?.focus({ preventScroll: true });
+    draw();
+}
+function openWakee(off, phase) {
+    if (!ov.off) { toast('Turn on Off-CPU in Timeline tools to show this wait.'); return; }
+    if (!displayWait(off)) { toast('Choose All CPUs in Timeline tools to show this wait.'); return; }
+    if (detailExpanded) setDetailExpanded(false);
+    setSelection(-1);
+    inspectedWake = null;
+    range = null;
+    showWaitChain(off, 0, phase);
+    if (!phase) setLocatedWait(off, elDetail.querySelector('tr[data-wait] .an-site-btn'));
+    const bounds = waitPhaseBounds(off, phase);
+    revealWaitRow(off);
+    zoomTo(bounds?.start ?? off[1], bounds?.end ?? off[2], -1);
+    elDetail.scrollTop = elDetail.scrollLeft = 0;
+    elDetail.querySelector('[data-waker-off]')?.focus({ preventScroll: true });
+}
 function* prepareWaitOrder(track) {
     const records = [];
     for (let start = 0; start < track.off.length; start += WAIT_LOOKUP_BATCH) {
@@ -1625,7 +1704,8 @@ function waitRows(data, start, end) {
     for (let index = start; index < end; index++) {
         const step = data.steps[index], record = step.off, wake = step.wake;
         const open = OPEN_OFF.has(record), label = trackLabel(TRACKS[record[0]]);
-        const who = wake ? esc(trackLabel(TRACKS[wake[0]])) + (wake[3] ? ' <span class="tl-pill ctx' + wake[3] + '">' + CTX_NAMES[wake[3]] + '</span>' : '') : '<span class="d">not recorded</span>';
+        const who = wake ? wakerLink(record, wake, trackLabel(TRACKS[wake[0]]), true) +
+            (wake[3] ? ' <span class="tl-pill ctx' + wake[3] + '">' + CTX_NAMES[wake[3]] + '</span>' : '') : '<span class="d">not recorded</span>';
         const ready = READY_OF_OFF.get(record);
         const latency = ready != null && !open ? record[2] - ready : null;
         const current = AN.locatedWait === record ? ' aria-current="location"' : '';
@@ -1728,8 +1808,8 @@ function waitReplayFacts(off, steps) {
     const runnable = off[8] ? off[1] : ready;
     return [before, runnable == null ? 'Runnable wait: unknown' : 'Runnable wait: ' + formatWaitDuration(runnable, off[2], open)];
 }
-function waitReplayHtml(off) {
-    if (!TIMED) return '';
+function waitReplayHtml(off, wakerJump) {
+    if (!TIMED) return wakerJump ? '<div class="an-wake-links">' + wakerJump + '</div>' : '';
     const steps = waitReplaySteps(off);
     let previous = off[1];
     const buttons = steps.map((step, index) => {
@@ -1739,8 +1819,8 @@ function waitReplayHtml(off) {
             (step.missing ? ' disabled' : '') + '><span>' + esc(step.label) + '</span><small>' + esc(detail) + '</small></button>';
     }).join('');
     return '<section class="an-wait-replay" aria-label="Wait replay">' +
-        '<button class="tl-btn an-replay-open" type="button" data-act="replay-open" aria-expanded="false" aria-controls="tlWaitReplay">' +
-        '▶ Replay wait</button><div id="tlWaitReplay" hidden>' +
+        '<div class="an-wait-shortcuts"><button class="tl-btn an-replay-open" type="button" data-act="replay-open" aria-expanded="false" aria-controls="tlWaitReplay">' +
+        '▶ Replay wait</button>' + wakerJump + '</div><div id="tlWaitReplay" hidden>' +
         '<div class="an-replay-facts">' + waitReplayFacts(off, steps).map(fact => '<span>' + esc(fact) + '</span>').join('') + '</div>' +
         '<div class="an-replay-steps" role="group" aria-label="Wait events; times are relative to the preceding recorded step">' + buttons + '</div>' +
         '<div class="an-replay-status" role="status" aria-atomic="true"></div><div class="an-replay-controls" role="group" aria-label="Wait playback">' +
@@ -1867,6 +1947,7 @@ function showWaitChain(off, denseOff = 0, phase = null) {
     AN.denseOff = denseOff;
     AN.waitPhase = phase;
     AN.locatedWait = null;
+    inspectedWake = null;
     if (!sameWait) waitCache = { off: off, steps: [], next: off, gap: null, seen: new Set(), page: 0, stop: null };
     const data = waitCache, label = trackLabel(TRACKS[off[0]]);
     const work = extendWaitChain(data, (data.page + 1) * WAIT_PAGE), busy = !work.next().done;
@@ -1883,7 +1964,10 @@ function showWaitChain(off, denseOff = 0, phase = null) {
         '<span class="an-wait-actions"><button class="tl-btn" type="button" data-act="wait-csv">Export chain CSV</button>' +
         '<button class="tl-close" title="Close (Esc)">×</button></span>' +
         '<span class="an-wait-csv-status" role="status" hidden></span></div>';
-    html += waitReplayHtml(off) + '<div class="an-hint an-wait-hint">' +
+    const wake = WAKE_OF_OFF.get(OFF_IDX.get(off));
+    const wakerJump = wake?.[2] === off[0] && TRACKS[wake[0]] ?
+        wakerLink(off, wake, 'Go to waker: ' + trackLabel(TRACKS[wake[0]])) : '';
+    html += waitReplayHtml(off, wakerJump) + '<div class="an-hint an-wait-hint">' +
         (denseOff ? '<div class="an-wait-dense">' + denseOffMessage(denseOff) + '</div>' : '') +
         (!D.caps.sched_events ? '<div>Capture sched_switch and sched_waking (fgcapture.sh --sched) to record wakeups.</div>' : '') +
         '<details><summary>' + (TIMED ? 'Further rows: temporal candidates, not proven dependencies · ≤ 50 ms · all tasks' :
@@ -1998,6 +2082,17 @@ function exportWaitCsv(button) {
     queueWaitCsv(true);
 }
 elDetail.addEventListener('click', ev => {
+    const wakeLink = ev.target.closest('[data-waker-off], [data-wakee-off], [data-wake-page]');
+    if (wakeLink) {
+        ev.stopImmediatePropagation();
+        if (wakeLink.hasAttribute('data-wake-page')) {
+            const list = wakeLink.closest('[data-wake-links-list]'), page = +wakeLink.dataset.wakePage;
+            list.innerHTML = wakeeLinksPage(WAITS_BY_WAKER_SLICE.get(sel), page, inspectedWake);
+            list.querySelector('[data-wakee-off], [data-wake-page]:enabled')?.focus({ preventScroll: true });
+        } else if (wakeLink.hasAttribute('data-waker-off')) openWaker(D.offcpu[+wakeLink.dataset.wakerOff]);
+        else openWakee(D.offcpu[+wakeLink.dataset.wakeeOff], wakeLink.dataset.wakeePhase || null);
+        return;
+    }
     const action = ev.target.closest('[data-act]');
     if (action && AN.kind === 'wait') {
         if (action.dataset.act.startsWith('replay-')) {

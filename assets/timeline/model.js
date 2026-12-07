@@ -772,6 +772,7 @@ for (const track of TRACKS) {
 const WAKES = D.wakeups || [];
 const OFF_IDX = new Map(D.offcpu.map((r, i) => [r, i]));
 const WAKE_OF_OFF = new Map();
+const WAITS_BY_WAKER_SLICE = new Map();
 const WAIT_EVIDENCE = new Map();
 for (const [index, ...lines] of D.wait_evidence || []) {
     if (WAIT_EVIDENCE.size && WAIT_EVIDENCE.size % PREPARE_BATCH === 0) yield 'Indexing wait evidence…';
@@ -817,7 +818,14 @@ if (WAKES.length) {
         const stop = Math.min(start + WAKE_BLOCK_SIZE, WAKES.length);
         for (let index = start; index < stop; index++) {
             const wake = WAKES[index], off = wakeOff(wake);
-            if (wake[5] >= 0) WAKE_OF_OFF.set(wake[5], wake);
+            if (wake[5] >= 0) {
+                WAKE_OF_OFF.set(wake[5], wake);
+                const slice = wake[4];
+                if (slice >= 0 && slice < N && sTask[slice] === wake[0] && off?.[0] === wake[2]) {
+                    if (!WAITS_BY_WAKER_SLICE.has(slice)) WAITS_BY_WAKER_SLICE.set(slice, []);
+                    WAITS_BY_WAKER_SLICE.get(slice).push(wake[5]);
+                }
+            }
             earliest = Math.min(earliest, wake[1]);
             latest = Math.max(latest, off ? off[2] : wake[1]);
             if (firstTrack < 0) continue;
@@ -1174,6 +1182,7 @@ function updateTrackDisplayDepth(track) {
     track.displayRowsEnd = track.displayWaitLane ?? track.displayCallsEnd;
 }
 let sel = -1, hov = -1, hovOff = null, hovCpu = null, selKvm = null, hovKvm = null;
+let markedSlice = -1;
 let savedViewsDialog = null;
 let range = null;            // {s, e, track|null}
 let searchHits = null;       // Uint8Array per name index
@@ -1206,7 +1215,7 @@ tlRoot.innerHTML = `
     <button class="tl-btn" data-act="notes" title="Show / hide the notes about this trace" aria-label="Notes" aria-pressed="false"><span class="tl-toolbar-long">Notes</span><span class="tl-toolbar-short" aria-hidden="true">Notes</span></button>
     <button class="tl-btn tl-more" data-act="options" title="Filters, colors, overlays and analysis tools" aria-label="Tools" aria-haspopup="dialog" aria-expanded="false" aria-controls="tlOptions">Tools<span class="tl-more-filter" hidden> · Filter on</span><span class="tl-more-cpu"${displayCpu < 0 ? ' hidden' : ''}> · CPU ${displayCpu}</span><span class="tl-more-depth"${displayDepth < 0 ? ' hidden' : ''}> · Depth ≤ ${displayDepth}</span></button>
   </span>
-  <button class="tl-btn tl-fullscreen-button" data-act="max" title="Enter full screen (M); Escape to exit" aria-label="Full screen" aria-pressed="false"><span class="tl-toolbar-long">Full screen</span><span class="tl-toolbar-short" aria-hidden="true">Full</span></button>
+  <button class="tl-btn tl-fullscreen-button" data-act="max" title="Enter full screen (Shift+M); Escape to exit" aria-label="Full screen" aria-pressed="false"><span class="tl-toolbar-long">Full screen</span><span class="tl-toolbar-short" aria-hidden="true">Full</span></button>
   <button class="tl-btn" id="timelineHelpBtn" data-act="help" title="Timeline help (?)" aria-label="Timeline help" aria-haspopup="dialog" aria-controls="timelineHelp" aria-expanded="false" hidden>?</button>
   </div>
   ${MIXED ? '<span class="tl-group tl-space-key" aria-label="Address space legend"><span class="tl-space-user">User</span><span>Kernel</span>' +
@@ -1323,6 +1332,8 @@ ${N ? '' : '<div class="tl-event-only" role="note">No recorded function calls. S
   <div class="tl-hover-layer" aria-hidden="true">
     <div class="tl-range-overlay" hidden><div class="tl-range-band"></div><div class="tl-range-line"></div><div class="tl-range-line"></div></div>
     <div class="tl-range-anchor" hidden></div>
+    <div class="tl-slice-guide" hidden></div><div class="tl-slice-guide" hidden></div>
+    <div class="tl-slice-guide tl-mark-guide" hidden></div><div class="tl-slice-guide tl-mark-guide" hidden></div>
     <div class="tl-wait-playhead" hidden></div>
     <div class="tl-hover-cursor" hidden><canvas class="tl-hover-time"></canvas></div>
   </div>
@@ -1360,6 +1371,7 @@ const elRangePickHint = elRangePick.firstElementChild;
 const elRangeScope = elRangePick.querySelector('select');
 const elRangeAnchor = tlRoot.querySelector('.tl-range-anchor');
 const elWaitPlayhead = tlRoot.querySelector('.tl-wait-playhead');
+const elSliceGuides = tlRoot.querySelectorAll('.tl-slice-guide');
 const elHoverCursor = tlRoot.querySelector('.tl-hover-cursor');
 const elHoverTime = elHoverCursor.firstElementChild;
 const elSpacer = tlRoot.querySelector('.tl-spacer');

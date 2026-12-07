@@ -936,7 +936,7 @@ do not change the recorded rows or the current page. CSV still includes every ev
 
 From top to bottom:
 
-1. **Primary toolbar**: function Search and match navigation, zoom / **Fit trace**, immediately followed by **Inline: hidden / shown** (`I`), **Notes**, and **Full screen** (`M`). Where space is tight, **Inline** shows a check mark when enabled without changing the button width. The button is hidden when no inline information is available. On phones, Full screen sits beside Search and the other controls wrap below. Short, narrow landscape layouts put zoom and Fit trace in **Tools**.
+1. **Primary toolbar**: function Search and match navigation, zoom / **Fit trace**, immediately followed by **Inline: hidden / shown** (`I`), **Notes**, and **Full screen** (`Shift+M`). Where space is tight, **Inline** shows a check mark when enabled without changing the button width. The button is hidden when no inline information is available. On phones, Full screen sits beside Search and the other controls wrap below. Short, narrow landscape layouts put zoom and Fit trace in **Tools**.
 2. **View and analysis tools**: Color, Overlay, error navigation, Tracks (expand / collapse), Tasks (7.7), Go to… (6.10), Overhead, Errors, **Critical sections**, **Scheduling latency**, and the **Filter** shared with Text (6.6). Desktop and phone layouts put these controls in the grouped **Tools ▾** dropdown instead of spreading buttons across the chart. Opening it does not resize the canvas; click outside or press Escape to close it. Tab navigates its controls. Related navigation and analysis buttons are grouped separately. Use the header **?** for help; full screen provides a toolbar fallback.
 3. **Notes**: what this trace lacks and what that means ("No timestamps…", "Arguments are not printed…"). Blue notes are information, yellow ones need attention.
 4. **Overview strip**: the whole trace in miniature. Blue bars show relative root-call/KVM interval coverage, potentially including waits, **not CPU utilization**; filters and collapsed tracks do not change this full-trace overview. Red lines are error origins (tall: reached user space, short orange: handled by a caller), and the blue frame is the visible range. Click or drag to jump, use the wheel to zoom. Theme switches, detail-height adjustments and returns to Timeline reuse the density calculation while the track width is unchanged; the ruler and overlays still repaint. See [overview performance notes](performance-timeline-overview.md).
@@ -944,7 +944,7 @@ From top to bottom:
 6. **CPU tracks** (only with timestamps) and **task tracks**. Time counts from the earliest event, possibly a scheduler event before the first call, so the first call need not be at 0. The initial view focuses on all calls and recorded exec / exit milestones rather than shrinking short work into long scheduling context; without either it shows the full extent. The overview and **Fit trace** / `0` / `Home` always cover all calls, runs, wait boundaries, wakeups and critical/latency-window boundaries. **Tools → Navigate → Fit calls** fits all recorded calls independently of the shared filter, without changing selection or analysis; it is disabled without calls. Open waits end geometrically at the report boundary, not at an observed resume.
 7. **Bottom panel**: opens when a slice is clicked or an analysis panel is opened; drag the bar above it to resize (6.5).
 
-In narrow or short windows, toolbar buttons wrap, and the toolbar and notes scroll vertically within their own areas instead of pushing the canvas and detail panel off screen. Slice details use one column on narrow screens. Collapse **Notes**, or use **Full screen / M**, for more canvas space; the preferred panel height remains remembered.
+In narrow or short windows, toolbar buttons wrap, and the toolbar and notes scroll vertically within their own areas instead of pushing the canvas and detail panel off screen. Slice details use one column on narrow screens. Collapse **Notes**, or use **Full screen / Shift+M**, for more canvas space; the preferred panel height remains remembered.
 The current height of the notes strip does not change the vertical divider's maximum. Focus the divider and press `End` once to reach that maximum; the notes remain scrollable.
 
 ![tl_compact](img/tl_compact.png)
@@ -1207,9 +1207,9 @@ Alternatively, Tab to the bar and use Up / Down to grow / shrink details by 16px
 
 Resizing preserves the current selection, time range and complete recorded data. Canvas resizing and repainting share the same animation frame, avoiding a blank chart during dragging; repeated same-size updates do not clear the canvas. This fixes the resize path, not the initial DOM cost of large single-file Text/source reports. Existing standalone HTML embeds its own runtime and needs regeneration to receive UI fixes; this does not require dropping calls, arguments, flags or source information.
 
-When the panel is shorter than 140px, a subdued **expand icon** appears beside Close. Compact touch layouts also show it for call details at any split height. It temporarily borrows the chart area for details; press it again to restore the split, or close the panel / press Esc to restore the chart. Unlike **Full screen / M**, this does not hide the page header. It does not change the saved split, query, current task page or call selection. Expansion survives view changes, resizing and panel navigation in this session, but is not saved for the next report load. Help remains available, and extremely short windows can still scroll the details.
+When the panel is shorter than 140px, a subdued **expand icon** appears beside Close. Compact touch layouts also show it for call details at any split height. It temporarily borrows the chart area for details; press it again to restore the split, or close the panel / press Esc to restore the chart. Unlike **Full screen / Shift+M**, this does not hide the page header. It does not change the saved split, query, current task page or call selection. Expansion survives view changes, resizing and panel navigation in this session, but is not saved for the next report load. Help remains available, and extremely short windows can still scroll the details.
 
-For a larger canvas, select **Full screen** (`M`). It hides page chrome and requests browser full screen; **Exit full screen**, `M`, or `Escape` restores the page. Unsupported or denied native full screen falls back to filling the page viewport, with a brief status message. Browser-initiated exits update the button as well. Switching to Text exits full screen; reopening Timeline does not enter it automatically. Zoom, call selection, filters, model identity and the saved detail split do not change. The detail-expansion control is independent: it borrows the chart area rather than entering full screen. **Notes N** toggles capture notes and remembers that preference. Regenerate existing reports to get these controls.
+For a larger canvas, select **Full screen** (`Shift+M`). It hides page chrome and requests browser full screen; **Exit full screen**, `Shift+M`, or `Escape` restores the page. Unsupported or denied native full screen falls back to filling the page viewport, with a brief status message. Browser-initiated exits update the button as well. Switching to Text exits full screen; reopening Timeline does not enter it automatically. Zoom, call selection, filters, model identity and the saved detail split do not change. The detail-expansion control is independent: it borrows the chart area rather than entering full screen. **Notes N** toggles capture notes and remembers that preference. Regenerate existing reports to get these controls.
 
 Timeline **Open in Text**, **Enter**, and recorded trace-line links move focus
 to the visible **Text** tab. This also handles a native full-screen request
@@ -1320,7 +1320,8 @@ Inline and untraced details cache the selected frame's raw extent facts, so refr
 | `0` or Home | show all |
 | `F` | zoom to the selected slice or range |
 | double-click a slice / off-CPU segment | zoom to it |
-| click a slice | select it and open the detail panel |
+| click a slice | select it, show its start/end guides, and open details |
+| click empty space | keep the current selection and details |
 | click an off-CPU segment | open the wait chain (7.5) |
 | click a track header | collapse / expand the track |
 | Shift + drag | select a time range in this track and summarize it (7.1) |
@@ -1333,11 +1334,12 @@ Inline and untraced details cache the selected frame's raw extent facts, so refr
 | `H` | duration distribution of the selected function |
 | `O` | measured / overhead subtracted |
 | `I` | hide / show inline frames |
-| `M` | enter / exit full screen; Escape also exits |
+| `M` | select the slice under the pointer (or use the current selection) and pin its guides; press again on the same slice to unpin |
+| Shift + `M` | enter / exit full screen; Escape also exits |
 | drag / double-click the bar above the panel | resize the bottom panel / reset it |
 | with the bar focused: Up / Down, Home / End, Enter | details ±16px, available minimum / maximum, reset |
 | Enter | open the selected call in the text view |
-| Esc | close an open menu/help first; otherwise exit full screen, or clear selection and range in normal mode |
+| Esc | close an open menu/help first; otherwise exit full screen, or clear selection, range and pinned guides in normal mode |
 | `?` | help and legend |
 
 ### 6.10 Precise positioning (Go to…)
@@ -1592,6 +1594,8 @@ Native text and decoded raw `ret=0x...` values retain their complete hexadecimal
 The error navigator in the toolbar (`◀ N errors · to user ▶`): click the label to switch between "errors that reach user space" and "all errors".
 
 ### 7.5 Wait chain (click an off-CPU segment)
+
+Click the **Waker** link in the detail header or a **woken by** link in the table to jump to the recorded wake request. If the waker's call was recorded and is visible, the report opens that slice; otherwise it shows the task and event time without guessing a call. **Back to wakee** returns to the original wait and selected phase. A waker slice's **Wakeups** section also lists other recorded waits it woke; click **Go to wakee** to inspect one. These links follow recorded wake requests, not inferred dependencies between waits.
 
 Select **Replay wait** to inspect the selected wait. Pick a step directly, scrub between events, or use the previous/next buttons. **Play steps** uses fixed pauses without rescaling trace time; **Zoom to phase** frames the current interval. **Open line … in Text** is available when the report has a source line. Missing events are not invented, and a task that was already runnable at switch-out does not need a wakeup. **Seen running** marks the first subsequent observation rather than claiming an exact switch-in.
 

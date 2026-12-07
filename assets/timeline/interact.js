@@ -199,6 +199,7 @@ function setSelection(index, errorCode) {
     selKvm = null;
     const changed = sel !== index;
     sel = index;
+    if (changed) inspectedWake = null;
     syncErrorPosition(index, errorCode);
     if (changed) updateSearchSelection();
 }
@@ -659,11 +660,10 @@ function activateCanvas(mx, my, clickCount = 0) {
         }
         select(hit.slice, { canvasDetailOpen: elDetail.classList.contains('show'), dense });
     } else if (hit.off) {
+        range = null;
         setLocatedWait(null);
         setSelection(-1); showWaitChain(hit.off, hit.denseOff, hit.waitPhase); draw();
     }
-    else if (range) { range = null; hideDetail(); draw(); }
-    else if (sel >= 0 || selKvm || elDetail.classList.contains('show')) select(-1);
 }
 elCv.addEventListener('mousedown', ev => {
     if (ev.button !== 0) return;
@@ -1502,11 +1502,24 @@ window.addEventListener('keydown', ev => {
             }
             break;
         case 'i': case 'I': toggleInlineView(); break;
-        case 'm': case 'M': toggleFullscreen(); break;
+        case 'm': case 'M':
+            if (ev.repeat) break;
+            if (ev.shiftKey) { toggleFullscreen(); break; }
+            if (rangePick || drag || focused?.isContentEditable) return;
+            {
+                const pointer = pendingHover || hoverSourcePointer?.event;
+                const underPointer = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY) === elCv
+                    ? hitTest(...localXY(pointer, elCv)).slice : -1;
+                const target = underPointer >= 0 ? underPointer : sel;
+                if (underPointer >= 0 && target !== sel) select(target, {canvasDetailOpen: elDetail.classList.contains('show')});
+                markedSlice = target === markedSlice ? -1 : target;
+            }
+            drawCursor();
+            break;
         case '?': setToolbarOptions(false); showKeyboardHint(); break;
         case 'Escape':
             if (elHelp.classList.contains('show')) closeTimelineHelp();
-            else { range = null; select(-1); }
+            else { range = null; markedSlice = -1; select(-1); }
             break;
         default: handled = false;
     }

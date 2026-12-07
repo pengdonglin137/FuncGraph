@@ -3255,6 +3255,35 @@ class BrowserSmokeTest(unittest.TestCase):
         self.ev("data => { document.getElementById('tlData').textContent = JSON.stringify(data); }", data)
         self.open_timeline()
 
+    def test_slice_guides_pin_and_empty_canvas_preserves_details(self):
+        self.open_range_data(['first', 'second'], starts=[0, 400000], durations=[200000, 200000])
+        point = "index => fgView('timeline').probe().xyOf(index)"
+        self.page.mouse.click(*self.ev(point, 0))
+        detail = self.page.locator('.tl-detail')
+        self.assertIn('first', detail.locator('.tl-detail-title').inner_text())
+        transient = self.page.locator('.tl-slice-guide:not(.tl-mark-guide):visible')
+        fixed = self.page.locator('.tl-mark-guide:visible')
+        transient.nth(1).wait_for()
+        first = self.ev(point, 0)
+        second = self.ev(point, 1)
+        self.page.mouse.click((first[0] + second[0]) / 2, first[1])
+        self.assertIn('first', detail.locator('.tl-detail-title').inner_text())
+        self.page.keyboard.press('m')
+        fixed.nth(1).wait_for()
+        self.page.mouse.click(*self.ev(point, 1))
+        self.assertIn('second', detail.locator('.tl-detail-title').inner_text())
+        transient.nth(1).wait_for()
+        self.assertEqual(fixed.count(), 2)
+        self.page.mouse.move(*self.ev(point, 0))
+        self.page.keyboard.press('m')
+        fixed.first.wait_for(state='hidden')
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 0)
+        self.page.keyboard.press('m')
+        fixed.nth(1).wait_for()
+        self.page.keyboard.press('Escape')
+        detail.wait_for(state='hidden')
+        fixed.first.wait_for(state='hidden')
+
     def drag_range(self):
         box = self.page.locator('.tl-canvas').bounding_box()
         self.page.keyboard.down('Shift')
@@ -4206,6 +4235,34 @@ class BrowserSmokeTest(unittest.TestCase):
             return probe.offXY([wait[0], timestamp, timestamp, ...wait.slice(3)]);
         }''', timestamp)
 
+    def test_wait_chain_wakeup_links_round_trip_to_the_exact_wait_phase(self):
+        records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1],
+                   [0, 400000, 600000, 1, 0, -1, 0, 1, 0, 1]]
+        self.open_wait_data(offcpu=records, wakeups=[[1, 130000, 0, 0, 1, 0], [1, 430000, 0, 0, 1, 1]],
+                            wake_ready=[[180000, 0, 0]])
+        self.page.mouse.click(*self.wait_point_at(240000))
+        self.page.get_by_text('Wakeup → resume · 120.0 us', exact=True).wait_for()
+        self.page.locator('.an-wait-shortcuts [data-waker-off="0"]').press('Enter')
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 1)
+        self.assertTrue(self.page.get_by_role('button', name='Back to wakee:', exact=False).is_visible())
+        self.page.keyboard.press('Enter')
+        self.page.get_by_text('Wakeup → resume · 120.0 us', exact=True).wait_for()
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
+        self.page.locator('tr[data-wait="0"] [data-waker-off]').click()
+        self.page.locator('[data-wakee-off="1"]').click()
+        self.assertEqual(self.page.locator('.an-wait-phase').count(), 0)
+        self.assertEqual(self.page.locator('tr[data-wait="1"] .an-site-btn').get_attribute('aria-current'), 'location')
+
+    def test_wait_chain_wakeup_without_slice_shows_request_and_return_link(self):
+        records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1]]
+        self.open_wait_data(offcpu=records, wakeups=[[1, 130000, 0, 0, -1, 0]])
+        self.page.locator('.an-wait-shortcuts [data-waker-off]').click()
+        self.page.get_by_text('No function slice was recorded at the wake request.').wait_for()
+        self.page.locator('.tl-wait-playhead').wait_for(state='visible')
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
+        self.page.get_by_role('button', name='Back to wakee:', exact=False).click()
+        self.assertEqual(self.page.locator('tr[data-wait="0"] .an-site-btn').get_attribute('aria-current'), 'location')
+
     def test_wait_chain_selects_measured_phase_and_exports_readiness_separately(self):
         for requests, readiness, waker, latency in (
                 ([[1, 130000, 0, 0, -1, 0]], [[180000, 0, 0]], '2', '120000'),
@@ -4543,19 +4600,19 @@ class BrowserSmokeTest(unittest.TestCase):
         self.page.locator('.an-wait-hint summary').press('Enter')
         self.assertTrue(self.page.locator('.an-wait-hint details').evaluate('(node) => node.open'))
         self.assertIn('Overhead', self.page.locator('.an-wait-hint').inner_text())
-        self.page.locator('tr[data-wait="1"] button').press('Enter')
+        self.page.locator('tr[data-wait="1"] .an-site-btn').press('Enter')
         self.assertTrue(self.page.locator('.tl-detail-title').inner_text().startswith('Wait chain'))
         start, end = self.ev("fgView('timeline').probe().view()")
         self.assertLessEqual(start, 6000)
         self.assertGreaterEqual(end, 7000)
-        self.page.locator('tr[data-wait="2"] button').press('Space')
+        self.page.locator('tr[data-wait="2"] .an-site-btn').press('Space')
         self.assertTrue(self.page.locator('.tl-detail.show').is_visible())
 
     def test_wait_chain_jump_reveals_deep_row_and_keeps_its_outline(self):
         records = [[0, 100000, 120000, 0, 0, -1, 0, 0, 0, 1],
                    [1, 80000, 90000, 120, 0, -1, 1, 1, 0, -1]]
         self.open_wait_data(offcpu=records, wakeups=[[1, 110000, 0, 0, -1, 0]])
-        target = self.page.locator('tr[data-wait="1"] button')
+        target = self.page.locator('tr[data-wait="1"] .an-site-btn')
         target.press('Enter')
         point = self.ev("""() => {
             const probe = fgView('timeline').probe();
@@ -4595,7 +4652,7 @@ class BrowserSmokeTest(unittest.TestCase):
         records = [[0, 100000, 120000, 1, 0, -1, 1, 1, 0, 1],
                    [1, 80000, 90000, 1, 0, -1, 0, 0, 0, -1]]
         self.open_wait_data(offcpu=records, wakeups=[[1, 110000, 0, 0, -1, 0]])
-        target = self.page.locator('tr[data-wait="1"] button')
+        target = self.page.locator('tr[data-wait="1"] .an-site-btn')
         view = self.ev("fgView('timeline').probe().view()")
         helpers.click_timeline_tool(self.page, '[data-ov=off]')
         target.press('Enter')
@@ -4618,7 +4675,7 @@ class BrowserSmokeTest(unittest.TestCase):
         previous = self.page.get_by_role('button', name='Previous page of waits')
         current = self.page.locator('.an-wait-table [aria-current=location]')
         next_page.press('Enter')
-        target = self.page.locator('tr[data-wait="124"] button')
+        target = self.page.locator('tr[data-wait="124"] .an-site-btn')
         target.press('Enter')
         self.assertEqual(target.get_attribute('aria-current'), 'location')
         view = self.ev("fgView('timeline').probe().view()")
@@ -4851,12 +4908,12 @@ class BrowserSmokeTest(unittest.TestCase):
                     else:
                         self.assertFalse(toggle.is_visible())
                         self.assertLessEqual(self.ev("document.querySelector('tr[data-wait]').offsetHeight"), 48)
-                        self.assertGreaterEqual(self.ev("document.querySelector('tr[data-wait] button').offsetWidth"), 140)
+                        self.assertGreaterEqual(self.ev("document.querySelector('tr[data-wait] .an-site-btn').offsetWidth"), 140)
                     if width <= 640 or height <= 600:
                         self.assertEqual(bounds['top'], 'auto')
                     self.assert_detail_table_headers()
                     self.assertFalse(self.page.locator('.an-wait-hint details').evaluate('(node) => node.open'))
-                    self.page.locator('tr[data-wait="2"] button').press('Enter')
+                    self.page.locator('tr[data-wait="2"] .an-site-btn').press('Enter')
                     self.assertTrue(self.page.locator('.tl-detail.show').is_visible())
         self.page.locator('.an-wait-head .tl-close').click()
         self.assertFalse(self.page.locator('.tl-detail').is_visible())
