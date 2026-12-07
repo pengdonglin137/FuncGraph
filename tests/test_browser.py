@@ -2148,6 +2148,14 @@ class BrowserSmokeTest(unittest.TestCase):
                     bounds = icon.bounding_box()
                     clip = dict(x=max(0, bounds['x'] - 5), y=max(0, bounds['y'] - 5),
                                 width=bounds['width'] + 10, height=bounds['height'] + 10)
+
+                    def capture_outline():
+                        visible = self.page.screenshot(clip=clip, animations='disabled')
+                        hidden = self.page.add_style_tag(content='.fold-icon:focus-visible {outline-color:transparent}')
+                        background = self.page.screenshot(clip=clip, animations='disabled')
+                        hidden.evaluate('style => style.remove()')
+                        return [base64.b64encode(frame).decode() for frame in (visible, background)]
+
                     geometry = """() => ({pageWidth:document.documentElement.scrollWidth, pageHeight:document.documentElement.scrollHeight,
                         textWidth:document.getElementById('textViewport').scrollWidth,
                         rows:Array.from(document.querySelectorAll('#content .line-container'), row => {
@@ -2155,7 +2163,7 @@ class BrowserSmokeTest(unittest.TestCase):
                             return [row.id, rect.x, rect.y, rect.width, rect.height, row.scrollWidth];
                         })})"""
                     before_geometry = self.ev(geometry)
-                    before_pixels = self.page.screenshot(clip=clip)
+                    before_pixels = capture_outline()
                     hit_targets = """bounds => [bounds.y + 1, bounds.y + bounds.height - 1].map(top => {
                         const hit = document.elementFromPoint(bounds.x + bounds.width / 2, top);
                         return hit?.closest('.line-container')?.id;
@@ -2164,13 +2172,13 @@ class BrowserSmokeTest(unittest.TestCase):
                     baseline.evaluate('style => style.remove()')
                     self.ev('async () => {await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame)}')
                     self.assertEqual(self.ev(geometry), before_geometry)
-                    after_pixels = self.page.screenshot(clip=clip)
+                    after_pixels = capture_outline()
                     images = [before_pixels, after_pixels]
                     if row_id == 'L513':
                         wider_focus = self.page.add_style_tag(content='.fold-icon:focus-visible {outline-offset:4px}')
-                        images.append(self.page.screenshot(clip=clip))
+                        images.append(capture_outline())
                         clipped = self.page.add_style_tag(content='.text-chunk {overflow-clip-margin:0px}')
-                        images.append(self.page.screenshot(clip=clip))
+                        images.append(capture_outline())
                         clipped.evaluate('style => style.remove()')
                         wider_focus.evaluate('style => style.remove()')
                     outline_color = icon.evaluate("control => getComputedStyle(control).outlineColor.match(/[0-9.]+/g).slice(0, 3).map(Number)")
@@ -2181,19 +2189,24 @@ class BrowserSmokeTest(unittest.TestCase):
                             const canvas = document.createElement('canvas');
                             canvas.width = image.width; canvas.height = image.height;
                             const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
-                            const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-                            const result = {count:0, left:canvas.width, top:canvas.height, right:0, bottom:0};
+                            return {pixels: context.getImageData(0, 0, canvas.width, canvas.height).data,
+                                    width: canvas.width, height: canvas.height};
+                        };
+                        const outline = async ([visible, hidden]) => {
+                            const [{pixels, width, height}, {pixels:background}] = await Promise.all([visible, hidden].map(decode));
+                            const result = {count:0, left:width, top:height, right:0, bottom:0};
                             for (let index = 0; index < pixels.length; index += 4) {
-                                const column = index / 4 % canvas.width, row = Math.floor(index / 4 / canvas.width);
-                                if (Math.abs(column - canvas.width / 2) <= 3) continue;
+                                const column = index / 4 % width, row = Math.floor(index / 4 / width);
+                                if (Math.abs(column - width / 2) <= 3) continue;
                                 if (!color.every((channel, offset) => Math.abs(pixels[index + offset] - channel) <= 24)) continue;
+                                if (color.every((_, offset) => pixels[index + offset] === background[index + offset])) continue;
                                 result.count++; result.left = Math.min(result.left, column); result.right = Math.max(result.right, column);
                                 result.top = Math.min(result.top, row); result.bottom = Math.max(result.bottom, row);
                             }
                             return result;
                         };
-                        return Promise.all(images.map(decode));
-                    }""", dict(images=[base64.b64encode(image).decode() for image in images], color=outline_color))
+                        return Promise.all(images.map(outline));
+                    }""", dict(images=images, color=outline_color))
                     self.assertGreater(outlines[0]['count'], 20)
                     self.assertGreaterEqual(outlines[1]['count'], outlines[0]['count'] * 0.95, outlines)
                     for edge in ['left', 'top']:

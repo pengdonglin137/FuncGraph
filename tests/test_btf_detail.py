@@ -1187,14 +1187,19 @@ class BtfDetailBrowserTest(unittest.TestCase):
         self.assertGreaterEqual(actions['height'], 44)
         navigation = pane.get_by_role('group', name='Recorded call navigation')
         self.assertEqual(navigation.get_by_role('button', name='First recorded child', exact=False).inner_text(), '↓ Child')
-        buttons = navigation.get_by_role('button').evaluate_all('''buttons => buttons.map(button => {
+        buttons = navigation.locator('[data-call-nav]').evaluate_all('''buttons => buttons.map(button => {
             const rect = button.getBoundingClientRect();
             return [rect.top, rect.height];
         })''')
         self.assertEqual(len(buttons), 4)
         self.assertEqual(len({top for top, height in buttons}), 1)
         self.assertTrue(all(height >= 44 for top, height in buttons))
-        self.assertLessEqual(navigation.bounding_box()['height'], 54)
+        zoom = navigation.get_by_role('button', name='Zoom to the selected slice', exact=True).bounding_box()
+        self.assertGreaterEqual(zoom['height'], 44)
+        bounds = navigation.bounding_box()
+        self.assertGreaterEqual(zoom['x'], bounds['x'])
+        self.assertLessEqual(zoom['x'] + zoom['width'], bounds['x'] + bounds['width'])
+        self.assertLessEqual(bounds['height'], max(buttons[0][1], zoom['y'] + zoom['height'] - buttons[0][0]) + 10)
 
         for selector in ('.tl-arguments .tl-enum', '[data-recorded-field=return] .tl-enum'):
             target = pane.locator(selector)

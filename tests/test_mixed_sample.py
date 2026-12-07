@@ -1370,7 +1370,8 @@ class MixedSampleBrowserTest(unittest.TestCase):
                    if 'diff -u timed.csv from-timestamps.csv' in block]
         with tempfile.TemporaryDirectory(prefix='fg-duration-evidence-docs-') as directory:
             converter = shlex.join([sys.executable, str(ROOT / 'funcgraph.py')])
-            result = subprocess.run(['bash', '-eu', '-c', recipe.replace('funcgraph ', converter + ' ', 1)],
+            command = 'funcgraph() { ' + converter + ' "$@"; }\n' + recipe
+            result = subprocess.run(['bash', '-eu', '-c', command],
                                     cwd=directory, text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             report = Path(directory) / 'build/export-timing/from-timestamps.html'
@@ -2021,7 +2022,7 @@ class MixedSampleBrowserTest(unittest.TestCase):
                     page.get_by_role('link', name='用 KernelShark 打开', exact=True).click()
                     page.wait_for_url(base + '#desktop')
                     self.assertTrue(page.get_by_role('heading', name='在 KernelShark 中打开 trace-cmd 记录').is_visible())
-                    check_doc_link('检查是否自带 Qt',
+                    check_doc_link('核对是否自带 Qt',
                                    '/blob/master/integrations/kernelshark/preview-guide.md#检查手头的包是否自带-qt')
                     self.assertEqual(shlex.split(page.locator('#desktop pre').inner_text()),
                                      ['./start', '--no-preset', '--', '/path/to/trace.dat'])

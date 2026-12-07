@@ -389,15 +389,19 @@ class DetailActionsBrowserTest(unittest.TestCase):
                 self.assertEqual(divider.get_attribute('aria-orientation'), 'vertical')
                 nav = self.page.get_by_role('group', name='Recorded call navigation')
                 parent = nav.get_by_role('button', name='Recorded parent (↑): main')
+                zoom = nav.get_by_role('button', name='Zoom to the selected slice', exact=True)
+                self.assertEqual(zoom.count(), 1)
                 for key in ('Home', 'Enter', 'End', 'Home'):
                     divider.press(key)
                     bounds = nav.bounding_box()
-                    buttons = nav.get_by_role('button').all()
-                    self.assertEqual(len(buttons), 4)
+                    buttons = nav.locator('[data-call-nav]').all()
+                    self.assertEqual([button.get_attribute('data-call-nav') for button in buttons],
+                                     ['parent', 'child', 'previous', 'next'])
                     first = buttons[0].bounding_box()
-                    for button in buttons:
+                    for button in [*buttons, zoom]:
                         box = button.bounding_box()
-                        self.assertAlmostEqual(box['y'], first['y'], delta=1)
+                        if button is not zoom:
+                            self.assertAlmostEqual(box['y'], first['y'], delta=1)
                         self.assertGreaterEqual(box['height'], 44)
                         self.assertGreaterEqual(box['width'], 44)
                         self.assertGreaterEqual(box['x'], bounds['x'])
@@ -413,10 +417,12 @@ class DetailActionsBrowserTest(unittest.TestCase):
     def test_narrow_portrait_call_navigation_uses_one_row_and_wraps_larger_text(self):
         nav_geometry = '''nav => {
             const bounds = nav.getBoundingClientRect();
-            const buttons = Array.from(nav.querySelectorAll('button'), button => button.getBoundingClientRect());
-            return {rows: new Set(buttons.map(button => Math.round(button.top))).size,
-                targets: buttons.every(button => button.width >= 44 && button.height >= 44),
-                fits: buttons.every(button => button.left >= bounds.left && button.right <= bounds.right) &&
+            const buttons = Array.from(nav.querySelectorAll('button'));
+            const targets = buttons.map(button => button.getBoundingClientRect());
+            const directions = buttons.filter(button => button.hasAttribute('data-call-nav'));
+            return {rows: new Set(directions.map(button => Math.round(button.getBoundingClientRect().top))).size,
+                targets: targets.every(button => button.width >= 44 && button.height >= 44),
+                fits: targets.every(button => button.left >= bounds.left && button.right <= bounds.right) &&
                     nav.scrollWidth <= nav.clientWidth + 1};
         }'''
         for (mode, theme), (width, height) in product(
@@ -424,7 +430,8 @@ class DetailActionsBrowserTest(unittest.TestCase):
             with self.subTest(mode=mode, theme=theme, width=width, height=height):
                 self.open(kind='user', mode=mode, width=width, height=height, theme=theme, touch=True)
                 nav = self.page.get_by_role('group', name='Recorded call navigation')
-                self.assertEqual(nav.get_by_role('button').count(), 4)
+                self.assertEqual(nav.locator('[data-call-nav]').count(), 4)
+                self.assertEqual(nav.get_by_role('button', name='Zoom to the selected slice', exact=True).count(), 1)
                 self.assertEqual(nav.evaluate(nav_geometry), dict(rows=1, targets=True, fits=True))
                 self.page.get_by_role('button', name='Expand details into the chart area').tap()
                 self.assertEqual(nav.evaluate(nav_geometry), dict(rows=1, targets=True, fits=True))
