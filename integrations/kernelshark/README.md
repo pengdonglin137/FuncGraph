@@ -683,6 +683,8 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 
 直接选中发起侧切片，在详情标题栏打开 **Wake requests**，按目标 PID 和时间选择对应的 `sched_waking`。请求较多时，选 **More requests in Context & Timing**，再用 **Next requests** / **Previous requests** 翻页，不需要到 Events 手动查找。未归因的 IRQ 不会算作任务发起，某页没有任务请求时仍可继续翻页。**Back to wake call** 恢复原切片、页签和请求所在页。 / Select the waker slice and use **Wake requests** in the details header to open the matching wait by target PID and timestamp. For longer lists, choose **More requests in Context & Timing** and page through the list without searching Events. Unattributed IRQ requests are excluded; a page without task requests can still offer a next page. **Back to wake call** restores the original call, tab, and request page.
 
+在 **Context & Timing → Wake requests** 中，每条请求旁的 **Open in Events** 会打开准确的原始 `sched_waking` 行，即使没有匹配的等待也能使用。这不会移动时间轴或 A/B 标记；选择 **Back to Selection Details** 可回到原请求页。 / In **Context & Timing → Wake requests**, use **Open in Events** next to a request to open its exact `sched_waking` row, even if no wait matches. This leaves the timeline and A/B markers unchanged. **Back to Selection Details** restores the original request page.
+
 右击单个函数切片或等待段，可显式打开 **Selection Details**（即使详情区已收起），或选择 **Fit this interval** 放大该段。用 **Original events** 直接跳到记录中的入口、返回或调度事件；缺失的事件不会出现在菜单中。函数切片还可复制全名。打开菜单本身不改变选择或 A/B 标记。
 
 Right-click an individual slice to explicitly open **Selection Details**, fit the interval, or jump to a recorded event via **Original events**. Function slices also let you copy the full name. Opening the menu does not select the slice or move A/B markers.

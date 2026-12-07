@@ -30496,6 +30496,18 @@ void verifyPagedWakeRequests(KsMainWindow &window)
     window.markEntry(afterCall, DualMarkerState::B);
     const auto *histo = window.graphPtr()->glPtr()->model()->histo();
     const auto bounds = std::make_pair(histo->min, histo->max);
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+    auto *backFromRequestEvent = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(backFromRequestEvent, "missing Events return control");
+    clickTraceLink(context, QStringLiteral("trace-event:%1").arg(last));
+    waitFor([&] { return window.viewPtr()->isVisible() && window.viewPtr()->originalSelectedRow() == last &&
+                         backFromRequestEvent->isVisible(); }, "the binary request did not open its exact original event");
+    require(bounds == std::make_pair(histo->min, histo->max) && window.traceMarkers()->markerAPos() == beforeCall &&
+            window.traceMarkers()->markerBPos() == afterCall, "viewing the original binary request changed the viewport or markers");
+    backFromRequestEvent->click();
+    waitFor([&] { return context->isVisible() && context->toPlainText().contains(QStringLiteral("Page 3")); },
+            "returning from the binary request event did not restore the request page");
+#endif
     context->setMaximumHeight(2 * (context->fontMetrics().lineSpacing() + context->frameWidth()));
     QApplication::processEvents();
     const int scroll = clickTraceLink(context, QStringLiteral("trace-wake-wait:%1").arg(last));

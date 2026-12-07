@@ -5437,12 +5437,17 @@ public:
             text->verticalScrollBar()->setValue(scroll);
         });
         connect(context, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) {
-            if (!showingWait && link.scheme() == QStringLiteral("trace-wake-page")) {
+            const auto scheme = link.scheme();
+            if (!showingWait && scheme == QStringLiteral("trace-wake-page")) {
                 changeWakeRequestPage(link.path() == QStringLiteral("1"));
-            } else if (!showingWait && link.scheme() == QStringLiteral("trace-wake-wait")) {
+            } else if (!showingWait && (scheme == QStringLiteral("trace-wake-wait") || scheme == QStringLiteral("trace-event"))) {
                 bool valid = false;
                 const auto row = link.path().toLongLong(&valid);
-                if (valid)
+                if (!valid)
+                    return;
+                if (scheme == QStringLiteral("trace-event"))
+                    goTo(row);
+                else
                     this->inspectWakeWait(row);
             } else {
                 followFrame(link, context);
@@ -6184,8 +6189,9 @@ private:
         QString wakeHtml;
         auto **rows = window->traceDataStore()->rows();
         for (const auto &[row, target] : page.rows) {
-            wakeHtml += detailRow(traceTimestamp(rows[row]->ts), QStringLiteral("Inspect wait · PID %1").arg(target),
-                                  false, 40, false, row, "trace-wake-wait");
+            const auto waitLink = detailLink(QStringLiteral("Inspect wait · PID %1").arg(target), row, "trace-wake-wait");
+            const auto eventLink = detailLink(QStringLiteral("Open in Events"), row, "trace-event");
+            wakeHtml += detailHtmlRow(traceTimestamp(rows[row]->ts), waitLink + QStringLiteral("&nbsp; · ") + eventLink, 40, false);
         }
         if (paged) {
             QString controls;
@@ -7357,6 +7363,19 @@ private:
     }
 
     static QString duration(double ns) { return QStringLiteral("%1 µs").arg(ns / 1000, 0, 'f', 3); }
+    QString detailLink(const QString &contents, ssize_t row, const char *scheme) const
+    {
+        return QStringLiteral("<a style='color:%1' href='%2:%3'>%4</a>")
+            .arg(text->palette().color(QPalette::Link).name(), QString::fromLatin1(scheme)).arg(row).arg(contents);
+    }
+
+    QString detailHtmlRow(const QString &label, const QString &contents, int labelWidth, bool shaded) const
+    {
+        const auto bg = shaded ? QStringLiteral(" bgcolor='%1'").arg(text->palette().color(QPalette::AlternateBase).name()) : QString();
+        return QStringLiteral("<tr><td width='%1%' valign='top'%2>%3</td><td%2>%4</td></tr>")
+            .arg(labelWidth).arg(bg, label.toHtmlEscaped(), contents);
+    }
+
     QString detailRow(const QString &label, const QString &value, bool code = false, int labelWidth = 40,
                       bool shaded = false, ssize_t callLink = -1, const char *linkScheme = "trace-call") const
     {
@@ -7366,11 +7385,8 @@ private:
         else if (code)
             contents = QStringLiteral("<tt>%1</tt>").arg(contents);
         if (callLink >= 0 && !value.isEmpty())
-            contents = QStringLiteral("<a style='color:%1' href='%2:%3'>%4</a>")
-                .arg(text->palette().color(QPalette::Link).name(), QString::fromLatin1(linkScheme)).arg(callLink).arg(contents);
-        const auto bg = shaded ? QStringLiteral(" bgcolor='%1'").arg(text->palette().color(QPalette::AlternateBase).name()) : QString();
-        return QStringLiteral("<tr><td width='%1%' valign='top'%2>%3</td><td%2>%4</td></tr>")
-            .arg(labelWidth).arg(bg, label.toHtmlEscaped(), contents);
+            contents = detailLink(contents, callLink, linkScheme);
+        return detailHtmlRow(label, contents, labelWidth, shaded);
     }
 
     static bool isSourceUrl(const QUrl &url)

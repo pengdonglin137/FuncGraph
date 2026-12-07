@@ -1049,9 +1049,20 @@ done
         }
     };
     require(timing->toHtml().count(QStringLiteral("trace-wake-wait:")) == 16, "first page lost requests");
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+    auto *backFromRequestEvent = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(backFromRequestEvent, "missing Events return control");
+    followWakeLink(QStringLiteral("Open in Events"), QStringLiteral("trace-event:2"));
+    waitFor([&] { return viewer->isVisible() && viewer->originalSelectedRow() == 2 && backFromRequestEvent->isVisible(); },
+            "the text request without a matching wait did not open its exact original event");
+    backFromRequestEvent->click();
+    waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Page 1")); },
+            "returning from the unmatched text request event did not restore the first page");
+#endif
     followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
     require(timing->toPlainText().contains(QStringLiteral("No task-attributed requests on this page.")) &&
-            !timing->toHtml().contains(QStringLiteral("trace-wake-wait:")), "IRQ-only page incorrectly attributed a request");
+            !timing->toHtml().contains(QStringLiteral("trace-wake-wait:")) &&
+            !timing->toHtml().contains(QStringLiteral("trace-event:")), "IRQ-only page incorrectly attributed a request");
     followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
     require(timing->toPlainText().contains(QStringLiteral("Page 3")) &&
             timing->toHtml().count(QStringLiteral("trace-wake-wait:")) == 1 &&
@@ -1059,6 +1070,16 @@ done
     window.markEntry(ssize_t(0), DualMarkerState::A);
     window.markEntry(ssize_t(85), DualMarkerState::B);
     const auto denseBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+    followWakeLink(QStringLiteral("Open in Events"), QStringLiteral("trace-event:82"));
+    waitFor([&] { return viewer->isVisible() && viewer->originalSelectedRow() == 82 && backFromRequestEvent->isVisible(); },
+            "the text request did not open its exact original event");
+    require(std::make_pair(wakeHisto->min, wakeHisto->max) == denseBounds && window.traceMarkers()->markerAPos() == 0 &&
+            window.traceMarkers()->markerBPos() == 85, "viewing the original text request changed the viewport or markers");
+    backFromRequestEvent->click();
+    waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Page 3")); },
+            "returning from the text request event did not restore the request page");
+#endif
     followWakeLink(QStringLiteral("Inspect wait · PID 190"), QStringLiteral("trace-wake-wait:82"));
     waitFor([&] { return waitDetails->isVisible() && badge->text() == QStringLiteral("Blocked") &&
                          backToWait->accessibleName() == QStringLiteral("Back to wake call"); },
