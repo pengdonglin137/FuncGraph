@@ -8,7 +8,7 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KERNELSHARK_PAYLOAD = os.path.join(PROJECT_DIR, 'fglib', '_native', 'kernelshark')
 
 
-APP_VERSION = "0.9.14"    # 应用版本号（语义化版本：主.次.修订）
+APP_VERSION = "0.9.15"    # 应用版本号（语义化版本：主.次.修订）
 
 
 APP_AUTHOR = "@dolinux"  # 作者信息

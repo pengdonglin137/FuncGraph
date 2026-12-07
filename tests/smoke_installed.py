@@ -7,7 +7,6 @@ import platform
 import queue
 import re
 import runpy
-import shlex
 import shutil
 import subprocess
 import sys
@@ -360,15 +359,19 @@ class InstalledPackageTest(unittest.TestCase):
         recipes = []
         for readme in readmes:
             self.assertIn(f']({download_url})', readme)
-            self.assertIn(f'curl -fL -o sample_io.txt {download_url}', readme)
-            recipe, = re.findall(r'^fgreport .* -o sample-report\.html .*$', readme, re.M)
+            recipe, = (block for block in re.findall(r'^```bash\n(.*?)^```', readme, re.M | re.S)
+                       if 'funcgraph-sample.XXXXXX' in block)
+            self.assertIn(download_url, recipe)
             recipes.append(recipe)
         self.assertEqual(*recipes)
-        recipe = recipes[0]
-        launcher, *args = shlex.split(recipe)
-        shutil.copyfile(ROOT / 'samples/sample_io.txt', Path(self.tmp.name, 'sample_io.txt'))
-        self.run_command(self.executable(launcher), *args)
-        report = Path(self.tmp.name, 'sample-report.html').read_text(encoding='utf-8')
+        work = Path(self.tmp.name)
+        shutil.copyfile(ROOT / 'samples/sample_io.txt', work / 'sample_io.txt')
+        self.env['PATH'] = sysconfig.get_path('scripts') + os.pathsep + os.defpath
+        output = self.run_command('bash', '-c', recipes[0])
+        run, = work.glob('funcgraph-sample.*')
+        report_path = run / 'sample-report.html'
+        self.assertIn(f'Report: {report_path}', output)
+        report = report_path.read_text(encoding='utf-8')
         model = json.loads(re.search(r'<script[^>]+id="tlData"[^>]*>(.*?)</script>', report, re.S).group(1))
         names = [model['strings'][index] for index in model['cols']['name']]
         self.assertEqual(names.count('__x64_sys_sendto'), 1)

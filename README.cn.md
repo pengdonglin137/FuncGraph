@@ -29,7 +29,7 @@
 - **录用户态或混合模式，或读取 uftrace 采集目录：** 在运行 uftrace 的机器上执行 `uname -sm`，确认是 Linux，再按架构选 `linux_x86_64.whl` 或 `linux_aarch64.whl`。两者都内置补丁版 uftrace；只分析导出的 JSONL 不需要它。
 - **将 trace-cmd 的 `.dat` 转为 HTML：** 不需要装桌面。可用[兼容的包内解码器](docs/raw-input.cn.md#可选依赖)，或用通用 wheel 加本机解码库。Ubuntu 22.04 遇到 `GLIBC_… not found` 时，见[本机转换步骤](docs/raw-input.cn.md#在-ubuntu-2204-上不启动桌面转-html)。
 
-**只想用 KernelShark？** 跳过 wheel 安装，直接用[独立桌面包](#试用-kernelshark-桌面包)。如果手头已有 wheel，先[核对它是否包含桌面程序](integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容)，再决定是否用 `fgreport kernelshark` 启动。
+**想用 KernelShark？** 从 v0.9.15 起，发布的 Linux x86_64 wheel 自带桌面程序和 Qt。安装后运行 `fgreport kernelshark trace.dat`。也可跳过 wheel 安装，直接用[独立桌面包](#试用-kernelshark-桌面包)。通用和 ARM64 wheel 不含桌面程序；旧版或本地构建的 wheel 可[核对包内内容](integrations/kernelshark/README.md#check-which-wheel-you-have--核对-wheel-内容)。
 
 在 wheel 下载目录中，用 Bash 和虚拟环境安装，不需要 `sudo`。以下以通用 wheel 为例；将 `<version>` 换成下载文件的版本号，选了平台 wheel 则用它的完整文件名。如果 `$HOME` 路径含空格，将 `venv` 改为可写的无空格绝对路径，以免 `fgreport` 无法直接启动：
 
@@ -75,7 +75,7 @@ python3 -m venv "$venv" &&
 
 在**打开记录的机器**上运行 `uname -sm`；如果采集机和分析机不同，以分析机为准。若输出 `Linux x86_64`，[下载独立桌面包](https://github.com/pengdonglin137/FuncGraph/releases/latest/download/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz)（`FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`）。打开内置示例不用安装 wheel、检出仓库、编译或申请采集权限。需要校验和或其他版本，可到 [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases) 选取对应附件，并[校验下载](integrations/kernelshark/preview-guide.md#校验桌面包下载)。
 
-请核对下载版本的要求。**v0.9.14 桌面包面向 Ubuntu 24.04 x86_64，需要系统 Qt，不能在 Ubuntu 22.04 上运行。** 可移植构建面向这两个 Ubuntu 版本，开窗仍需要 Python 3 和兼容的图形环境。可[检查手头的包是否自带 Qt](integrations/kernelshark/preview-guide.md#检查手头的包是否自带-qt)；不能运行桌面程序时，可[改用浏览器报告](#已有记录直接生成报告)。
+**v0.9.15 桌面包面向 Ubuntu 22.04/24.04 x86_64，自带 Qt，无需另装 KernelShark 或 `trace-cmd`。** 开窗仍需 Python 3 和支持 OpenGL 的 X11/XWayland 环境。旧版同名包的要求不同，请[检查手头的包是否自带 Qt](integrations/kernelshark/preview-guide.md#检查手头的包是否自带-qt)。不能开窗时，可[改用浏览器报告](#已有记录直接生成报告)。
 
 在下载目录运行。升级或重试时，把 `install_dir` 改成尚不存在的目录名，不要覆盖已经解压的版本：
 
