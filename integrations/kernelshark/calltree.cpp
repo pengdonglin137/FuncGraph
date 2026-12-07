@@ -501,6 +501,51 @@ bool supportsEventCounts(kshark_data_stream *stream)
     return stream && kshark_is_tep(stream);
 }
 
+#ifdef KS_HAS_TASK_TRACK_EXTENSION
+struct TextTraceClock {
+    QString label, crossCpuWarning;
+};
+
+TextTraceClock recordedTextClock([[maybe_unused]] int streamId)
+{
+#ifdef KS_HAS_FTRACE_TEXT_CLOCK
+    kshark_context *context = nullptr;
+    auto *stream = kshark_instance(&context) ? kshark_get_data_stream(context, streamId) : nullptr;
+    if (kshark_is_ftrace_text(stream)) {
+        bool conflicting = false;
+        const auto *clock = kshark_text_trace_clock(stream, &conflicting);
+        if (conflicting)
+            return {QStringLiteral("conflicting headers"), QStringLiteral("Conflicting trace clock headers make cross-CPU timestamp differences unverified.")};
+        if (!clock)
+            return {QStringLiteral("not declared in text"), {}};
+        if (strcmp(clock, "local") == 0)
+            return {QStringLiteral("local"), QStringLiteral("The local trace clock may not be synchronized across CPUs.")};
+        return {QString::fromLatin1(clock), {}};
+    }
+#endif
+    return {};
+}
+
+QStringList unpositionedTextLoss([[maybe_unused]] int streamId)
+{
+    QStringList warnings;
+#ifdef KS_HAS_FTRACE_TEXT_LOSS_SUMMARY
+    kshark_context *context = nullptr;
+    auto *stream = kshark_instance(&context) ? kshark_get_data_stream(context, streamId) : nullptr;
+    kshark_text_loss_summary loss{};
+    if (kshark_text_read_loss_summary(stream, &loss)) {
+        if (loss.buffer_overwrites)
+            warnings << QStringLiteral("Ring buffer overwrites reported by the recording header: at least %1. Their position is unknown.")
+                .arg(qulonglong(loss.buffer_overwrites));
+        if (loss.unplaced_markers)
+            warnings << QStringLiteral("Unplaced loss markers: %1 across %2 CPU(s). No later timestamped record on those CPUs.")
+                .arg(qulonglong(loss.unplaced_markers)).arg(qulonglong(loss.unplaced_cpus));
+    }
+#endif
+    return warnings;
+}
+#endif
+
 StreamEvents streamEvents(kshark_context *context, int id)
 {
     StreamEvents result;
@@ -6121,6 +6166,7 @@ private:
                   call->contextInferred ? QStringLiteral("Inferred from the text's call stack, IRQ markers, or function names")
                                         : QStringLiteral("Execution context"));
         elapsedMetric->setText(elapsed);
+        elapsedMetric->setToolTip({});
         setTaskMetric(taskLabel, QStringLiteral("%1 · S%2").arg(entry->pid).arg(entry->stream_id));
         cpuMetric->setText(entry->cpu == returned->cpu ? QString::number(entry->cpu)
             : QStringLiteral("%1 → %2").arg(entry->cpu).arg(returned->cpu));
@@ -6307,12 +6353,24 @@ private:
         auto **rows = window->traceDataStore()->rows();
         const auto *out = rows[wait.out], *in = rows[wait.in];
         const auto *wake = wait.wake >= 0 ? rows[wait.wake] : nullptr;
+        const auto clock = recordedTextClock(out->stream_id);
+        const auto unverified = [&](const kshark_entry *first, const kshark_entry *last) {
+            return !clock.crossCpuWarning.isEmpty() && first->cpu != last->cpu;
+        };
+        const auto displayTime = [&](const kshark_entry *first, const kshark_entry *last) {
+            return unverified(first, last) ? QStringLiteral("Unverified") : duration(double(last->ts - first->ts));
+        };
+        const auto timingNote = [&](const kshark_entry *first, const kshark_entry *last) {
+            return unverified(first, last) ? clock.crossCpuWarning + QStringLiteral(" Difference in printed timestamps: %1.")
+                .arg(duration(double(last->ts - first->ts))) : QString();
+        };
         const bool blocked = wait.state == Blocked;
         const auto state = waitStateName(wait.state);
         const QColor beforeColor(blocked ? "#9aa3ad" : "#f2c14e"), afterColor("#a6ccad");
         title->setHeading(QStringLiteral("Off-CPU"));
         title->setToolTip(QStringLiteral("Off-CPU interval"));
-        elapsedMetric->setText(duration(double(in->ts - out->ts)));
+        elapsedMetric->setText(displayTime(out, in));
+        elapsedMetric->setToolTip(timingNote(out, in));
         setTaskMetric(taskLabel);
         cpuMetric->setText(out->cpu == in->cpu ? QString::number(out->cpu)
             : QStringLiteral("%1 → %2").arg(out->cpu).arg(in->cpu));
@@ -6329,6 +6387,9 @@ private:
         analyzeButton->show();
 
         auto facts = detailRow(QStringLiteral("State at switch-out"), state);
+        if (unverified(out, in) || (wake && (unverified(out, wake) || unverified(wake, in))) ||
+            (wait.waking >= 0 && unverified(rows[wait.waking], wake ? wake : in)))
+            facts += detailRow(QStringLiteral("Trace clock"), clock.crossCpuWarning);
         if (blocked) {
             facts += detailRow(QStringLiteral("Blocked at"), wait.where, true) +
                 detailRow(QStringLiteral("I/O wait"), wait.ioWait < 0 ? QStringLiteral("Unknown")
@@ -6346,17 +6407,22 @@ private:
             facts += detailRow(QStringLiteral("Call at wake request"), QStringLiteral("Find enclosing call"),
                                false, 40, false, links.wakeRequest, "trace-wake-call");
         if (wake) {
-            const auto before = duration(double(wake->ts - out->ts));
-            const auto after = duration(double(in->ts - wake->ts));
+            const auto before = displayTime(out, wake);
+            const auto after = displayTime(wake, in);
             const auto beforeLabel = QStringLiteral("Switch-out → wake-up");
             const auto afterLabel = QStringLiteral("Wake-up → switch-in");
-            const auto setupPhase = [](QPushButton *button, const QString &label, const QString &edge, const QString &length) {
+            const auto setupPhase = [](QPushButton *button, const QString &label, const QString &edge,
+                                       const QString &length, const QString &note) {
                 button->setText(QStringLiteral("%1 · %2").arg(label, length));
-                button->setToolTip(QStringLiteral("Inspect %1 (%2)").arg(edge, length));
+                auto tooltip = QStringLiteral("Inspect %1 (%2)").arg(edge, length);
+                if (!note.isEmpty())
+                    tooltip += QLatin1Char('\n') + note;
+                button->setToolTip(tooltip);
                 button->setAccessibleName(QStringLiteral("%1: %2").arg(edge, length));
             };
-            setupPhase(beforeWake, state, beforeLabel, before);
-            setupPhase(afterWake, QStringLiteral("Woken"), afterLabel, after);
+            setupPhase(beforeWake, state, beforeLabel, before, timingNote(out, wake));
+            setupPhase(afterWake, QStringLiteral("Woken"), afterLabel, after, timingNote(wake, in));
+            waitPhases->setVisible(!unverified(out, wake) && !unverified(wake, in));
             phaseControls->show();
             const auto elapsed = in->ts - out->ts;
             waitPhases->setPhases(elapsed ? double(wake->ts - out->ts) / double(elapsed) : 0, beforeColor, afterColor,
@@ -9915,7 +9981,8 @@ public:
         const auto showCoverage = [this] {
             if (!enabled || loading || !indexed)
                 return;
-            QMessageBox dialog(QMessageBox::Information, QStringLiteral("Recording coverage"), recordingCoverage(), QMessageBox::Close, this->window);
+            QMessageBox dialog(QMessageBox::Information, QStringLiteral("Recording coverage"), recordingCoverage(unpositionedTextLoss(stream)),
+                               QMessageBox::Close, this->window);
             dialog.setObjectName(QStringLiteral("funcgraph-recording-coverage"));
             dialog.setTextFormat(Qt::PlainText);
             dialog.setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
@@ -14605,7 +14672,7 @@ private:
         return waits.all.phasesBefore(waits.spans.size()) - waits.spans.size();
     }
 
-    QString recordingCoverage() const
+    QString recordingCoverage(const QStringList &unpositionedLoss) const
     {
         const auto evidence = schedulingEvidence();
         QStringList lines{
@@ -14621,10 +14688,16 @@ private:
             (evidence & BlockedReasonSeen) ? QStringLiteral("Blocked-reason events: present in this stream.")
                                           : QStringLiteral("Blocked-reason events: not present in this stream.")
         };
-        if (calls.lost || calls.incomplete || partialCalls || waits.partial) {
+        const auto clock = recordedTextClock(stream);
+        if (!clock.label.isEmpty())
+            lines.insert(1, QStringLiteral("Trace clock: %1").arg(clock.label));
+        if (calls.lost || calls.incomplete || partialCalls || waits.partial || !clock.crossCpuWarning.isEmpty() || !unpositionedLoss.isEmpty()) {
             lines << QString() << QStringLiteral("Coverage warnings:");
+            if (!clock.crossCpuWarning.isEmpty())
+                lines << clock.crossCpuWarning;
             if (calls.lost)
                 lines << QStringLiteral("The recorder reported lost events in this stream.");
+            lines << unpositionedLoss;
             if (calls.incomplete || partialCalls)
                 lines << QStringLiteral("Some function call records could not be paired or decoded.");
             if (waits.partial)
@@ -14656,10 +14729,11 @@ private:
             : !(schedulingEvidence() & SwitchSeen) ? QStringLiteral("Calls · no sched_switch events")
             : waits.spans.empty() ? QStringLiteral("Calls · no complete off-CPU waits")
             : waitsWithWakeup() ? QStringLiteral("Calls · off-CPU · wake-up") : QStringLiteral("Calls · off-CPU");
-        const bool partial = waits.partial || calls.lost || calls.incomplete || partialCalls;
+        const auto unpositionedLoss = unpositionedTextLoss(stream);
+        const bool partial = waits.partial || calls.lost || calls.incomplete || partialCalls || !unpositionedLoss.isEmpty();
         if (partial)
             text += QStringLiteral(" · partial data");
-        const auto coverageText = recordingCoverage();
+        const auto coverageText = recordingCoverage(unpositionedLoss);
         const auto coverageCaption = partial ? QStringLiteral("Partial data") :
             !(schedulingEvidence() & SwitchSeen) ? QStringLiteral("No switches") : QStringLiteral("Coverage");
         coverageButton->setText(coverageCaption);

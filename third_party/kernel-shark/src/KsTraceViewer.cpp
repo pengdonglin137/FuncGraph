@@ -47,6 +47,7 @@
 #include "KsTraceViewer.hpp"
 #include "KsWidgetsLib.hpp"
 #include "libkshark-tepdata.h"
+#include "libkshark-text.h"
 
 namespace {
 
@@ -4320,6 +4321,38 @@ void KsTraceViewer::restoreEventFields(ssize_t row, const EventFieldsReading &re
 	_readEventFields(row, reading);
 }
 
+static QStringList printedSchedulingFields(const kshark_entry *entry)
+{
+	kshark_context *context = nullptr;
+	if (!kshark_instance(&context))
+		return {};
+	auto *stream = kshark_get_data_stream(context, entry->stream_id);
+	kshark_text_sched_fields fields;
+	if (!kshark_text_read_sched_fields(stream, entry, &fields))
+		return {};
+	const auto task = [](int pid, kshark_text_span comm) {
+		return comm.size ? KsTraceViewer::tr("%1 (PID %2)").arg(QString::fromLocal8Bit(comm.data, int(comm.size))).arg(pid)
+				 : KsTraceViewer::tr("PID %1").arg(pid);
+	};
+	const auto &route = fields.route;
+	QStringList values;
+	if (route.prev_pid >= 0) {
+		values << KsTraceViewer::tr("Switch out: %1").arg(task(route.prev_pid, fields.prev_comm))
+		       << KsTraceViewer::tr("Switch in: %1").arg(task(route.next_pid, fields.next_comm));
+		if (route.prev_state[0])
+			values << KsTraceViewer::tr("State: %1").arg(QString::fromLatin1(route.prev_state));
+	} else {
+		values << KsTraceViewer::tr("Target: %1").arg(task(route.target_pid, fields.target_comm));
+		if (fields.target_cpu >= 0)
+			values << KsTraceViewer::tr("Target CPU: %1").arg(fields.target_cpu);
+		if (route.io_wait == 0 || route.io_wait == 1)
+			values << KsTraceViewer::tr("I/O wait: %1").arg(route.io_wait ? KsTraceViewer::tr("Yes") : KsTraceViewer::tr("No"));
+		if (route.caller_size)
+			values << KsTraceViewer::tr("Caller: %1").arg(QString::fromLocal8Bit(route.caller, int(route.caller_size)));
+	}
+	return values;
+}
+
 void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReading> saved)
 {
 	if (!_data || row < 0 || row >= _data->size())
@@ -4368,6 +4401,13 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 	summary->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
 	summary->setWordWrap(true);
 	layout->addWidget(summary);
+	auto *printedFields = new QLabel(dialog);
+	printedFields->setObjectName(QStringLiteral("trace-event-fields-parsed-text"));
+	printedFields->setTextFormat(Qt::PlainText);
+	printedFields->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+	printedFields->setWordWrap(true);
+	printedFields->setAccessibleName(tr("Scheduling fields parsed from text"));
+	layout->addWidget(printedFields);
 	auto *body = new QPlainTextEdit(dialog);
 	body->setObjectName(QStringLiteral("trace-event-fields-info"));
 	body->setReadOnly(true);
@@ -4463,7 +4503,7 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 			updateNeighbors();
 	});
 	connect(this, &KsTraceViewer::liveEventRowsChanged, dialog, updateNeighbors);
-	const auto showEvent = [this, dialog, reading, heading, summary, body, findBar, updateNeighbors](int originalRow) {
+	const auto showEvent = [this, dialog, reading, heading, summary, printedFields, body, findBar, updateNeighbors](int originalRow) {
 		if (originalRow < 0)
 			return;
 		reading->row = originalRow;
@@ -4478,6 +4518,9 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 			reading->fields << QStringLiteral("Info: %1").arg(payload);
 		heading->setText(title);
 		summary->setText(metadata.join(QStringLiteral("  ·  ")));
+		const auto fields = printedSchedulingFields(_data->rows()[originalRow]);
+		printedFields->setText(fields.join(QStringLiteral("  ·  ")));
+		printedFields->setVisible(!fields.isEmpty());
 		body->setPlainText(payload);
 		findBar->documentChanged();
 		updateNeighbors();

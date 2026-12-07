@@ -20,6 +20,7 @@
 namespace {
 
 using Text = std::string_view;
+constexpr size_t graphCommWidth = 7;
 
 struct Record {
 	kshark_entry entry{};
@@ -37,8 +38,11 @@ struct Input {
 	std::vector<std::string> symbols;
 	std::unordered_map<std::string, unsigned int> symbolIds;
 	std::deque<std::string> returnSites;
+	std::string clock;
+	kshark_text_loss_summary loss{};
 	__int128 leafEnd = INT64_MIN;
 	bool hasGraphColumns = false;
+	bool conflictingClocks = false;
 };
 
 struct Header {
@@ -46,6 +50,7 @@ struct Header {
 	int32_t pid;
 	int cpu;
 	Text task;
+	Text graphComm;
 	Text event;
 	Text symbol;
 	Text payload;
@@ -98,11 +103,13 @@ bool timestamp(Text text, int64_t &time)
 	return true;
 }
 
-bool taskPid(Text text, Header &header)
+bool taskPid(Text text, Header &header, Text *printedComm = nullptr)
 {
 	const auto dash = text.rfind('-');
 	if (dash == Text::npos || !unsignedNumber(text.substr(dash + 1), header.pid))
 		return false;
+	if (printedComm)
+		*printedComm = text.substr(0, dash);
 	header.task = trim(text.substr(0, dash));
 	return !header.task.empty();
 }
@@ -258,7 +265,7 @@ bool graphHeader(Text text, Header &header)
 	Text time, cpu, task;
 	if (!takeColumn(text, time, '|') || !timestamp(time, header.ts) ||
 	    !takeColumn(text, cpu, ')') || !unsignedNumber(cpu, header.cpu) ||
-	    !takeColumn(text, task, '|') || !taskPid(task, header))
+	    !takeColumn(text, task, '|') || !taskPid(task, header, &header.graphComm))
 		return false;
 	text = graphBody(text, header);
 	if (text.size() >= 4 && text.substr(0, 2) == "/*" && text.substr(text.size() - 2) == "*/") {
@@ -340,6 +347,12 @@ class ContextInference {
 	std::unordered_map<int, unsigned int> irqDepth;
 
 public:
+	void lost(int cpu)
+	{
+		tasks.clear();
+		irqDepth.erase(cpu);
+	}
+
 	void observe(Header &header)
 	{
 		if (header.irqBoundary) {
@@ -390,6 +403,91 @@ struct Line {
 	~Line() { free(data); }
 };
 
+Text schedulerEvent(Text event)
+{
+	if (event.substr(0, 6) == "sched:" || event.substr(0, 6) == "sched/")
+		event.remove_prefix(6);
+	return event;
+}
+
+bool isWakeEvent(Text event)
+{
+	return event == "sched_waking" || event == "sched_wakeup" || event == "sched_wakeup_new";
+}
+
+struct TaskNameEvidence {
+	std::string prefix;
+	Text fullName{};
+	bool ambiguous = false;
+};
+
+void restoreTaskNames(Input &input, std::unordered_map<int, TaskNameEvidence> &evidence);
+
+void observeClock(Text text, Input &input)
+{
+	for (const Text prefix : {"# fgcapture: clock=", "# raw: trace-cmd container; timestamps in ns; clock="}) {
+		if (text.substr(0, prefix.size()) != prefix)
+			continue;
+		const auto clock = text.substr(prefix.size());
+		if (clock.empty() || clock.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != Text::npos)
+			return;
+		if (input.clock.empty())
+			input.clock = clock;
+		else if (input.clock != clock)
+			input.conflictingClocks = true;
+		return;
+	}
+}
+
+uint64_t bufferOverwrites(Text text)
+{
+	constexpr Text counterPrefix = "# entries-in-buffer/entries-written:";
+	constexpr Text latencyPrefix = "# latency:";
+	Text counters;
+	if (text.substr(0, counterPrefix.size()) == counterPrefix) {
+		const auto values = trim(text.substr(counterPrefix.size()));
+		counters = values.substr(0, values.find_first_of(" \t"));
+	} else if (text.substr(0, latencyPrefix.size()) == latencyPrefix) {
+		Text latency;
+		auto rest = trim(text.substr(latencyPrefix.size()));
+		uint64_t value;
+		if (!takeColumn(rest, latency, ',') || latency.size() <= 3 || latency.substr(latency.size() - 3) != " us" ||
+		    !unsignedNumber(latency.substr(0, latency.size() - 3), value))
+			return 0;
+		rest = trim(rest);
+		if (rest.empty() || rest.front() != '#')
+			return 0;
+		rest.remove_prefix(1);
+		if (!takeColumn(rest, counters, ',') || trim(rest).substr(0, 4) != "CPU#")
+			return 0;
+	} else {
+		return 0;
+	}
+	uint64_t retained, written;
+	Text inBuffer;
+	return takeColumn(counters, inBuffer, '/') && unsignedNumber(inBuffer, retained) &&
+	       unsignedNumber(counters, written) && written > retained ? written - retained : 0;
+}
+
+int lossMarkerCpu(Text text)
+{
+	if (text.substr(0, 4) != "CPU:" || text.back() != ']')
+		return -1;
+	const auto bracket = text.find(" [", 4);
+	int cpu;
+	if (bracket == Text::npos || !unsignedNumber(text.substr(4, bracket - 4), cpu) || cpu > INT16_MAX)
+		return -1;
+	const auto body = text.substr(bracket + 2, text.size() - bracket - 3);
+	if (body == "LOST EVENTS" || body == "LOST ? EVENTS" || body == "EVENTS DROPPED")
+		return cpu;
+	const bool kernel = body.substr(0, 5) == "LOST ";
+	const Text count = kernel ? body.substr(5) : body;
+	const Text suffix = kernel ? " EVENTS" : " EVENTS DROPPED";
+	uint64_t dropped;
+	return count.size() > suffix.size() && count.substr(count.size() - suffix.size()) == suffix &&
+	       unsignedNumber(count.substr(0, count.size() - suffix.size()), dropped) && dropped > 0 ? cpu : -1;
+}
+
 int readText(kshark_data_stream *stream, Input &input)
 {
 	std::unique_ptr<FILE, decltype(&fclose)> file(openText(stream->file), fclose);
@@ -398,6 +496,8 @@ int readText(kshark_data_stream *stream, Input &input)
 	Line buffer;
 	std::vector<bool> cpus;
 	std::unordered_map<Text, unsigned int> returnSiteIds;
+	std::unordered_map<int, TaskNameEvidence> taskNames;
+	std::unordered_map<int, std::vector<size_t>> pendingLosses;
 	ssize_t size;
 	int64_t offset = 0;
 	auto eventLatencyFormat = KS_TEXT_LATENCY_UNSPECIFIED;
@@ -411,6 +511,10 @@ int readText(kshark_data_stream *stream, Input &input)
 		if (!line.empty() && line.back() == '\r')
 			line.remove_suffix(1);
 		const auto text = trim(line);
+		if (!text.empty() && text.front() == '#') {
+			observeClock(text, input);
+			input.loss.buffer_overwrites = std::max(input.loss.buffer_overwrites, bufferOverwrites(text));
+		}
 		unsigned int reportCpus;
 		if (text.substr(0, 5) == "cpus=" && unsignedNumber(text.substr(5), reportCpus))
 			eventLatencyFormat = KS_TEXT_LATENCY_TRACE_CMD;
@@ -419,6 +523,21 @@ int readText(kshark_data_stream *stream, Input &input)
 		Header header{};
 		const bool graph = !text.empty() && text.front() >= '0' && text.front() <= '9' && graphHeader(text, header);
 		if ((graph || (!text.empty() && text.front() != '#' && eventHeader(text, header))) && header.cpu <= INT16_MAX) {
+			if (!pendingLosses.empty()) {
+				const auto losses = pendingLosses.find(header.cpu);
+				if (losses != pendingLosses.end()) {
+					for (const auto index : losses->second) {
+						auto &marker = input.records[index].entry;
+						marker.ts = header.ts;
+						marker.pid = header.pid;
+#ifdef __LP64__
+						marker.raw_pid = header.pid;
+#endif
+					}
+					context.lost(header.cpu);
+					pendingLosses.erase(losses);
+				}
+			}
 			header.call.latency_format = graph ? KS_TEXT_LATENCY_FTRACE : eventLatencyFormat;
 			context.observe(header);
 			input.hasGraphColumns |= graph && header.call.kind != KS_TEXT_CALL_NONE;
@@ -428,9 +547,12 @@ int readText(kshark_data_stream *stream, Input &input)
 					return -EOVERFLOW;
 				input.events.push_back(event->first);
 			}
-			if (input.tasks.try_emplace(header.pid, header.task).second &&
-			    kshark_hash_id_add(stream->tasks, header.pid) < 0)
-				return -ENOMEM;
+			if (input.tasks.try_emplace(header.pid, header.task).second) {
+				if (kshark_hash_id_add(stream->tasks, header.pid) < 0)
+					return -ENOMEM;
+				if (header.pid > 0 && header.graphComm.size() == graphCommWidth)
+					taskNames.emplace(header.pid, TaskNameEvidence{std::string(header.graphComm)});
+			}
 			if (size_t(header.cpu) >= cpus.size())
 				cpus.resize(header.cpu + 1);
 			cpus[header.cpu] = true;
@@ -469,6 +591,16 @@ int readText(kshark_data_stream *stream, Input &input)
 			const auto payloadOffset = header.payload.empty() ? 0 : size_t(header.payload.data() - line.data());
 			const auto latencyOffset = header.latency.empty() ? Text::npos : size_t(header.latency.data() - line.data());
 			input.records.push_back({entry, std::string(line), header.call, payloadOffset, header.payload.size(), latencyOffset});
+		} else if (const auto cpu = lossMarkerCpu(text); cpu >= 0) {
+			kshark_entry marker{};
+			marker.visible = 0xff;
+			marker.stream_id = stream->stream_id;
+			marker.event_id = KS_EVENT_OVERFLOW;
+			marker.cpu = cpu;
+			marker.offset = offset;
+			marker.ts = INT64_MIN;
+			pendingLosses[cpu].push_back(input.records.size());
+			input.records.push_back({marker, std::string(line), {}});
 		}
 		if (offset > INT64_MAX - size)
 			return -EOVERFLOW;
@@ -476,10 +608,18 @@ int readText(kshark_data_stream *stream, Input &input)
 	}
 	if (!feof(file.get()) || ferror(file.get()))
 		return -EIO;
+	if (!pendingLosses.empty()) {
+		input.loss.unplaced_cpus = pendingLosses.size();
+		for (const auto &pending : pendingLosses)
+			input.loss.unplaced_markers += pending.second.size();
+		input.records.erase(std::remove_if(input.records.begin(), input.records.end(),
+			[](const Record &record) { return record.entry.ts == INT64_MIN; }), input.records.end());
+	}
 	stream->n_cpus = cpus.size();
 	for (int cpu = 0; cpu < stream->n_cpus; ++cpu)
 		if (!cpus[cpu] && kshark_hash_id_add(stream->idle_cpus, cpu) < 0)
 			return -ENOMEM;
+	restoreTaskNames(input, taskNames);
 	return input.records.empty() ? -ENODATA : 0;
 }
 
@@ -522,14 +662,32 @@ Text compactNameAndPid(Text payload)
 	return prio == Text::npos ? Text{} : payload.substr(0, prio);
 }
 
-int compactPid(Text payload)
+int compactPid(Text payload, Text *comm = nullptr)
 {
 	const auto name = compactNameAndPid(payload);
 	const auto colon = name.rfind(':');
-	return colon == Text::npos ? -1 : printedPid(name.substr(colon + 1));
+	if (colon == Text::npos)
+		return -1;
+	if (comm)
+		*comm = name.substr(0, colon);
+	return printedPid(name.substr(colon + 1));
 }
 
-Text switchRoute(Text payload, kshark_text_sched &sched)
+Text commBeforePid(Text payload, Text commField, Text pidField, int pid)
+{
+	if (pid < 0 || payload.substr(0, commField.size()) != commField)
+		return {};
+	const auto field = payload.rfind(pidField);
+	if (field == Text::npos || field <= commField.size() ||
+	    (payload[field - 1] != ' ' && payload[field - 1] != '\t') ||
+	    printedPid(trim(payload.substr(field + pidField.size()))) != pid)
+		return {};
+	return payload.substr(commField.size(), field - 1 - commField.size());
+}
+
+struct SwitchComms { Text prev, next; };
+
+Text switchRoute(Text payload, kshark_text_sched &sched, SwitchComms *comms = nullptr)
 {
 	const auto separator = payload.find(" ==> ");
 	if (separator == Text::npos)
@@ -539,12 +697,79 @@ Text switchRoute(Text payload, kshark_text_sched &sched)
 	if (!payloadField(before, "prev_prio", &prio).empty()) {
 		sched.prev_pid = printedPid(payloadField(before.substr(0, prio), "prev_pid"));
 		sched.next_pid = printedPid(payloadField(after, "next_pid"));
+		if (comms) {
+			comms->prev = commBeforePid(before.substr(0, prio), "prev_comm=", "prev_pid=", sched.prev_pid);
+			size_t nextPrio;
+			if (!payloadField(after, "next_prio", &nextPrio).empty())
+				comms->next = commBeforePid(after.substr(0, nextPrio), "next_comm=", "next_pid=", sched.next_pid);
+		}
 		return payloadField(before.substr(prio), "prev_state");
 	}
-	sched.prev_pid = compactPid(before);
-	sched.next_pid = compactPid(after);
+	sched.prev_pid = compactPid(before, comms ? &comms->prev : nullptr);
+	sched.next_pid = compactPid(after, comms ? &comms->next : nullptr);
 	const auto end = before.rfind(']');
 	return end == Text::npos ? Text{} : trim(before.substr(end + 1));
+}
+
+int wakeTarget(Text payload, Text *comm = nullptr)
+{
+	const auto pid = printedPid(payloadField(payload, "pid"));
+	if (pid < 0 && payload.find("CPU:") != Text::npos)
+		return compactPid(payload, comm);
+	size_t prio;
+	if (comm && !payloadField(payload, "prio", &prio).empty())
+		*comm = commBeforePid(payload.substr(0, prio), "comm=", "pid=", pid);
+	return pid;
+}
+
+void restoreTaskNames(Input &input, std::unordered_map<int, TaskNameEvidence> &evidence)
+{
+	if (evidence.empty())
+		return;
+	enum class NameEvent : unsigned char { Other, Switch, Wake };
+	std::vector<NameEvent> kinds;
+	kinds.reserve(input.events.size());
+	for (const auto &label : input.events) {
+		const auto event = schedulerEvent(label);
+		kinds.push_back(event == "sched_switch" ? NameEvent::Switch : isWakeEvent(event) ? NameEvent::Wake : NameEvent::Other);
+	}
+	if (std::none_of(kinds.begin(), kinds.end(), [](NameEvent kind) { return kind != NameEvent::Other; }))
+		return;
+
+	const auto observe = [&](int pid, Text comm) {
+		if (comm.size() <= graphCommWidth)
+			return;
+		const auto task = evidence.find(pid);
+		if (task == evidence.end() || comm.substr(0, graphCommWidth) != task->second.prefix)
+			return;
+		auto &name = task->second;
+		name.ambiguous |= !name.fullName.empty() && name.fullName != comm;
+		name.fullName = comm;
+	};
+	for (const auto &record : input.records) {
+		if (!record.payloadSize || record.entry.event_id < 0)
+			continue;
+		const auto kind = kinds[record.entry.event_id];
+		if (kind == NameEvent::Other)
+			continue;
+		const auto payload = trim(Text(record.line).substr(record.payloadOffset, record.payloadSize));
+		if (kind == NameEvent::Switch) {
+			kshark_text_sched sched{-1, -1, -1, -1, {}, record.call.context, nullptr, 0};
+			SwitchComms comms{};
+			switchRoute(payload, sched, &comms);
+			if (sched.prev_pid >= 0 && sched.next_pid >= 0) {
+				observe(sched.prev_pid, comms.prev);
+				observe(sched.next_pid, comms.next);
+			}
+		} else {
+			Text comm;
+			const auto pid = wakeTarget(payload, &comm);
+			observe(pid, comm);
+		}
+	}
+	for (const auto &[pid, name] : evidence)
+		if (!name.ambiguous && !name.fullName.empty())
+			input.tasks.at(pid) = name.fullName;
 }
 
 char *lineInfo(kshark_data_stream *stream, const kshark_entry *entry)
@@ -643,6 +868,22 @@ const char *kshark_text_return_site(kshark_data_stream *stream, unsigned long lo
 	return return_site_id <= sites.size() ? sites[return_site_id - 1].c_str() : nullptr;
 }
 
+const char *kshark_text_trace_clock(kshark_data_stream *stream, bool *conflicting)
+{
+	const auto *input = kshark_is_ftrace_text(stream) ? &data(stream) : nullptr;
+	if (conflicting)
+		*conflicting = input && input->conflictingClocks;
+	return input && !input->conflictingClocks && !input->clock.empty() ? input->clock.c_str() : nullptr;
+}
+
+bool kshark_text_read_loss_summary(kshark_data_stream *stream, kshark_text_loss_summary *summary)
+{
+	if (!kshark_is_ftrace_text(stream) || !summary)
+		return false;
+	*summary = data(stream).loss;
+	return true;
+}
+
 bool kshark_text_has_graph_columns(kshark_data_stream *stream)
 {
 	return kshark_is_ftrace_text(stream) && data(stream).hasGraphColumns;
@@ -670,36 +911,64 @@ int64_t kshark_text_leaf_end(kshark_data_stream *stream)
 	return validEnd;
 }
 
-bool kshark_text_read_sched(kshark_data_stream *stream, const kshark_entry *entry, kshark_text_sched *sched)
+static bool readScheduling(kshark_data_stream *stream, const kshark_entry *entry, kshark_text_sched *sched,
+			   kshark_text_sched_fields *fields)
 {
 	const auto *record = kshark_is_ftrace_text(stream) ? recordAt(stream, entry) : nullptr;
 	if (!record || !record->payloadSize || entry->event_id != record->entry.event_id)
 		return false;
-	Text event = data(stream).events[record->entry.event_id];
-	if (event.substr(0, 6) == "sched:" || event.substr(0, 6) == "sched/")
-		event.remove_prefix(6);
+	const auto event = schedulerEvent(data(stream).events[record->entry.event_id]);
 	const auto payload = trim(Text(record->line).substr(record->payloadOffset, record->payloadSize));
 	*sched = {-1, -1, -1, -1, {}, record->call.context, nullptr, 0};
+	const auto span = [](Text value) { return kshark_text_span{value.data(), value.size()}; };
 	if (event == "sched_switch") {
-		const auto state = switchRoute(payload, *sched);
+		SwitchComms comms{};
+		const auto state = switchRoute(payload, *sched, fields ? &comms : nullptr);
 		if (!state.empty() && state.size() < sizeof(sched->prev_state) &&
 		    state.find_first_not_of("RSDTtZXxPKWNI+|") == Text::npos)
 			std::copy(state.begin(), state.end(), sched->prev_state);
+		if (fields) {
+			fields->prev_comm = span(comms.prev);
+			fields->next_comm = span(comms.next);
+		}
 		return sched->prev_pid >= 0 && sched->next_pid >= 0;
 	}
-	if (event != "sched_waking" && event != "sched_wakeup" && event != "sched_wakeup_new" && event != "sched_blocked_reason")
+	if (!isWakeEvent(event) && event != "sched_blocked_reason")
 		return false;
-	sched->target_pid = printedPid(payloadField(payload, "pid"));
-	if (sched->target_pid < 0 && payload.find("CPU:") != Text::npos)
-		sched->target_pid = compactPid(payload);
+	Text comm;
+	sched->target_pid = wakeTarget(payload, fields && isWakeEvent(event) ? &comm : nullptr);
 	if (event == "sched_blocked_reason") {
 		const auto caller = payloadField(payload, "caller");
 		sched->caller = caller.data();
 		sched->caller_size = caller.size();
 		const auto io = payloadField(payload, "io_wait");
 		sched->io_wait = printedPid(io.empty() ? payloadField(payload, "iowait") : io);
+	} else if (fields) {
+		fields->target_comm = span(comm);
+		for (const Text delimiter : {" target_cpu=", " CPU:"}) {
+			const auto position = payload.rfind(delimiter);
+			if (position == Text::npos)
+				continue;
+			const auto cpu = printedPid(payload.substr(position + delimiter.size()));
+			if (cpu >= 0 && cpu <= INT16_MAX) {
+				fields->target_cpu = cpu;
+				break;
+			}
+		}
 	}
 	return sched->target_pid >= 0;
+}
+
+bool kshark_text_read_sched(kshark_data_stream *stream, const kshark_entry *entry, kshark_text_sched *sched)
+{
+	return readScheduling(stream, entry, sched, nullptr);
+}
+
+bool kshark_text_read_sched_fields(kshark_data_stream *stream, const kshark_entry *entry, kshark_text_sched_fields *fields)
+{
+	*fields = {};
+	fields->target_cpu = -1;
+	return readScheduling(stream, entry, &fields->route, fields);
 }
 
 int kshark_text_open(kshark_data_stream *stream)
@@ -716,6 +985,8 @@ int kshark_text_open(kshark_data_stream *stream)
 		methods->get_pid = [](kshark_data_stream *, const kshark_entry *entry) -> const int { return entry->pid; };
 		methods->get_event_id = [](kshark_data_stream *, const kshark_entry *entry) -> const int { return entry->event_id; };
 		methods->get_event_name = [](kshark_data_stream *source, const kshark_entry *entry) -> char * {
+			if (entry->event_id == KS_EVENT_OVERFLOW)
+				return strdup("missed_events");
 			const auto &events = data(source).events;
 			const size_t index = entry->event_id;
 			return index < events.size() ? strdup(events[index].c_str()) : nullptr;

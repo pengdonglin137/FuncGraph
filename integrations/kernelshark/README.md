@@ -73,6 +73,12 @@ For text with recognizable function-graph calls, right-click a task and choose *
 
 同一文本可混用 `sched_switch`、`sched:sched_switch` 和 `sched/sched_switch` 等调度事件名称。调度分析会识别这些写法，**Events** 仍保留原始名称和各自的计数。 / Scheduling analysis recognizes mixed spellings such as `sched_switch`, `sched:sched_switch`, and `sched/sched_switch` in a single text stream. **Events** keeps the recorded names and their separate counts.
 
+函数图列截断的任务名（如 `fgcaptu`），可用同一 PID 的 `sched_switch` 或唤醒事件中唯一匹配的长名称补全（如 `fgcapture.sh`）。没有匹配或匹配结果有冲突时，保留原名；**Info** 始终显示原始行。 / For a task name truncated in the function-graph column, the desktop uses a matching longer name from a switch or wake event for the same PID only if the match is unambiguous. **Info** always shows the original line.
+
+文本中的 `LOST … EVENTS` 和 `EVENTS DROPPED` 在同一 CPU 的下一条带时间戳的记录前显示为 `missed_events`；这个位置不是丢失发生的实际时刻。调用和等待不会跨过缺口配对。若该 CPU 没有后续记录，**Coverage** 会报告未定位的标记，而不创建事件。文件头报告的缓冲区覆盖也单独列出，不与标记累加。 / Text loss markers appear as `missed_events` just before the next timestamped record on the same CPU. This marks a gap, not its exact time. Calls and waits do not pair across it. **Coverage** reports unplaced markers and header-reported ring buffer overwrites separately, without inventing events or adding the counts together.
+
+**Coverage** 显示文本声明的时钟。若声明 `clock=local` 或时钟声明冲突，等待详情不会把跨 CPU 的时间差当作已验证的耗时；同 CPU 的阶段仍显示耗时，原始事件和跳转不变。 / **Coverage** shows the declared text clock. With `clock=local` or conflicting clock declarations, wait details label cross-CPU durations as unverified while preserving same-CPU durations and event navigation.
+
 **Events → Latency** shows the flags printed in the text. If they don't identify the execution context of a function call, FuncGraph can use a known parent context, a recognized interrupt handler, or a timestamped IRQ marker on the same CPU. Inferred contexts are labeled in slice details and tooltips; calls without enough evidence keep their function color.
 
 **Events → Latency** 显示文本里原本打印的标志。如果标志无法确定函数的执行上下文，FuncGraph 会参考已知的父调用上下文、可识别的中断处理函数，或同一 CPU 上带时间戳的 IRQ 边界。切片详情和悬浮提示会标明推断结果；证据不足时仍按函数着色。
@@ -646,6 +652,8 @@ Press `Ctrl+C` with the Events table focused to copy the selected event, or righ
 Double-click an Events row to read its full `Info` and metadata. Selecting a row no longer changes its height. You can also right-click and choose **Read event fields…**, or press `Shift+Enter` with the table focused. `Shift+F10` or `Menu` opens the action menu for the selected row, regardless of the pointer position. For a hidden event, click **Fields…** on its preview. The window wraps the complete text and can copy the event or its exact timestamp. Press `Esc` to return to the table.
 
 双击 Events 的任意事件行即可读取完整 `Info` 和元数据；选中行不再突然增高。也可右击选 **Read event fields…**，或在表格中按 `Shift+Enter`。用 `Shift+F10` 或 `Menu` 键打开选中行的菜单，不受鼠标位置影响。隐藏事件可点预览上的 **Fields…**。窗口自动换行，可复制完整事件、选中的字段文本或精确时间戳；按 `Esc` 返回表格，保留筛选和阅读位置。
+
+对 ftrace 和 `trace-cmd report` 文本，字段窗口会在 **Info** 上方单独列出可解析的调度字段，如切出和切入任务、任务状态、唤醒目标和目标 CPU。只显示记录中实际读到的字段，原始 **Info** 保持不变。 / For ftrace and `trace-cmd report` text, the fields reader shows parsed scheduling values above **Info**, such as switch participants, state, and wake target or target CPU. It shows only values read from the record and keeps **Info** intact.
 
 **Events** 跟随时间轴时，时间窗更新不会关闭字段窗口。正在阅读的事件即使移出视口也会保留，只有 **Previous event** / **Next event** 会按最新列表更新；空列表暂时禁用这两个按钮。 / In live Events, changes to the time window keep the displayed event and your reading position. **Previous event** / **Next event** use the latest list and are disabled when it is empty.
 

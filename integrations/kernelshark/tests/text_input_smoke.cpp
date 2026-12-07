@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QErrorMessage>
 #include <QFile>
@@ -16,6 +17,8 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QToolButton>
@@ -416,6 +419,138 @@ done
             "inference provenance did not reach function details");
     qInfo("PASS text context inference from symbols, call stack and per-CPU interrupt markers");
 
+    {
+        const QByteArray truncated = "  40.200001 | 4) fgcaptu-649 | ...1. | 0.121 us |  work();";
+        const auto taskNames = sample(directory, "text task names.txt", QByteArray(
+            "  <idle>-0 [004] d..2. 40.200000: sched:sched_switch: swapper/4:0 [120] R ==> cpuserver:901 [120]\n") +
+            truncated + '\n' +
+            "  40.200002 | 4) cpuserv-901 | ...1. | 0.121 us |  work();\n"
+            "  40.200003 | 4) worker -902 | ...1. | 0.121 us |  work();\n"
+            "  40.200004 | 4) conflic-903 | ...1. | 0.121 us |  work();\n"
+            "  40.200005 | 4) renamed-904 | ...1. | 0.121 us |  work();\n"
+            "  regular-905 [004] ...1. 40.200006: test: normal event header\n"
+            "  40.200007 | 4) wakecli-906 | ...1. | 0.121 us |  work();\n"
+            "  40.200008 | 4) startup-907 | ...1. | 0.121 us |  work();\n"
+            "  40.200009 | 4) small-908 | ...1. | 0.121 us |  work();\n"
+            "  40.200010 | 4) fgcaptu-649 | d..2. | |  /* sched_switch: prev_comm=fgcapture.sh prev_pid=649 prev_prio=120 prev_state=S ==> next_comm=swapper/4 next_pid=0 next_prio=120 */\n"
+            "  40.200011 | 4) <idle>-0 | d.h2. | |  /* sched/sched_waking: comm=worker pool pid=902 prio=120 target_cpu=004 */\n"
+            "  <idle>-0 [004] d.h2. 40.200012: sched_wakeup: conflict-one:903 [120] CPU:004\n"
+            "  <idle>-0 [004] d.h2. 40.200013: sched_wakeup: conflict-two:903 [120] CPU:004\n"
+            "  <idle>-0 [004] d.h2. 40.200014: sched_waking: comm=unrelated pid=904 prio=120 target_cpu=004\n"
+            "  <idle>-0 [004] d.h2. 40.200015: custom:sched_waking: comm=renamed thread pid=904 prio=120 target_cpu=004\n"
+            "  <idle>-0 [004] d.h2. 40.200016: sched_waking: comm=regular thread pid=905 prio=120 target_cpu=004\n"
+            "  <idle>-0 [004] d.h2. 40.200017: sched/sched_wakeup: wakecli:thread:906 [120] CPU:004\n"
+            "  <idle>-0 [004] d..2. 40.200018: sched:sched_wakeup_new: comm=startup-worker pid=907 prio=120 target_cpu=004\n"
+            "  <idle>-0 [004] d..2. 40.200019: sched_waking: comm=payload-only pid=999 prio=120 target_cpu=004\n"
+            "  <idle>-0 [004] d.h2. 40.200020: sched_waking: comm=smaller pid=908 prio=120 target_cpu=004\n");
+        window.loadDataFile(taskNames);
+        require(store->size() == 21, "text task-name fixture failed to load");
+        const auto nameAt = [&](ssize_t row) { return ownedText(kshark_get_task(store->rows()[row])); };
+        require(nameAt(1) == "fgcapture.sh", "sched_switch prev_comm did not restore the graph task name");
+        require(nameAt(2) == "cpuserver", "compact sched_switch did not restore a later graph task name");
+        require(nameAt(3) == "worker pool", "sched_waking lost the space in a graph task name");
+        require(nameAt(4) == "conflic" && nameAt(5) == "renamed", "ambiguous or unrelated comm replaced the graph name");
+        require(nameAt(6) == "regular" && nameAt(9) == "small", "a complete task header was replaced");
+        require(nameAt(7) == "wakecli:thread" && nameAt(8) == "startup-worker", "a wake-up event lost the target comm");
+        require(nameAt(0) == "<idle>" && !KsUtils::getPidList(0).contains(999), "idle or payload-only task entered the name catalog");
+        window.showTraceDetailsTab(viewer);
+        viewer->showAllEventTimes();
+        const auto *nameTable = viewer->eventTable()->model();
+        const auto column = [&](const QString &name) {
+            for (int index = 0; index < nameTable->columnCount(); ++index)
+                if (nameTable->headerData(index, Qt::Horizontal).toString() == name)
+                    return index;
+            return -1;
+        };
+        require(nameTable->index(1, column(QStringLiteral("Task"))).data().toString() == QStringLiteral("fgcapture.sh") &&
+                nameTable->index(1, column(QStringLiteral("PID"))).data().toInt() == 649 &&
+                nameTable->index(1, column(QStringLiteral("Info"))).data().toString() == QString::fromLatin1(truncated),
+                "Events did not show the full task name and preserve the recorded PID and Info");
+        expandTask(window, 0, 649);
+        const auto *taskPicker = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
+        require(taskPicker->currentText().contains(QStringLiteral("fgcapture.sh")), "Timeline lost the full task name");
+        qInfo("PASS text task names: truncated graph labels, exact PID and original Info");
+    }
+
+    {
+        const auto loss = sample(directory, "text recording gaps.txt",
+            "  40.300000 | 2) worker-81 | ...1. | 0.121 us |  intact_before();\n"
+            "  40.300001 | 2) worker-81 | d.h1. | |  broken_parent() {\n"
+            "  40.300002 | 2) worker-81 | d..2. | |  /* sched_switch: prev_comm=worker prev_pid=81 prev_prio=120 prev_state=S ==> next_comm=other next_pid=82 next_prio=120 */\n"
+            "CPU:2 [LOST 11 EVENTS]\n"
+            "  worker-81 [001] ...1. 40.300003: test: event on another CPU\n"
+            "CPU:2 [EVENTS DROPPED]\n"
+            "CPU:2 [LOST EVENTS]\n"
+            "CPU:2 [LOST ? EVENTS]\n"
+            "CPU:2 [3 EVENTS DROPPED]\n"
+            "  40.300005 | 2) worker-81 | 0.121 us |    unproven_context();\n"
+            "  40.300006 | 2) other-82 | d..2. | |  /* sched_switch: prev_comm=other prev_pid=82 prev_prio=120 prev_state=R ==> next_comm=worker next_pid=81 next_prio=120 */\n"
+            "  40.300007 | 2) worker-81 | d.h1. | 6.000 us |  } /* broken_parent */\n"
+            "  40.300008 | 2) worker-81 | ...1. | 0.121 us |  intact_after();\n"
+            "CPU:5 [4 EVENTS DROPPED]\n");
+        window.loadDataFile(loss);
+        require(store->size() == 13, "reported text loss markers were not loaded as native gap rows");
+        const auto *const *lossRows = store->rows();
+        const char *originalMarkers[] = {"CPU:2 [LOST 11 EVENTS]", "CPU:2 [EVENTS DROPPED]", "CPU:2 [LOST EVENTS]",
+                                         "CPU:2 [LOST ? EVENTS]", "CPU:2 [3 EVENTS DROPPED]"};
+        require(lossRows[3]->cpu == 1 && lossRows[3]->ts < lossRows[4]->ts && lossRows[9]->event_id >= 0,
+                "text gaps were placed before the next event on the wrong CPU");
+        for (ssize_t row = 4; row < 9; ++row)
+            require(lossRows[row]->event_id == KS_EVENT_OVERFLOW && lossRows[row]->cpu == 2 &&
+                    lossRows[row]->ts == lossRows[9]->ts && lossRows[row]->next == lossRows[row + 1] &&
+                    ownedText(kshark_get_event_name(lossRows[row])) == "missed_events" &&
+                    ownedText(kshark_get_info(lossRows[row])) == originalMarkers[row - 4],
+                    "text gap did not retain its CPU, order, or original Info");
+        require(kshark_text_read_call(context->stream[0], lossRows[9], &decoded) &&
+                decoded.context == KS_TEXT_CONTEXT_UNKNOWN && !decoded.context_inferred,
+                "text context inference crossed a reported gap");
+        expandTask(window, 0, 81);
+        require(waitCoverage(window) == QStringLiteral("Off-CPU waits: 0 complete, 0 with a matched wake-up."),
+                "Timeline joined an off-CPU wait across a text gap");
+        const auto *coverage = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-coverage-button"));
+        require(coverage && coverage->text() == QStringLiteral("Partial data") &&
+                coverage->toolTip().contains(QStringLiteral("reported lost events")), "text loss was not reported in Coverage");
+        const auto *tree = openTree(window);
+        waitFor([&] { return !tree->findItems(QStringLiteral("intact_after"), Qt::MatchExactly | Qt::MatchRecursive, 0).isEmpty(); },
+                "Call Tree did not keep the complete calls after a text gap");
+        const auto incomplete = tree->findItems(QStringLiteral("broken_parent"), Qt::MatchExactly | Qt::MatchRecursive, 0);
+        require(incomplete.size() == 1 && incomplete.front()->text(1) == QStringLiteral("Incomplete"),
+                "Call Tree did not mark the interrupted function call incomplete");
+        qInfo("PASS text data loss: original markers, CPU anchoring, and no pairing across gaps");
+    }
+
+    {
+        const QByteArray complete =
+            "  40.400000 | 2) worker-81 | ...1. | 0.121 us |  intact_first();\n"
+            "  40.400008 | 2) worker-81 | ...1. | 0.121 us |  intact_last();\n";
+        const auto verifyCoverage = [&](const QString &name, const QByteArray &contents, const QString &expected) {
+            window.loadDataFile(sample(directory, name, contents));
+            require(store->size() == 2 && store->rows()[1]->ts == 40400008000 && store->rows()[1]->event_id >= 0,
+                    "unpositioned loss changed the original event rows or time range");
+            expandTask(window, 0, 81);
+            const auto *coverage = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-coverage-button"));
+            require(coverage && coverage->text() == (expected.isEmpty() ? QStringLiteral("No switches") : QStringLiteral("Partial data")),
+                    "Coverage badge did not account for unpositioned text loss");
+            const auto info = coverage->toolTip();
+            require(expected.isEmpty() ? !info.contains(QStringLiteral("Coverage warnings:")) : info.contains(expected),
+                    "Coverage did not describe the reported loss without inventing a timestamp");
+        };
+        verifyCoverage(QStringLiteral("unplaced loss.txt"),
+            complete + "CPU:2 [LOST 11 EVENTS]\nCPU:5 [EVENTS DROPPED]\nCPU:2 [LOST ? EVENTS]\n",
+            QStringLiteral("Unplaced loss markers: 3 across 2 CPU(s)"));
+        verifyCoverage(QStringLiteral("buffer overruns.txt"),
+            "# entries-in-buffer/entries-written: 50/70   #P:8\n" + complete,
+            QStringLiteral("Ring buffer overwrites reported by the recording header: at least 20"));
+        verifyCoverage(QStringLiteral("latency header overruns.txt"),
+            "# latency: 0 us, #50/57, CPU#0 | (M:PREEMPT(full) VP:0, KP:0, SP:0 HP:0 #P:8)\n" + complete,
+            QStringLiteral("Ring buffer overwrites reported by the recording header: at least 7"));
+        verifyCoverage(QStringLiteral("complete buffer.txt"),
+            "# entries-in-buffer/entries-written: 50/50   #P:8\n# latency: 0 us, #50/40, CPU#0 | broken\n" + complete +
+                "CPU:2 [0 EVENTS DROPPED]\nCPU:2 [SUBBUFFER START]\n",
+            {});
+        qInfo("PASS text Coverage: unplaced loss and buffer header overruns without invented events");
+    }
+
     window.loadDataFile(scheduling);
     require(store->size() == 7, "scheduling fixture failed to load");
     expandTask(window, 0, 8);
@@ -423,6 +558,50 @@ done
             "mixed scheduler event names did not form a complete wait");
     window.showTraceDetailsTab(viewer);
     viewer->showAllEventTimes();
+    {
+        viewer->revealRow(1);
+        auto *eventTable = viewer->eventTable();
+        QTimer::singleShot(0, eventTable, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            auto *action = menu ? menu->findChild<QAction *>(QStringLiteral("trace-event-read-fields")) : nullptr;
+            require(action && action->isEnabled(), "missing text Event Fields action");
+            QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
+        });
+        eventTable->customContextMenuRequested(eventTable->visualRect(eventTable->currentIndex()).center());
+        QPointer<QDialog> reader = viewer->findChild<QDialog *>(QStringLiteral("trace-event-fields-dialog"));
+        require(reader && reader->isVisible(), "could not open the text Event Fields reader");
+        const auto *fields = reader->findChild<QLabel *>(QStringLiteral("trace-event-fields-parsed-text"));
+        const auto *raw = reader->findChild<QPlainTextEdit *>(QStringLiteral("trace-event-fields-info"));
+        auto *next = reader->findChild<QPushButton *>(QStringLiteral("trace-event-fields-next"));
+        auto *previous = reader->findChild<QPushButton *>(QStringLiteral("trace-event-fields-previous"));
+        require(fields && raw && next && previous, "missing the parsed text scheduling fields");
+        const auto check = [&](int row, std::initializer_list<QString> values) {
+            require(fields->isVisible() && raw->toPlainText() == QString::fromStdString(ownedText(kshark_get_info(store->rows()[row]))),
+                    "parsed scheduling fields replaced the raw Info or were not visible");
+            for (const auto &value : values)
+                require(fields->text().contains(value), "missing or incorrect parsed scheduling field");
+        };
+        check(1, {QStringLiteral("Switch out: worker (PID 8)"), QStringLiteral("Switch in: other (PID 9)"), QStringLiteral("State: D")});
+        next->click();
+        check(2, {QStringLiteral("Target: PID 8"), QStringLiteral("I/O wait: Yes"), QStringLiteral("Caller: wait_for_io+0x1/0x10")});
+        next->click();
+        check(3, {QStringLiteral("Target: worker (PID 8)"), QStringLiteral("Target CPU: 2")});
+        next->click();
+        check(4, {QStringLiteral("Target: worker (PID 8)"), QStringLiteral("Target CPU: 2")});
+        next->click();
+        check(5, {QStringLiteral("Switch out: other (PID 9)"), QStringLiteral("Switch in: worker (PID 8)"), QStringLiteral("State: R")});
+        next->click();
+        require(!fields->isVisible() && raw->toPlainText().contains(QStringLiteral("resumed()")),
+                "non-scheduling text kept stale scheduling fields");
+        previous->click();
+        check(5, {QStringLiteral("Switch out: other (PID 9)")});
+        reader->close();
+        if (reader)
+            QCoreApplication::sendPostedEvents(reader, QEvent::DeferredDelete);
+        require(!reader, "the text Event Fields reader did not close");
+        require(viewer->originalSelectedRow() == 1, "reading text scheduling fields changed the Events selection");
+        qInfo("PASS text Event Fields: keyed and compact scheduler records, raw Info and reader navigation");
+    }
     viewer->revealRow(4);
     QMenu wakeMenu;
     window.viewPtr()->prepareEventContextMenu(&wakeMenu, 4);
@@ -463,6 +642,63 @@ done
                          countOf(QStringLiteral("sched:sched_waking")) == 1 && countOf(QStringLiteral("sched/sched_wakeup")) == 1; },
             "text event counts lost the original names or merged scheduler aliases");
     qInfo("PASS text range event counts with recorded names and subsystems");
+
+    {
+        const QByteArray migratedWait =
+            "  41.100000 | 2) worker-8 | ...1. | 0.121 us |  work();\n"
+            "  41.100001 | 2) worker-8 | d..2. | |  /* sched_switch: prev_comm=worker prev_pid=8 prev_prio=120 prev_state=S ==> next_comm=other next_pid=9 next_prio=120 */\n"
+            "  41.100002 | 1) sender-10 | ...2. | |  /* sched_waking: comm=worker pid=8 prio=120 target_cpu=003 */\n"
+            "  41.100004 | 3) other-11 | d..2. | |  /* sched_wakeup: comm=worker pid=8 prio=120 target_cpu=003 */\n"
+            "  41.100006 | 3) other-11 | d..2. | |  /* sched_switch: prev_comm=other prev_pid=11 prev_prio=120 prev_state=R ==> next_comm=worker next_pid=8 next_prio=120 */\n"
+            "  41.100009 | 3) worker-8 | ...1. | 0.345 us |  resumed();\n";
+        const auto localClock = sample(directory, "per CPU clock.txt", "# fgcapture: clock=local\n" + migratedWait);
+        const auto monoClock = sample(directory, "shared clock.txt", "# raw: trace-cmd container; timestamps in ns; clock=mono\n" + migratedWait);
+        const auto mixedClocks = sample(directory, "conflicting clocks.txt", "# fgcapture: clock=local\n# fgcapture: clock=mono\n" + migratedWait);
+        const auto remoteRequest = sample(directory, "local clock remote request.txt", "# fgcapture: clock=local\n" +
+            QByteArray(migratedWait).replace("2) worker-8 | d..2.", "3) worker-8 | d..2."));
+        const auto checkClock = [&](const QString &file, const QString &clock, const QString &warning, bool unverified) {
+            window.loadDataFile(file);
+            expandTask(window, 0, 8);
+            const auto *coverage = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-coverage-button"));
+            require(coverage && coverage->toolTip().contains(QStringLiteral("Trace clock: %1").arg(clock)),
+                    "Coverage did not report the declared text trace clock");
+            window.showTraceDetailsTab(viewer);
+            viewer->showAllEventTimes();
+            viewer->revealRow(3);
+            QMenu menu;
+            viewer->prepareEventContextMenu(&menu, 3);
+            auto *inspect = menu.findChild<QAction *>(QStringLiteral("funcgraph-inspect-wait"));
+            require(inspect && inspect->isEnabled(), "migrated text wait lost its original event navigation");
+            inspect->trigger();
+            waitFor([&] { return waitDetails->isVisible() && waitDetails->toPlainText().contains(QStringLiteral("Wake request from")); },
+                    "migrated text wait lost its summary");
+            auto *before = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-before-wake"));
+            const auto *after = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-after-wake"));
+            const auto *bar = window.findChild<QWidget *>(QStringLiteral("funcgraph-wait-phase-bar"));
+            const auto *elapsed = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-elapsed"));
+            require(before && after && bar && before->isVisible() && after->isVisible(), "migration hid phase navigation");
+            require(before->text().contains(unverified ? QStringLiteral("Unverified") : QStringLiteral("3.000")) &&
+                    after->text().contains(QStringLiteral("2.000")) && bar->isVisible() != unverified,
+                    "phase durations did not distinguish cross-CPU and same-CPU timestamps");
+            require(elapsed && elapsed->text().startsWith(unverified ? QStringLiteral("Unverified") : QStringLiteral("5.000")) &&
+                    elapsed->toolTip().contains(QStringLiteral("5.000")) == unverified,
+                    "wait elapsed time did not distinguish raw differences from verified durations");
+            require(warning.isEmpty() ? !waitDetails->toPlainText().contains(QStringLiteral("Trace clock"))
+                                      : waitDetails->toPlainText().contains(warning),
+                    "wait details did not explain the trace clock limitation accurately");
+            const auto selectedEvent = viewer->originalSelectedRow();
+            before->click();
+            waitFor([&] { return before->isChecked() && badge->text() == QStringLiteral("Blocked"); },
+                    "the earlier phase did not open after a clock warning");
+            require(viewer->originalSelectedRow() == selectedEvent, "phase navigation changed the original Events selection");
+        };
+        const auto localWarning = QStringLiteral("may not be synchronized across CPUs");
+        checkClock(localClock, QStringLiteral("local"), localWarning, true);
+        checkClock(remoteRequest, QStringLiteral("local"), localWarning, false);
+        checkClock(monoClock, QStringLiteral("mono"), {}, false);
+        checkClock(mixedClocks, QStringLiteral("conflicting headers"), QStringLiteral("Conflicting trace clock headers"), true);
+        qInfo("PASS text clock provenance: cross-CPU wait timing, same-CPU phase and original event navigation");
+    }
 
     const auto inlineSiblings = sample(directory, "inline siblings.txt",
         "  42.000000 | 2) worker-8 | ...1. |          |  outer() {\n"

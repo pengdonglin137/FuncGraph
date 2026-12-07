@@ -8,6 +8,8 @@ extern "C" {
 #endif
 
 #define KS_FTRACE_TEXT_FORMAT "ftrace text"
+#define KS_HAS_FTRACE_TEXT_CLOCK 1
+#define KS_HAS_FTRACE_TEXT_LOSS_SUMMARY 1
 
 static inline bool kshark_is_ftrace_text(const struct kshark_data_stream *stream)
 {
@@ -63,6 +65,12 @@ bool kshark_text_read_call_details(struct kshark_data_stream *stream,
 				   const struct kshark_entry *entry, struct kshark_text_call_details *details);
 const char *kshark_text_function_name(struct kshark_data_stream *stream, unsigned long long symbol_id);
 const char *kshark_text_return_site(struct kshark_data_stream *stream, unsigned long long return_site_id);
+const char *kshark_text_trace_clock(struct kshark_data_stream *stream, bool *conflicting);
+struct kshark_text_loss_summary {
+	uint64_t buffer_overwrites;
+	size_t unplaced_markers, unplaced_cpus;
+};
+bool kshark_text_read_loss_summary(struct kshark_data_stream *stream, struct kshark_text_loss_summary *summary);
 bool kshark_text_has_graph_columns(struct kshark_data_stream *stream);
 int64_t kshark_text_leaf_end(struct kshark_data_stream *stream);
 
@@ -76,6 +84,15 @@ struct kshark_text_sched {
 
 bool kshark_text_read_sched(struct kshark_data_stream *stream,
 			    const struct kshark_entry *entry, struct kshark_text_sched *sched);
+
+struct kshark_text_sched_fields {
+	struct kshark_text_sched route;
+	struct kshark_text_span prev_comm, next_comm, target_comm;
+	int target_cpu;
+};
+
+bool kshark_text_read_sched_fields(struct kshark_data_stream *stream,
+				  const struct kshark_entry *entry, struct kshark_text_sched_fields *fields);
 
 int kshark_text_open(struct kshark_data_stream *stream);
 int kshark_text_close(struct kshark_data_stream *stream);
