@@ -566,13 +566,19 @@ function renderSliceGuides() {
 }
 function renderWaitPlayhead() {
     const step = waitReplay?.steps[waitReplay.position];
-    const wake = AN.kind === 'waker' ? inspectedWake?.wake : null;
-    const time = step?.time ?? wake?.[1];
+    const linkedWait = AN.kind === 'wait' && wakeCallReturn && D.offcpu[wakeCallReturn.request] === AN.off &&
+        (!AN.locatedWait || AN.locatedWait === AN.off) ? AN.off : null;
+    const wait = waitReplay?.off ?? linkedWait;
+    const wake = inspectedWake?.wake;
+    const atWaker = wake && (AN.kind === 'waker' || (sel === wake[4] && showsSelectedSlice(sel)));
+    const time = wait && ov.off && displayWait(wait) && !TRACKS[wait[0]].hidden ?
+        (step ? step.time : WAKE_OF_OFF.get(OFF_IDX.get(wait))?.[1]) :
+        atWaker && !TRACKS[wake[0]].hidden ? wake[1] : null;
     const offset = time == null ? -1 : (time - view.s) * W / (view.e - view.s);
-    const visible = wake ? !TRACKS[wake[0]].hidden : waitReplay && ov.off && displayWait(waitReplay.off) && !TRACKS[waitReplay.off[0]].hidden;
-    const hidden = offset < 0 || offset >= W || !H || !visible;
+    const hidden = offset < 0 || offset >= W || !H;
     if (elWaitPlayhead.hidden !== hidden) elWaitPlayhead.hidden = hidden;
     if (!hidden) {
+        elWaitPlayhead.classList.toggle('tl-wake-request', !step);
         const transform = 'translateX(' + Math.min(W - 1, Math.round(offset)) + 'px)';
         if (elWaitPlayhead.style.transform !== transform) elWaitPlayhead.style.transform = transform;
     }

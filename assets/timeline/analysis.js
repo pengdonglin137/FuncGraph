@@ -1532,20 +1532,28 @@ function wakerLink(off, wake, label, row = false) {
         esc(trackLabel(TRACKS[wake[0]])) + '">' + esc(label) + '</button>';
 }
 function wakeTargetLabel(wake) { return trackLabel(TRACKS[wake[2]]) + ' · ' + fmtDur(wake[1]); }
-function wakeeLink(wake, phase = null, back = false, waitReturn = null) {
+function wakeRequestTextLink(wake) {
+    const line = WAKE_LINE_BY_REQUEST.get(wake);
+    return !D.no_text && line ?
+        '<button type="button" class="tl-link tl-detail-link" data-line="' + line + '">Open wake request line ' + line + ' in Text</button>' : '';
+}
+function wakeeLink(wake, {phase = null, back = false, waitReturn = null, current = false} = {}) {
     const label = waitReturn && OFF_IDX.get(waitReturn.off) !== wake[5] ?
         'Back to wait chain: ' + trackLabel(TRACKS[waitReturn.off[0]]) :
         (back ? 'Back to wakee: ' : 'Go to wakee: ') + wakeTargetLabel(wake);
     return '<button type="button" class="tl-link tl-detail-link" data-wakee-off="' + wake[5] +
-        '" data-wakee-phase="' + (phase || '') + '"' + (back ? ' data-wake-back' : '') + '>' + esc(label) + '</button>';
+        '" data-wakee-phase="' + (phase || '') + '"' + (back ? ' data-wake-back' : '') +
+        (current ? ' aria-current="true"' : '') + '>' + esc(label) + '</button>';
 }
 function wakeRequestItem(wake, slice, back) {
-    const linked = WAKE_OF_OFF.get(wake[5]) === wake;
-    const target = linked ? wakeeLink(wake, wake === back?.wake ? back.phase : null) :
+    const linked = WAKE_OF_OFF.get(wake[5]) === wake, current = wake === back?.wake;
+    const target = linked ? wakeeLink(wake, {phase: current ? back.phase : null, current}) :
         '<span>Wake request for ' + esc(wakeTargetLabel(wake)) + '</span>';
     const source = wake[4] === slice ? 'Recorded in this call' : 'Recorded in descendant: ' + nameOf(wake[4]);
-    return '<li>' + target + '<div class="an-wake-evidence">' + esc(source) +
-        (linked ? '' : ' · No matching Off-CPU wait recorded') + '</div></li>';
+    const evidence = wakeRequestTextLink(wake);
+    return '<li' + (current && !linked ? ' aria-current="true"' : '') + '>' + (current ? pill('mute', 'Current request') + ' ' : '') +
+        target + '<div class="an-wake-evidence">' + esc(source) +
+        (evidence ? ' · ' + evidence : '') + (linked ? '' : ' · No matching Off-CPU wait recorded') + '</div></li>';
 }
 function wakeeLinksPage(slice, page, back) {
     const [first, limit] = WAKE_REQUEST_RANGES.get(slice), count = limit - first;
@@ -1557,29 +1565,42 @@ function wakeeLinksPage(slice, page, back) {
             '<button type="button" class="tl-btn" data-wake-page="' + (page + 1) + '"' + (end < count ? '' : ' disabled') + '>Next requests</button></div>' : '');
 }
 function wakeeLinksHtml(slice) {
-    if (!WAKE_REQUEST_RANGES.has(slice)) return '';
+    const range = WAKE_REQUEST_RANGES.get(slice);
+    if (!range) return '';
     const back = inspectedWake?.wake[4] === slice ? inspectedWake : null;
+    const request = back ? WAKE_REQUEST_INDEX.get(back.wake) : undefined;
+    const page = request >= range[0] && request < range[1] ? Math.floor((request - range[0]) / WAKE_LINK_PAGE) : 0;
     return '<section class="an-wake-links" aria-label="Wakeup links"><strong>Wakeups</strong>' +
-        (back ? '<div>' + wakeeLink(back.wake, back.phase, true, back.waitReturn) + '</div>' : '') +
-        '<div data-wake-links-list="0">' + wakeeLinksPage(slice, 0, back) + '</div></section>';
+        (back?.waitReturn ? '<div>' + wakeeLink(back.wake, {phase: back.phase, back: true, waitReturn: back.waitReturn}) + '</div>' : '') +
+        '<div data-wake-links-list="' + page + '">' + wakeeLinksPage(slice, page, back) + '</div></section>';
 }
 function paintWakeRequests(list, slice, page) {
     list.dataset.wakeLinksList = page;
     list.innerHTML = wakeeLinksPage(slice, page, inspectedWake);
 }
-function locateWake(wake) {
+function locateWake(time, slice = -1) {
     const span = view.e - view.s;
-    if (wake[1] < view.s || wake[1] >= view.e) panTo(wake[1] - span / 2, span);
+    if (slice >= 0 && time >= sStart[slice] && time <= sEnd[slice]) {
+        const duration = sEnd[slice] - sStart[slice], focusSpan = traceSliceFocusSpan(duration, span);
+        if (focusSpan < span) {
+            panTo(sStart[slice] + (duration - focusSpan) / 2, focusSpan);
+            return;
+        }
+    }
+    if (time < view.s || time >= view.e) panTo(time - span / 2, span);
 }
 function wakeReadingPosition() {
-    return { start: view.s, end: view.e, chartTop: elScroll.scrollTop, detailTop: elDetail.scrollTop,
+    const chartTop = elScroll.scrollTop, chartTrack = visibleTracks[firstTrackEndingAfter(chartTop)];
+    const chartOffset = chartTrack ? chartTop - chartTrack.y : 0;
+    return { start: view.s, end: view.e, chartTop, chartTrack, chartOffset, detailTop: elDetail.scrollTop,
         detailLeft: elDetail.scrollLeft, expanded: detailExpanded };
 }
 function restoreWakeReading(position) {
     if (position.expanded) setDetailExpanded(true);
     view.s = position.start;
     view.e = position.end;
-    elScroll.scrollTop = position.chartTop;
+    const { chartTrack, chartOffset, chartTop } = position;
+    elScroll.scrollTop = chartTrack ? chartTrack.y + Math.min(chartOffset, Math.max(0, chartTrack.h - 1)) : chartTop;
     detailScrollResetPending = false;
     elDetail.scrollTo({ top: position.detailTop, left: position.detailLeft, behavior: 'instant' });
     draw();
@@ -1587,38 +1608,50 @@ function restoreWakeReading(position) {
 function openWaker(off, fromRow) {
     const index = OFF_IDX.get(off), wake = WAKE_OF_OFF.get(index);
     if (!off || !wake || wake[2] !== off[0]) return;
-    const track = TRACKS[wake[0]], slice = wake[4], phase = AN.off === off ? AN.waitPhase : null;
-    if (!track) return;
+    const phase = AN.off === off ? AN.waitPhase : null;
     const waitReturn = AN.kind === 'wait' && waitCache?.off === AN.off ? {
         off: AN.off, denseOff: AN.denseOff, phase: AN.waitPhase, located: AN.locatedWait,
+        replayStep: waitReplay?.off === AN.off ? waitReplay.position : null,
         cache: waitCache, page: waitCache.page, callReturn: wakeCallReturn, fromRow, position: wakeReadingPosition(),
     } : null;
-    const inspection = { phase, wake, waitReturn };
+    showWaker(wake, {phase, waitReturn});
+}
+function showWaker(wake, {phase = null, waitReturn = null} = {}) {
+    const track = TRACKS[wake[0]], slice = wake[4];
+    if (!track) return;
+    const inspection = {phase, wake, waitReturn};
     if (detailExpanded) setDetailExpanded(false);
     revealTaskTrack(track);
-    locateWake(wake);
     const hasSlice = slice >= 0 && slice < N && sTask[slice] === wake[0];
     if (hasSlice && displayCall(slice)) {
         setSelection(slice);
         inspectedWake = inspection;
         showDetail(slice);
         revealRow(slice, { nearest: true });
+        locateWake(wake[1], slice);
     } else {
         range = null;
         setSelection(-1);
         AN.kind = 'waker';
         inspectedWake = inspection;
         const label = trackLabel(track);
+        const evidence = wakeRequestTextLink(wake);
+        const target = WAKE_OF_OFF.get(wake[5]) === wake ?
+            wakeeLink(wake, {phase, back: !!waitReturn, waitReturn}) :
+            'Wake request for ' + esc(wakeTargetLabel(wake)) + ' · No matching Off-CPU wait recorded';
         openDetail('<div class="tl-detail-head"><span class="tl-detail-title">Waker · ' + esc(label) + '</span>' +
             '<button class="tl-close" title="Close (Esc)">×</button></div>' +
             '<section class="an-wake-links" aria-label="Wakeup links"><div>Wake request at ' + fmtDur(wake[1]) +
-            ' · ' + esc(CTX_NAMES[wake[3]]) + '</div><div>' + wakeeLink(wake, phase, true, waitReturn) + '</div>' +
+            ' · ' + esc(CTX_NAMES[wake[3]]) + (evidence ? ' · ' + evidence : '') + '</div><div>' +
+            target + '</div>' +
             '<div class="tl-context-note">' + (hasSlice ? 'The recorded call is hidden by the current CPU or depth setting.' :
                 'No function slice was recorded at the wake request.') + '</div></section>');
         revealTaskTrack(track);
+        locateWake(wake[1]);
     }
     elDetail.scrollTop = elDetail.scrollLeft = 0;
-    elDetail.querySelector('[data-wakee-off]')?.focus({ preventScroll: true });
+    (elDetail.querySelector('[data-wake-back], .an-wake-links [aria-current=true][data-wakee-off]') ??
+        elDetail.querySelector('.an-wake-links [data-wakee-off], .an-wake-links [data-line]'))?.focus({ preventScroll: true });
     draw();
 }
 function openWakee(off, phase, back) {
@@ -1655,6 +1688,7 @@ function restoreWakeWait(origin, linked) {
     waitCache = origin.cache;
     waitCache.page = origin.page;
     showWaitChain(origin.off, origin.denseOff, origin.phase, origin.callReturn);
+    if (origin.replayStep !== null) openWaitReplay(origin.off, origin.replayStep, { reveal: false });
     const located = origin.located ?? (!origin.phase && origin.off === linked ? linked : null);
     if (located) setLocatedWait(located, elDetail.querySelector('tr[data-wait="' + OFF_IDX.get(located) + '"] .an-site-btn'));
     restoreWakeReading(origin.position);
@@ -1671,7 +1705,7 @@ function returnToWakeCall() {
     inspectedWake = origin.inspection;
     showDetail(origin.slice);
     const list = elDetail.querySelector('[data-wake-links-list]');
-    if (origin.page && list) paintWakeRequests(list, origin.slice, origin.page);
+    if (list && +list.dataset.wakeLinksList !== origin.page) paintWakeRequests(list, origin.slice, origin.page);
     restoreWakeReading(origin.position);
     list?.querySelector('[data-wakee-off="' + origin.request + '"]')?.focus({ preventScroll: true });
 }
@@ -1880,8 +1914,8 @@ function waitReplayFacts(off, steps) {
     const runnable = off[8] ? off[1] : ready;
     return [before, runnable == null ? 'Runnable wait: unknown' : 'Runnable wait: ' + formatWaitDuration(runnable, off[2], open)];
 }
-function waitReplayHtml(off, wakerJump) {
-    if (!TIMED) return wakerJump ? '<div class="an-wake-links">' + wakerJump + '</div>' : '';
+function waitReplayHtml(off, shortcuts) {
+    if (!TIMED) return shortcuts ? '<div class="an-wake-links">' + shortcuts + '</div>' : '';
     const steps = waitReplaySteps(off);
     let previous = off[1];
     const buttons = steps.map((step, index) => {
@@ -1892,7 +1926,7 @@ function waitReplayHtml(off, wakerJump) {
     }).join('');
     return '<section class="an-wait-replay" aria-label="Wait replay">' +
         '<div class="an-wait-shortcuts"><button class="tl-btn an-replay-open" type="button" data-act="replay-open" aria-expanded="false" aria-controls="tlWaitReplay">' +
-        '▶ Replay wait</button>' + wakerJump + '</div><div id="tlWaitReplay" hidden>' +
+        '▶ Replay wait</button>' + shortcuts + '</div><div id="tlWaitReplay" hidden>' +
         '<div class="an-replay-facts">' + waitReplayFacts(off, steps).map(fact => '<span>' + esc(fact) + '</span>').join('') + '</div>' +
         '<div class="an-replay-steps" role="group" aria-label="Wait events; times are relative to the preceding recorded step">' + buttons + '</div>' +
         '<div class="an-replay-status" role="status" aria-atomic="true"></div><div class="an-replay-controls" role="group" aria-label="Wait playback">' +
@@ -1922,7 +1956,7 @@ function waitReplayPhase() {
     if (off[8] || ready == null) return [off[1], off[2]];
     return position >= 2 ? [ready, off[2]] : [off[1], ready];
 }
-function setWaitStep(position) {
+function setWaitStep(position, { reveal = true } = {}) {
     const {off, steps, recorded} = waitReplay, step = steps[position];
     if (!step || step.time == null) return;
     waitReplay.position = position;
@@ -1948,7 +1982,7 @@ function setWaitStep(position) {
     const stamp = fmtAbs(step.time);
     replay.querySelector('.an-replay-status').textContent = step.note +
         (stamp ? ' · ' + stamp + ' s' : '') + (step.line && D.no_text ? ' · line ' + step.line + ' (Text omitted)' : '');
-    if (ov.off && displayWait(off) && (step.time < view.s || step.time >= view.e)) {
+    if (reveal && ov.off && displayWait(off) && (step.time < view.s || step.time >= view.e)) {
         const span = view.e - view.s;
         if (panTo(step.time - span / 2, span)) { draw(); return; }
     }
@@ -1965,25 +1999,39 @@ function queueWaitReplay() {
         else queueWaitReplay();
     }, 1100);
 }
+function setWaitReplayVisible(visible) {
+    const replay = elDetail.querySelector('#tlWaitReplay');
+    const action = elDetail.querySelector('[data-act=replay-open]');
+    replay.hidden = !visible;
+    action.setAttribute('aria-expanded', String(visible));
+    action.textContent = visible ? 'Hide replay' : '▶ Replay wait';
+    return replay;
+}
+function openWaitReplay(off, position = 0, { reveal = true } = {}) {
+    const replay = setWaitReplayVisible(true);
+    const steps = waitReplaySteps(off);
+    const recorded = steps.flatMap((step, index) => step.missing ? [] : [index]);
+    waitReplay = {off, steps, recorded, position, timer: 0};
+    const visible = ov.off && displayWait(off);
+    if (reveal && visible) {
+        revealWaitRow(off);
+        zoomTo(off[1], off[2], -1);
+    }
+    setWaitStep(position, { reveal });
+    if (!reveal) return;
+    if (!visible) toast('Show Off-CPU and choose All CPUs to see the playhead.');
+    if (replay.getBoundingClientRect().bottom > elDetail.getBoundingClientRect().bottom)
+        revealDetailTable(replay.previousElementSibling);
+}
 function handleWaitReplay(action) {
     const name = action.dataset.act;
     if (name === 'replay-open') {
-        const replay = elDetail.querySelector('#tlWaitReplay');
-        replay.hidden = !!waitReplay;
-        action.setAttribute('aria-expanded', String(!replay.hidden));
-        action.textContent = replay.hidden ? '▶ Replay wait' : 'Hide replay';
-        if (replay.hidden) { pauseWaitReplay(); waitReplay = null; drawTracks(); return; }
-        const off = AN.off;
-        const steps = waitReplaySteps(off);
-        const recorded = steps.flatMap((step, index) => step.missing ? [] : [index]);
-        waitReplay = {off, steps, recorded, position: 0, timer: 0};
-        if (ov.off && displayWait(off)) {
-            revealWaitRow(off);
-            zoomTo(off[1], off[2], -1);
-        }
-        setWaitStep(0);
-        if (!ov.off || !displayWait(off)) toast('Show Off-CPU and choose All CPUs to see the playhead.');
-        if (replay.getBoundingClientRect().bottom > elDetail.getBoundingClientRect().bottom) revealDetailTable(action.parentElement);
+        if (waitReplay) {
+            pauseWaitReplay();
+            waitReplay = null;
+            setWaitReplayVisible(false);
+            drawTracks();
+        } else openWaitReplay(AN.off);
         return;
     }
     if (!waitReplay) return;
@@ -2043,7 +2091,8 @@ function showWaitChain(off, denseOff = 0, phase = null, callReturn = AN.kind ===
         wakerLink(off, wake, 'Go to waker: ' + trackLabel(TRACKS[wake[0]])) : '';
     const back = wakeCallReturn ? '<button type="button" class="tl-link tl-detail-link" data-wake-call-back>Back to wake call: ' +
         esc(nameOf(wakeCallReturn.slice)) + '</button>' : '';
-    html += (back ? '<div class="an-wake-links">' + back + '</div>' : '') + waitReplayHtml(off, wakerJump) + '<div class="an-hint an-wait-hint">' +
+    html += (back ? '<div class="an-wake-links">' + back + '</div>' : '') + waitReplayHtml(off, wakerJump + wakeRequestTextLink(wake)) +
+        '<div class="an-hint an-wait-hint">' +
         (denseOff ? '<div class="an-wait-dense">' + denseOffMessage(denseOff) + '</div>' : '') +
         (!D.caps.sched_events ? '<div>Capture sched_switch and sched_waking (fgcapture.sh --sched) to record wakeups.</div>' : '') +
         '<details><summary>' + (TIMED ? 'Further rows: temporal candidates, not proven dependencies · ≤ 50 ms · all tasks' :

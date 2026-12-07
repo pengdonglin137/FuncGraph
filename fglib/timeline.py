@@ -210,7 +210,7 @@ class TimelineBuilder:
         self.preempt_base = 0
         self.preempt_exit_base = 0
         self.lost = []            # [cpu, ts, count, line]
-        self.wake_events = []     # [waker_tid, ts, target_tid, ctx, waker_slice, offcpu_rec|None]
+        self.wake_events = []     # [waker_tid, ts, target_tid, ctx, waker_slice, offcpu_rec|None, line]
         self.ready_events = []
         self.wait_focus = wait_focus
         self.focused_wait = None
@@ -737,7 +737,7 @@ class TimelineBuilder:
                         self.focused_request_line = lineno
                 ctx = lctx if lctx is not None else (task.stack[-1].ctx if task.stack else CTX_TASK)
                 waker_slice = task.stack[-1].idx if task.stack else -1
-                self.wake_events.append([task.tid, ts, target.tid, ctx, waker_slice, record if linked else None])
+                self.wake_events.append([task.tid, ts, target.tid, ctx, waker_slice, record if linked else None, lineno])
             else:
                 linked = kind == 'wakeup' and waiting and not target.off_ready
                 if linked:
@@ -1256,6 +1256,8 @@ class TimelineBuilder:
         }
         if wait_evidence:
             data['wait_evidence'] = wait_evidence
+        if timed and self.wake_events:
+            data['wake_lines'] = [wake[6] for wake in self.wake_events]
         if self.focused_wait_closed:
             wake_line, phase = self.wait_focus[3:]
             if phase == 'runnable':

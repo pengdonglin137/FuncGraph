@@ -846,7 +846,7 @@ chart preparation or stealing focus later. See [help interaction and verificatio
 | Esc | clear the selection |
 | `?` | shortcut help |
 | click a line number | copy an anchor link (`#Lnumber`) to share the exact line |
-| Alt + click a line, or `Alt+Enter` on a focused row | show this call in the timeline |
+| Alt + click a line, or `Alt+Enter` on a focused row | show the corresponding call or recorded wake request in the timeline |
 
 You can also click, tap, or use the keyboard to select a Text row and choose
 **In Timeline · L…** in the toolbar. In the compact toolbar at 360px or less,
@@ -856,7 +856,7 @@ the tooltip and accessible name keep it in full. If expanded details are hiding 
 the jump restores the chart and details together without changing the saved split.
 Pressing Escape to clear the selection also
 clears the jump target. If the row has no recorded slice, Timeline explains when it shows the
-preceding call instead. Keyboard activation focuses the chart after an exact match.
+preceding call instead. A `sched_waking` row with source evidence opens that exact request, without substituting a prior call if its waker slice was not recorded. A wakee link is available only when an Off-CPU wait matches. Keyboard activation focuses the chart after an exact call match.
 Use Timeline shortcuts immediately, or press Enter again on the same call to return to
 the original entry or exit line. After a direct jump in either direction, use **Return to
 Text** or **Return to Timeline** beside the view tabs to go back (shown as
@@ -1595,11 +1595,15 @@ The error navigator in the toolbar (`◀ N errors · to user ▶`): click the la
 
 ### 7.5 Wait chain (click an off-CPU segment)
 
-Click **Go to waker** near the top of the details or a **woken by** link in the table to jump to the recorded wake request. If the waker's call was recorded and is visible, the report opens that slice; otherwise it shows the task and event time without guessing a call. **Back to wakee** restores the original wait phase and time window. For a link in a later row, **Back to wait chain** restores the original chain page, scroll position, and link focus.
+Click **Go to waker** near the top of the details or a **woken by** link in the table to jump to the recorded wake request. If the waker's call was recorded and is visible, the report opens that slice and zooms in if it is too narrow. Otherwise it shows the task and event time without guessing a call. **Back to wakee** restores the original wait phase and time window. For a link in a later row, **Back to wait chain** restores the original chain page, scroll position, and link focus.
 
-You can also select a function slice directly. **Wakeups** lists `sched_waking` requests recorded in the call or its descendants, with the target task, time, and the function where the request was recorded. **Go to wakee** opens the wait chain when the request matches an Off-CPU wait. Use **Back to wake call** to restore the original slice, request page, and time window, even if the request came from a descendant. If no wait matches, the report shows the request without inferring a wait or resume. The list follows recorded parent-child relationships, not overlapping times.
+You can also select a function slice directly. **Wakeups** lists `sched_waking` requests recorded in the call or its descendants, with the target task, time, and the function where the request was recorded. When following a link from a wait, the list opens to the matching page and labels the event **Current request**. **Go to wakee** opens the wait chain when the request matches an Off-CPU wait. Use **Back to wake call** to restore the original slice, request page, and time window, even if the request came from a descendant. If no wait matches, the report shows the request without inferring a wait or resume. The list follows recorded parent-child relationships, not overlapping times.
 
-Select **Replay wait** to inspect the selected wait. Pick a step directly, scrub between events, or use the previous/next buttons. **Play steps** uses fixed pauses without rescaling trace time; **Zoom to phase** frames the current interval. **Open line … in Text** is available when the report has a source line. Missing events are not invented, and a task that was already runnable at switch-out does not need a wakeup. **Seen running** marks the first subsequent observation rather than claiming an exact switch-in.
+After following a link, the dashed timeline marker shows the recorded wake request, not when the task became runnable. During replay, the solid marker shows the active step instead. Following a link can expand a collapsed track; on return, the original top track stays at the same position in the viewport.
+
+When the source line is available, **Open wake request line … in Text** in the wait details or next to the wake request opens the recorded `sched_waking` without starting replay. Use **Return to Timeline** to go back.
+
+Select **Replay wait** to inspect the selected wait. Pick a step directly, scrub between events, or use the previous/next buttons. **Play steps** uses fixed pauses without rescaling trace time; **Zoom to phase** frames the current interval. After a detour to the waker, replay returns paused at the same step without moving the viewport. **Open line … in Text** is available when the report has a source line. Missing events are not invented, and a task that was already runnable at switch-out does not need a wakeup. **Seen running** marks the first subsequent observation rather than claiming an exact switch-in.
 
 Try the [mixed-sample walkthrough](examples.md#read-an-off-cpu-wait), then [verify the scheduling events in Text](examples.md#verify-the-wait-in-text). **Off-CPU** is the time away from the CPU, not necessarily time blocked. To explain a long bar, check the selected row's **switch-out state**, **wake latency**, and **run again on** together:
 

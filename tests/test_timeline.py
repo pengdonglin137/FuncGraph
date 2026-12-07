@@ -284,6 +284,9 @@ class SyntheticTest(unittest.TestCase):
         self.assertEqual(d['strings'][r[5]], 'S')
         self.assertEqual(r[9], waker)
         self.assertEqual(d['wake_ready'], [[ts + 4000, target, off]])
+        evidence = next(row for row in d['wait_evidence'] if row[0] == off)
+        self.assertGreater(evidence[2], 0)
+        self.assertEqual(d['wake_lines'], [evidence[2]])
 
     def test_wakeup_only_is_not_attributed_to_the_recording_cpu(self):
         data = build('\n'.join(line for line in SYNTH_WAKE.splitlines() if 'sched_waking:' not in line))

@@ -774,6 +774,9 @@ const OFF_IDX = new Map(D.offcpu.map((r, i) => [r, i]));
 const WAKE_OF_OFF = new Map();
 const WAKE_REQUEST_RANGES = new Map();
 const WAKE_REQUESTS = [];
+const WAKE_REQUEST_INDEX = new WeakMap();
+const WAKE_REQUEST_BY_LINE = new Map();
+const WAKE_LINE_BY_REQUEST = new WeakMap();
 function* indexWakeRequests(direct) {
     const nodes = new Map(), roots = [], status = 'Indexing wakeup call trees…';
     for (const source of direct.keys()) {
@@ -800,6 +803,7 @@ function* indexWakeRequests(direct) {
             if (node.start < 0) {
                 node.start = WAKE_REQUESTS.length;
                 for (const wake of direct.get(node.slice) || []) {
+                    if (wake[5] >= 0 || WAKE_LINE_BY_REQUEST.has(wake)) WAKE_REQUEST_INDEX.set(wake, WAKE_REQUESTS.length);
                     WAKE_REQUESTS.push(wake);
                     if (WAKE_REQUESTS.length % PREPARE_BATCH === 0) yield status;
                 }
@@ -859,7 +863,13 @@ if (WAKES.length) {
         const stop = Math.min(start + WAKE_BLOCK_SIZE, WAKES.length);
         for (let index = start; index < stop; index++) {
             const wake = WAKES[index], off = wakeOff(wake);
-            if (off && off[0] === wake[2]) WAKE_OF_OFF.set(wake[5], wake);
+            const linked = off && off[0] === wake[2];
+            if (linked) WAKE_OF_OFF.set(wake[5], wake);
+            const line = D.wake_lines?.[index] ?? (linked ? WAIT_EVIDENCE.get(wake[5])?.[1] : 0);
+            if (Number.isSafeInteger(line) && line > 0) {
+                WAKE_REQUEST_BY_LINE.set(line, wake);
+                WAKE_LINE_BY_REQUEST.set(wake, line);
+            }
             const slice = wake[4];
             if (slice >= 0 && slice < N && sTask[slice] === wake[0] && TRACKS[wake[2]]) {
                 if (!direct.has(slice)) direct.set(slice, []);

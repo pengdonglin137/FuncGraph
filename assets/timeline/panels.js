@@ -3470,6 +3470,11 @@ function gotoText(lineNumber, origin = null) {
     return result;
 }
 function revealLine(lineNumber, focusChart = false) {
+    const wake = WAKE_REQUEST_BY_LINE.get(lineNumber);
+    if (wake) {
+        showWaker(wake);
+        return;
+    }
     const index = sliceForLine(lineNumber);
     const exact = index >= 0 && (sLine[index] === lineNumber || sEline?.[index] === lineNumber);
     const message = index < 0 ? 'No Timeline slice for L' + lineNumber + '.' : exact ? '' :

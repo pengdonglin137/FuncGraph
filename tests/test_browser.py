@@ -75,7 +75,8 @@ class BrowserSmokeTest(unittest.TestCase):
             '1.000060000 |  0) waker-43 | /* sched_switch: prev_comm=waker prev_pid=43 prev_prio=120 '
             'prev_state=R ==> next_comm=worker next_pid=42 next_prio=120 */\n'
             ' 0) waker-43 => worker-42\n'
-            '1.000065000 |  0) worker-42 | /* tracing_mark_write: resumed */\n', encoding='utf-8')
+            '1.000065000 |  0) worker-42 | /* tracing_mark_write: resumed */\n'
+            '1.000070000 |  0) worker-42 | /* sched_waking: comm=unknown pid=99 prio=120 target_cpu=000 */\n', encoding='utf-8')
         report = workspace / 'scheduling-only.html'
         result = subprocess.run([sys.executable, os.path.join(helpers.ROOT, 'funcgraph.py'), '--no-config',
                                  '--timeline', '--filter', '--output', str(report), str(trace)],
@@ -103,11 +104,39 @@ class BrowserSmokeTest(unittest.TestCase):
         wait = self.download_csv('[data-act=wait-csv]')[0]
         self.assertEqual(wait['wake_latency_ns'], '30000')
 
+        request_source = self.page.get_by_role('button', name='Open wake request line 3 in Text', exact=True)
+        wait_view = self.ev("fgView('timeline').probe().view()")
+        for from_waker in (False, True):
+            if from_waker:
+                self.page.locator('.an-wait-shortcuts [data-waker-off]').click()
+            request_source.click(timeout=2000)
+            self.page.locator('#L3.keyboard-selected[data-event="sched_waking"]').wait_for()
+            self.page.get_by_role('button', name='Return to Timeline', exact=True).click()
+            request_source.wait_for()
+            self.assertTrue(request_source.evaluate('node => node === document.activeElement'))
+        self.page.get_by_role('button', name='Back to wakee:', exact=False).press('Enter')
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), wait_view)
+        self.assertFalse(self.page.locator('#tlWaitReplay').is_visible())
+
         self.page.get_by_role('button', name='Replay wait').click()
         self.page.get_by_role('button', name='Seen running').click()
         self.assertIn('exact switch-in not established', self.page.locator('.an-replay-status').inner_text())
         self.page.get_by_role('button', name='Open line 7 in Text').click()
         self.page.locator('#L7.keyboard-selected').wait_for()
+
+        for line, task, linked in ((3, 'waker', True), (8, 'worker', False)):
+            row = self.page.locator(f'#L{line}[data-event="sched_waking"]')
+            row.click(modifiers=['Alt'])
+            self.page.get_by_text(f'Waker · {task}', exact=False).wait_for(timeout=2000)
+            self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
+            details = self.page.locator('.an-wake-links')
+            self.assertTrue(details.get_by_role('button', name=f'Open wake request line {line} in Text').is_visible())
+            self.assertEqual(details.locator('[data-wakee-off]').count(), int(linked))
+            if not linked:
+                self.assertIn('No matching Off-CPU wait recorded', details.inner_text())
+            self.page.get_by_role('button', name='Return to Text', exact=True).click()
+            row.wait_for()
+            self.assertTrue(self.page.get_by_role('button', name=f'In Timeline · L{line}', exact=True).is_enabled())
 
         self.page.locator('.view-tab[data-view=text]').click()
         self.page.get_by_role('button', name='Events: shown', exact=True).click()
@@ -4307,6 +4336,40 @@ class BrowserSmokeTest(unittest.TestCase):
         self.assertIn('13–13 of 13', self.page.locator('.an-wake-pages').inner_text())
         self.assertEqual(request.evaluate('(node) => node === document.activeElement'), True)
 
+    def test_go_to_waker_opens_the_exact_request_page_and_preserves_manual_paging(self):
+        waits = [[0, 100000, 200000, 1, -1, -1, 0, 0, 0, 1],
+                 [0, 300000, 400000, 1, -1, -1, 0, 0, 0, 1]]
+        wakes = [[1, 140000, 0, 0, 1, 0]]
+        wakes.extend([1, 150000 + number * 5000, 0, 0, 1, -1] for number in range(24))
+        wakes.append([1, 340000, 0, 0, 1, 1])
+        self.open_wait_data(offcpu=waits, wakeups=wakes)
+        self.ev("() => { const model = fgView('timeline').probe(); model.wait(model.TRACKS[0].off[1]); }")
+        self.page.locator('.an-wait-shortcuts [data-waker-off="1"]').press('Enter')
+        pager = self.page.locator('.an-wake-pages')
+        self.assertIn('25–26 of 26', pager.inner_text())
+        current = self.page.locator('.an-wake-requests [aria-current="true"]')
+        self.assertEqual(current.get_attribute('data-wakee-off'), '1')
+        self.assertIn('Current request', current.locator('..').inner_text())
+
+        previous = self.page.get_by_role('button', name='Previous requests', exact=True)
+        previous.press('Enter')
+        previous.press('Enter')
+        self.assertIn('1–12 of 26', pager.inner_text())
+        self.assertEqual(current.count(), 0)
+        earlier = self.page.locator('.an-wake-requests [data-wakee-off="0"]')
+        earlier.press('Enter')
+        self.page.get_by_role('button', name='Back to wake call:', exact=False).press('Enter')
+        self.assertIn('1–12 of 26', pager.inner_text())
+        self.assertTrue(earlier.evaluate('node => node === document.activeElement'))
+        self.assertEqual(current.count(), 0)
+
+        next_page = self.page.get_by_role('button', name='Next requests', exact=True)
+        next_page.press('Enter')
+        next_page.press('Enter')
+        self.assertEqual(current.get_attribute('data-wakee-off'), '1')
+        self.page.get_by_role('button', name='Back to wakee:', exact=False).press('Enter')
+        self.assertEqual(self.page.locator('.an-wait-shortcuts [data-waker-off]').get_attribute('data-waker-off'), '1')
+
     def test_wait_chain_wakeup_links_round_trip_to_the_exact_wait_phase(self):
         records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1],
                    [0, 400000, 600000, 1, 0, -1, 0, 1, 0, 1]]
@@ -4329,6 +4392,120 @@ class BrowserSmokeTest(unittest.TestCase):
         self.assertEqual(self.page.locator('.an-wait-phase').count(), 0)
         self.assertEqual(self.page.locator('tr[data-wait="1"] .an-site-btn').get_attribute('aria-current'), 'location')
 
+    def test_nested_wake_returns_keep_the_original_track_at_the_same_offset(self):
+        names = ['second_wakee', 'second_wakee_child', 'waker', 'waker_child', 'first_wakee']
+        task_names = ['second-wakee', 'waker', 'first-wakee'] + [f'tail-{index}' for index in range(24)]
+        tasks = [dict(pid=index + 1, comm=name, kind=0, cpu=0) for index, name in enumerate(task_names)]
+        self.open_range_data(names + ['tail'] * 24, starts=[0] * 29,
+                             durations=[1000000, 100000, 900000, 100000, 800000] + [1000] * 24,
+                             parents=[-1, 0, -1, 2, -1] + [-1] * 24,
+                             columns={'task': [0, 0, 1, 1, 2] + list(range(3, 27)),
+                                      'depth': [0, 10, 0, 10, 0] + [0] * 24},
+                             extra={'tasks': tasks, 'offcpu': [[2, 200000, 320000, 1, -1, -1, 0, 0, 0, 1],
+                                                              [0, 400000, 550000, 11, -1, -1, 0, 0, 0, 1]],
+                                    'wakeups': [[1, 280000, 2, 0, 2, 0], [1, 480000, 0, 0, 2, 1]]})
+
+        for track_id in (0, 1):
+            point = self.ev('''trackId => {
+                const track = fgView('timeline').probe().TRACKS[trackId];
+                const pane = document.querySelector('.tl-scroll');
+                pane.scrollTop = track.y;
+                const canvas = document.querySelector('.tl-canvas').getBoundingClientRect();
+                return [canvas.left + 120, canvas.top + track.y - pane.scrollTop + 8];
+            }''', track_id)
+            self.page.mouse.click(*point)
+            self.assertTrue(self.ev("id => fgView('timeline').probe().TRACKS[id].collapsed", track_id))
+
+        scroll = self.page.locator('.tl-scroll')
+        position = '''(node, {id, offset}) => {
+            const model = fgView('timeline').probe(), track = model.TRACKS[id];
+            if (offset !== undefined) node.scrollTop = track.y + offset;
+            return {offset: node.scrollTop - track.y, view: model.view()};
+        }'''
+        self.ev("() => { const model = fgView('timeline').probe(); model.wait(model.TRACKS[2].off[0]); }")
+        first_wait = scroll.evaluate(position, {'id': 2, 'offset': 5})
+        self.assertEqual(first_wait['offset'], 5)
+        source = self.page.locator('.an-wait-shortcuts [data-waker-off="0"]')
+        source.press('Enter')
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 2)
+        waker = scroll.evaluate(position, {'id': 1, 'offset': 7})
+        self.assertEqual(waker['offset'], 7)
+        target = self.page.locator('.an-wake-requests [data-wakee-off="1"]')
+        target.press('Enter')
+        self.assertFalse(self.ev("fgView('timeline').probe().TRACKS.some(track => track.collapsed)"))
+
+        self.page.get_by_role('button', name='Back to wake call: waker', exact=True).press('Enter')
+        self.assertEqual(scroll.evaluate(position, {'id': 1}), waker)
+        self.assertTrue(target.evaluate('node => node === document.activeElement'))
+        self.page.get_by_role('button', name='Back to wakee:', exact=False).press('Enter')
+        self.assertEqual(scroll.evaluate(position, {'id': 2}), first_wait)
+        self.assertTrue(source.evaluate('node => node === document.activeElement'))
+
+    def test_go_to_waker_frames_only_a_narrow_recorded_call(self):
+        tasks = [dict(pid=1, comm='wakee', kind=0, cpu=0), dict(pid=2, comm='waker', kind=0, cpu=1)]
+        waits = [[0, 100000, 300000, 1, -1, -1, 0, 0, 0, 1],
+                 [0, 400000, 9000000, 1, -1, -1, 0, 0, 0, 1]]
+        wakes = [[1, 130000, 0, 0, 1, 0], [1, 430000, 0, 0, 2, 1]]
+        self.open_range_data(['waiting', 'tiny_waker', 'long_waker'], starts=[0, 129980, 420000],
+                             durations=[10000000, 40, 8000000], columns={'task': [0, 1, 1]},
+                             extra={'tasks': tasks, 'offcpu': waits, 'wakeups': wakes})
+        for index, is_narrow in enumerate((True, False)):
+            self.ev("index => { const model = fgView('timeline').probe(); model.wait(model.TRACKS[0].off[index]); }", index)
+            before = self.ev("fgView('timeline').probe().view()")
+            self.page.locator(f'.an-wait-shortcuts [data-waker-off="{index}"]').press('Enter')
+            selection = self.ev('''() => {
+                const model = fgView('timeline').probe(), index = model.sel();
+                const [start, end] = model.view(), box = document.querySelector('.tl-canvas').getBoundingClientRect();
+                return {index, start, end, width: (model.sEnd[index] - model.sStart[index]) * box.width / (end - start)};
+            }''')
+            self.assertEqual(selection['index'], index + 1)
+            if is_narrow:
+                self.assertGreaterEqual(selection['width'], 40, selection)
+                self.assertLess(selection['start'], 129980, selection)
+                self.assertGreater(selection['end'], 130020, selection)
+            else:
+                self.assertEqual([selection['start'], selection['end']], before)
+            self.page.get_by_role('button', name='Back to wakee:', exact=False).press('Enter')
+            self.assertEqual(self.ev("fgView('timeline').probe().view()"), before)
+
+    def test_wake_links_mark_the_request_on_both_sides_separately_from_readiness(self):
+        records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1]]
+        self.open_wait_data(offcpu=records, wakeups=[[1, 130000, 0, 0, 1, 0]], wake_ready=[[180000, 0, 0]])
+        self.ev("fgView('timeline').probe().select(1)")
+        playhead = self.page.locator('.tl-wait-playhead')
+        request_marker = self.page.locator('.tl-wait-playhead.tl-wake-request')
+        playhead.wait_for(state='hidden')
+
+        def marker_at(time):
+            self.page.wait_for_function('''time => {
+                const [start, end] = fgView('timeline').probe().view();
+                const width = document.querySelector('.tl-canvas').getBoundingClientRect().width;
+                const marker = document.querySelector('.tl-wait-playhead');
+                const offset = Math.round((time - start) * width / (end - start));
+                return !marker.hidden && marker.style.transform === `translateX(${offset}px)`;
+            }''', arg=time, timeout=2000)
+
+        self.page.locator('.an-wake-requests [data-wakee-off="0"]').press('Enter')
+        marker_at(130000)
+        self.assertTrue(request_marker.is_visible())
+        self.page.get_by_role('button', name='Replay wait').click()
+        self.page.locator('[data-phase="ready"]').click()
+        marker_at(180000)
+        self.assertFalse(request_marker.is_visible())
+        self.page.get_by_role('button', name='Hide replay').click()
+        marker_at(130000)
+        self.assertTrue(request_marker.is_visible())
+
+        self.page.locator('.an-wait-shortcuts [data-waker-off]').press('Enter')
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 1)
+        marker_at(130000)
+        self.assertTrue(request_marker.is_visible())
+        self.page.get_by_role('button', name='Back to wakee:', exact=False).press('Enter')
+        marker_at(130000)
+        self.assertTrue(request_marker.is_visible())
+        self.page.get_by_role('button', name='Back to wake call:', exact=False).press('Enter')
+        playhead.wait_for(state='hidden')
+
     def test_wait_chain_wakeup_without_slice_shows_request_and_return_link(self):
         records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1]]
         self.open_wait_data(offcpu=records, wakeups=[[1, 130000, 0, 0, -1, 0]])
@@ -4338,6 +4515,40 @@ class BrowserSmokeTest(unittest.TestCase):
         self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
         self.page.get_by_role('button', name='Back to wakee:', exact=False).click()
         self.assertEqual(self.page.locator('tr[data-wait="0"] .an-site-btn').get_attribute('aria-current'), 'location')
+
+    def test_wait_replay_returns_paused_at_the_same_step_without_moving_the_view(self):
+        records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1]]
+        self.open_wait_data(offcpu=records, wakeups=[[1, 130000, 0, 0, 1, 0]], wake_ready=[[180000, 0, 0]])
+        self.page.get_by_role('button', name='Replay wait').click()
+        self.page.locator('[data-phase="ready"]').click()
+        playhead = self.page.locator('.tl-wait-playhead')
+        playhead.wait_for(state='visible')
+        original_playhead = playhead.evaluate('node => node.style.transform')
+        current = self.page.locator('.an-replay-steps [aria-current=step]')
+        self.assertEqual(current.get_attribute('data-phase'), 'ready')
+
+        for keep_playhead_visible in (True, False):
+            with self.subTest(keep_playhead_visible=keep_playhead_visible):
+                if not keep_playhead_visible:
+                    self.ev("fgView('timeline').probe().zoomTo(215000, 260000, -1)")
+                original_view = self.ev("fgView('timeline').probe().view()")
+                self.ev('''() => {
+                    document.querySelector('[data-act="replay-play"]').click();
+                    document.querySelector('.an-wait-shortcuts [data-waker-off]').click();
+                }''')
+                self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 1)
+                self.assertFalse(self.page.locator('#tlWaitReplay').is_visible())
+                self.page.get_by_role('button', name='Back to wakee:', exact=False).click()
+                self.assertTrue(self.page.locator('#tlWaitReplay').is_visible())
+                self.assertTrue(self.page.get_by_role('button', name='Play steps', exact=True).is_visible())
+                self.assertEqual(current.get_attribute('data-phase'), 'ready')
+                self.assertEqual(self.ev("fgView('timeline').probe().view()"), original_view)
+                playhead.wait_for(state='visible' if keep_playhead_visible else 'hidden')
+                if keep_playhead_visible:
+                    self.assertEqual(playhead.evaluate('node => node.style.transform'), original_playhead)
+
+        self.page.get_by_role('button', name='Next recorded step').click()
+        self.assertEqual(current.get_attribute('data-phase'), 'run')
 
     def test_wait_chain_returns_from_later_waker_to_original_page_and_focus(self):
         self.open_wait_data(count=225)

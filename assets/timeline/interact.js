@@ -149,12 +149,15 @@ function zoomTo(s, e, revealSlice) {
     if (revealSlice >= 0) revealRow(revealSlice);
     draw();
 }
+function traceSliceFocusSpan(duration, span) {
+    return duration > 0 && W > 0 && duration * W < span * 48
+        ? Math.min(span, Math.max(MIN_ZOOM_SPAN, duration * Math.max(2, W / 56))) : span;
+}
 function frameTraceSlice(index) {
     const start = sStart[index], end = sEnd[index], duration = end - start;
     const span = view.e - view.s;
     if (duration > span) { zoomTo(start, end, -1); return; }
-    const nextSpan = duration > 0 && W > 0 && duration * W < span * 48
-        ? Math.min(span, Math.max(MIN_ZOOM_SPAN, duration * Math.max(2, W / 56))) : span;
+    const nextSpan = traceSliceFocusSpan(duration, span);
     if (nextSpan === span && start >= view.s && end <= view.e && start < view.e && end > view.s) return;
     view.s = start + (duration - nextSpan) / 2;
     view.e = view.s + nextSpan;
