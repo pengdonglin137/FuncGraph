@@ -22,7 +22,7 @@ if [[ ! -x "$build/bin/kernelshark" || ! -s "$build/lib/plugin-funcgraph.so" ]];
     exit 1
 fi
 
-printf '\nStart KernelShark: %q kernelshark [/path/to/trace.dat]\n' "$root/fgreport"
+printf '\nStart KernelShark: %q kernelshark [/path/to/trace.dat or /path/to/ftrace.txt]\n' "$root/fgreport"
 if [[ $action == build-desktop ]]; then
     "$root/fgreport" kernelshark --install-desktop
 else

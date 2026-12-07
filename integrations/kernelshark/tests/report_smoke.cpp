@@ -147,6 +147,10 @@ int main(int argc, char **argv)
     QDesktopServices::setUrlHandler(QStringLiteral("file"), &browser, "capture");
     const QString defaultInstance = rawInstance(QFile::decodeName(argv[4]));
     const QString selectedInstance = argc == 6 ? rawInstance(QFile::decodeName(argv[5])) : defaultInstance;
+    const bool textInput = qEnvironmentVariableIntValue("FG_TEST_REPORT_TEXT") != 0;
+    const auto sourceLabel = [textInput](const QString &instance) {
+        return textInput ? QStringLiteral("Text recording") : bufferLabel(instance);
+    };
     const QString trace = QFileInfo(QFile::decodeName(argv[3])).canonicalFilePath();
     require(!trace.isEmpty(), "trace fixture does not exist");
     const auto secondTrace = qEnvironmentVariable("FG_TEST_REPORT_SECOND_TRACE");
@@ -409,7 +413,7 @@ int main(int argc, char **argv)
                 file->setCurrentIndex(second);
             }
             auto *buffer = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-buffer"));
-            require(buffer && buffer->currentText() == bufferLabel(scopeMode.isEmpty() ? defaultInstance : selectedInstance),
+            require(buffer && buffer->currentText() == sourceLabel(scopeMode.isEmpty() ? defaultInstance : selectedInstance),
                     "incorrect default buffer");
             auto *tasks = dialog->findChild<QComboBox *>(QStringLiteral("funcgraph-report-task"));
             if (!tasks) {
@@ -592,7 +596,7 @@ int main(int argc, char **argv)
             auto *pidError = dialog->findChild<QLabel *>(QStringLiteral("funcgraph-report-task-pid-error"));
             if (pidInputMode)
                 require(pidInput && pidError && pidInput->isVisible() && pidError->isHidden(), "PID field or its validation message is missing");
-            const int index = buffer->findText(bufferLabel(selectedInstance));
+            const int index = buffer->findText(sourceLabel(selectedInstance));
             require(index >= 0, "requested buffer not listed");
             if (selectedInstance != defaultInstance) {
                 require(buffer->isEnabled(), "buffer selector is disabled despite multiple buffers");
@@ -726,7 +730,8 @@ int main(int argc, char **argv)
                     window.traceMarkers()->markerBPos() == markerB, "report changed KernelShark viewport or markers");
 #endif
         const auto instances = arguments.filter(QRegularExpression(QStringLiteral("^--raw-instance(?:=|$)")));
-        require(instances == QStringList{QStringLiteral("--raw-instance=") + selectedInstance}, "wrong raw-instance option");
+        require(instances == (textInput ? QStringList{} : QStringList{QStringLiteral("--raw-instance=") + selectedInstance}),
+                "wrong raw-instance option");
         const auto pids = arguments.filter(QRegularExpression(QStringLiteral("^--pid(?:=|$)")));
         require(hasPid ? pids == QStringList{QStringLiteral("--pid=%1").arg(requestedPid)} : pids.isEmpty(), "wrong report PID option");
         const int outputFlag = arguments.indexOf(QStringLiteral("-o"));
@@ -854,7 +859,7 @@ int main(int argc, char **argv)
             if (expectGzip)
                 require(document.contains("type=\"application/x-funcgraph-gzip\" id=\"fgTextIndex\""),
                         "large report did not compress its embedded Text index");
-            qInfo("PASS report: %s (%s)", qPrintable(trace), qPrintable(bufferLabel(selectedInstance)));
+            qInfo("PASS report: %s (%s)", qPrintable(trace), qPrintable(sourceLabel(selectedInstance)));
             window.close();
         });
     });

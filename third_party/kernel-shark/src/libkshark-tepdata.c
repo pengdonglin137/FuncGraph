@@ -71,7 +71,7 @@ static inline int get_tepdate_handle(struct kshark_data_stream *stream,
 	struct kshark_generic_stream_interface *interface;
 
 	interface = stream->interface;
-	if (!interface)
+	if (!interface || !kshark_is_tep(stream))
 		return -EFAULT;
 
 	*handle = interface->handle;

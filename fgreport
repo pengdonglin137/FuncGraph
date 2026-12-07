@@ -243,9 +243,9 @@ def kernelshark_desktop_entry(parser, command=None, *, checkout=None):
 
 def cmd_kernelshark(argv):
     parser = argparse.ArgumentParser(prog='fgreport kernelshark',
-                                     description='Open a trace-cmd recording in the bundled KernelShark desktop UI.',
+                                     description='Open a trace-cmd recording or timestamped ftrace text in the bundled KernelShark desktop UI.',
                                      allow_abbrev=False)
-    parser.add_argument('trace', nargs='?', metavar='TRACE.dat', help='open this recording; omit to show the start page')
+    parser.add_argument('trace', nargs='?', metavar='TRACE', help='open this recording; omit to show the start page')
     preset = parser.add_mutually_exclusive_group()
     preset.add_argument('-p', '--preset', metavar='NAME', help='preset to start with (default: $FG_PRESET or configured default)')
     preset.add_argument('-P', '--no-preset', action='store_true', help='start without selecting a preset')
@@ -339,12 +339,10 @@ def cmd_kernelshark(argv):
         if not os.path.isfile(trace):
             parser.error(f'Not a trace file: {options.trace}')
         try:
-            with open(trace, 'rb') as stream:
-                is_raw = stream.read(len(MAGIC)) == MAGIC
+            with open(trace, 'rb'):
+                pass
         except OSError as error:
             parser.error(f'Cannot read trace: {error}')
-        if not is_raw:
-            parser.error(f'Not a binary trace-cmd recording: {options.trace}. Use fgreport --open for text traces.')
         command += ['-i', trace]
     elif options.session is not None:
         session = os.path.abspath(options.session)

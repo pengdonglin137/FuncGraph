@@ -93,6 +93,8 @@ From that same directory, run `./start --no-preset -- "/path/to/trace.dat"` to o
 
 **Already built KernelShark from source?** You don't need the archive. From the FuncGraph checkout root, run `./fgreport kernelshark /path/to/trace.dat`. Keep the `./`: the `fgreport` on `PATH` does not use the current checkout automatically.
 
+With the text reader in the current source build, you can also run `./fgreport kernelshark /path/to/ftrace.txt`. See [supported text formats and limits](integrations/kernelshark/README.md#open-ftrace-text--打开-ftrace-文本).
+
 ## Quick start
 
 ### Recommended workflow: capture, generate, analyze

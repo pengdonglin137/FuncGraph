@@ -8,6 +8,7 @@ add_library(kshark SHARED libkshark.c
                           libkshark-model.c
                           libkshark-plugin.c
                           libkshark-tepdata.c
+                          libkshark-text.cpp
                           libkshark-configio.c
                           libkshark-collection.c)
 

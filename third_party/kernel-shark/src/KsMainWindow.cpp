@@ -2287,7 +2287,7 @@ void KsMainWindow::_open()
 	QString fileName;
 
 	fileName = KsUtils::getFile(this, "Open File",
-				    "trace-cmd files (*.dat *.data);;All files (*)",
+				    tr("Trace files (*.dat *.data *.txt *.trace);;All files (*)"),
 				    _lastDataFilePath);
 
 	if (!fileName.isEmpty())
@@ -2301,7 +2301,7 @@ void KsMainWindow::_append()
 
 	QString fileName = KsUtils::getFile(this,
 					    "Append File",
-					    "trace-cmd files (*.dat *.data);;Text files (*.txt);;All files (*)",
+					    tr("Trace files (*.dat *.data *.txt *.trace);;All files (*)"),
 					    _lastDataFilePath);
 
 	if (!fileName.isEmpty())
@@ -3015,6 +3015,8 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 	});
 	if (!started) {
 		auto message = tr("Could not read events from %1.").arg(fileName);
+		if (stream == -ENODATA)
+			message += '\n' + tr("Open a trace-cmd recording or an ftrace text file with timestamps, CPU and task/PID columns.");
 		if (_data.size() > 0)
 			message += '\n' + tr("The current recording was kept.");
 		_error(message, "loadDataErr2", _data.size() <= 0);

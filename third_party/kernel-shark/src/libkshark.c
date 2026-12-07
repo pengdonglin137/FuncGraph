@@ -23,6 +23,7 @@
 // KernelShark
 #include "libkshark.h"
 #include "libkshark-tepdata.h"
+#include "libkshark-text.h"
 
 static struct kshark_context *kshark_context_handler = NULL;
 
@@ -325,7 +326,7 @@ int kshark_stream_open(struct kshark_data_stream *stream, const char *file)
 			return input->interface->init(stream);
 		}
 
-	return -ENODATA;
+	return kshark_text_open(stream);
 }
 
 /**
@@ -453,6 +454,9 @@ static int kshark_stream_close(struct kshark_data_stream *stream)
 
 	if (kshark_is_tep(stream))
 		return kshark_tep_close_interface(stream);
+
+	if (strcmp(stream->data_format, KS_FTRACE_TEXT_FORMAT) == 0)
+		return kshark_text_close(stream);
 
 	for (input = kshark_ctx->inputs; input; input = input->next)
 		if (strcmp(stream->data_format, input->interface->data_format) == 0)

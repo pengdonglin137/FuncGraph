@@ -47,6 +47,9 @@
 
 #include "KsMainWindow.hpp"
 #include "libkshark-tepdata.h"
+#if __has_include("libkshark-text.h")
+#include "libkshark-text.h"
+#endif
 #include "preset.hpp"
 #include "process.hpp"
 #include "report.hpp"
@@ -247,6 +250,7 @@ private:
 struct TraceBuffer {
     int streamId;
     QString instance;
+    bool raw = true;
 };
 
 using TraceFiles = QMap<QString, QVector<TraceBuffer>>;
@@ -268,10 +272,18 @@ TraceFiles openTraceFiles()
 
     for (int id : KsUtils::getStreamIdList(context)) {
         auto *stream = kshark_get_data_stream(context, id);
-        if (!stream || !stream->file || !kshark_is_tep(stream) || !stream->tasks || !stream->tasks->count)
+        if (!stream || !stream->file || !stream->tasks || !stream->tasks->count)
             continue;
         const QString path = QFileInfo(QFile::decodeName(stream->file)).canonicalFilePath();
         if (path.isEmpty())
+            continue;
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (kshark_text_has_graph_columns(stream)) {
+            files[path].append({id, {}, false});
+            continue;
+        }
+#endif
+        if (!kshark_is_tep(stream))
             continue;
         if (kshark_tep_is_top_stream(stream))
             files[path].prepend({id, {}});
@@ -544,7 +556,8 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         file->setToolTip(path);
         const auto &buffers = files.value(path);
         for (const auto &source : buffers)
-            buffer->addItem(source.instance.isEmpty() ? QStringLiteral("Main buffer") : source.instance, source.streamId);
+            buffer->addItem(!source.raw ? QStringLiteral("Text recording") : source.instance.isEmpty()
+                            ? QStringLiteral("Main buffer") : source.instance, source.streamId);
         buffer->setEnabled(buffers.size() > 1);
         refreshFilters();
     };
@@ -870,8 +883,9 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         else
             addOption(request.wrapperOptions, QStringLiteral("--preset"), reportPreset.toString());
     }
-    request.reportOptions.append(QStringLiteral("--raw-instance=") +
-                                 files.value(request.input).at(buffer->currentIndex()).instance);
+    const auto source = files.value(request.input).at(buffer->currentIndex());
+    if (source.raw)
+        request.reportOptions.append(QStringLiteral("--raw-instance=") + source.instance);
     addOption(request.reportOptions, QStringLiteral("--cpu"), cpu->currentData().toString());
     addOption(request.reportOptions, QStringLiteral("--pid"), task->currentData().toString());
     if (openingView)
@@ -882,7 +896,7 @@ ReportRequest chooseReport(KsMainWindow *window, const TraceFiles &files, const 
         addOption(request.reportOptions, QStringLiteral("--initial-timeline-cpu"), QString::number(scope->cpu));
     if (scope && scope->depth >= 0 && buffer->currentData() == scope->stream && task->currentData() == scope->pid)
         addOption(request.reportOptions, QStringLiteral("--initial-timeline-depth"), QString::number(scope->depth));
-    if (selectedCall && selectedCall->isEnabled() && selectedCall->isChecked()) {
+    if (source.raw && selectedCall && selectedCall->isEnabled() && selectedCall->isChecked()) {
         const auto identity = [](const auto &entry) { return QStringLiteral("%1:%2").arg(entry.cpu).arg(entry.offset); };
         if (scope->wait) {
             const auto &wait = *scope->wait;
@@ -909,7 +923,7 @@ void analyzeTrace(KsMainWindow *window, const TimelineReportScope *scope)
 
     const TraceFiles files = openTraceFiles();
     if (files.isEmpty()) {
-        QMessageBox::information(window, title, QStringLiteral("Open a local trace-cmd file containing events first."));
+        QMessageBox::information(window, title, QStringLiteral("Open a trace-cmd recording or an fgcapture function-graph text file first."));
         return;
     }
 

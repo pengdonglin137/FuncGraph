@@ -186,7 +186,8 @@ jobs:
           cmake -S integrations/kernelshark -B "$ks/plugin" -DFG_KERNELSHARK_SMOKE=ON \
             -DKERNELSHARK_SOURCE="$PWD/third_party/kernel-shark" \
             -DKERNELSHARK_GENERATED_DIR="$ks/src" -DKERNELSHARK_LIBRARY_DIR="$ks/lib"
-          cmake --build "$ks/plugin" --parallel 2 --target model-smoke calltree-smoke range-analysis-smoke
+          cmake --build "$ks/plugin" --parallel 2 --target model-smoke calltree-smoke range-analysis-smoke text-input-smoke
+          xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/text-input-smoke" "$PWD/trace-function-graph.dat"
           xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" \
             "$ks/lib/plugin-funcgraph.so" "$preview_dir/FuncGraph-Desktop-Preview/Demo/events-browsing.dat" \
             --documented-events-interval

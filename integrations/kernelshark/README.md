@@ -50,6 +50,7 @@ After the [one-time build](#build-the-bundled-ui--构建仓库自带的界面), 
 
 ```bash
 ./fgreport kernelshark /path/to/trace.dat
+./fgreport kernelshark /path/to/ftrace.txt
 ./fgreport kernelshark -p my-kernel /path/to/trace.dat
 ./fgreport kernelshark
 ./fgreport kernelshark --restore-last-session
@@ -59,6 +60,24 @@ After the [one-time build](#build-the-bundled-ui--构建仓库自带的界面), 
 This opens the native UI without generating HTML or requiring `sudo`. With no path, the start page lets you choose a recent recording, open a file (`Ctrl+O`), or restore a session. To open a local recording directly, pass `trace.dat` explicitly. Use `--restore-last-session` to skip the start page and reopen the workspace; if there is no saved session, the start page stays open.
 
 启动不生成 HTML，也不需要 `sudo`。不传文件时进入启动页，可选最近的记录、按 `Ctrl+O` 打开文件，或恢复上次会话。要直接打开当前目录的文件，请显式传入 `trace.dat`。想跳过启动页直接恢复工作区，传 `--restore-last-session`；没有保存过会话时仍可从启动页选文件。
+
+### Open ftrace text / 打开 ftrace 文本
+
+In a desktop build that includes the text reader, use `fgreport kernelshark ftrace.txt` or **File → Open** (`Ctrl+O`). It reads uncompressed `fgcapture` function-graph text with `funcgraph-abstime`, `funcgraph-cpu`, and `funcgraph-proc`, and timestamped event text from ftrace or `trace-cmd report`. The native plots and Events table use the recorded time, CPU, PID, and event type; the Info column preserves the original line. Lines without a recognized timestamp, CPU, and task/PID are skipped. The importer adds no runtime dependencies and does not convert the file to `.dat`.
+
+用包含文本读取器的桌面构建运行 `fgreport kernelshark ftrace.txt`，或在 **File → Open**（`Ctrl+O`）中选择文件。支持未压缩的 `fgcapture` 函数图文本（带 `funcgraph-abstime`、`funcgraph-cpu`、`funcgraph-proc` 列）以及 ftrace 或 `trace-cmd report` 输出的带时间戳事件文本。原生图和 Events 表使用记录中的时间、CPU、PID、事件类型，Info 列保留原始行。缺少可识别的时间戳、CPU 或任务/PID 的行会跳过。不增加运行时依赖，也不转换成 `.dat`。
+
+For text with recognizable function-graph calls, right-click a task and choose **Expand FuncGraph Timeline**, or use **Tools → FuncGraph Call Tree**. Text and `.dat` use the same FuncGraph lanes, colors, and details. With `sched_switch` and the relevant wakeup events, the desktop can also show off-CPU waits, wakeup links, and CPU Activity from text. **Events** counts use the records and names present in the file. The HTML report action accepts `fgcapture` graph-column text; other layouts, such as `trace-cmd report` output, can be browsed natively. Use `fgreport --open ftrace.txt` for function-graph text without timestamps.
+
+如果文本包含可识别的函数图，右键任务选择 **Expand FuncGraph Timeline**，或用 **Tools → FuncGraph Call Tree** 查看调用树。文本和 `.dat` 共用 FuncGraph 的轨道、配色和详情；有 `sched_switch` 和对应的唤醒事件时，文本也能显示 Off-CPU 等待、唤醒跳转和 CPU Activity。**Events** 按文件里实际保留的记录和名称计数。HTML 报告入口支持 `fgcapture` 函数图列格式；`trace-cmd report` 等其他文本布局可在桌面直接浏览。无时间戳的函数图文本可用 `fgreport --open ftrace.txt` 查看。
+
+**Events → Latency** shows the flags printed in the text. If they don't identify the execution context of a function call, FuncGraph can use a known parent context, a recognized interrupt handler, or a timestamped IRQ marker on the same CPU. Inferred contexts are labeled in slice details and tooltips; calls without enough evidence keep their function color.
+
+**Events → Latency** 显示文本里原本打印的标志。如果标志无法确定函数的执行上下文，FuncGraph 会参考已知的父调用上下文、可识别的中断处理函数，或同一 CPU 上带时间戳的 IRQ 边界。切片详情和悬浮提示会标明推断结果；证据不足时仍按函数着色。
+
+To compare text against the same `.dat` recording, export with `trace-cmd report -t trace.dat > trace.txt` to retain full timestamp precision. The importer does not reconstruct missing fields or timestamp digits. A printed leaf uses the reported duration and has only one navigable event; it does not contribute a separate return to event counts. Keep `.dat` when you need the original event fields, distinct entry/return records, or other binary-only KernelShark plugins.
+
+要和同次录制的 `.dat` 对照，可用 `trace-cmd report -t trace.dat > trace.txt` 保留完整的时间戳精度。导入器不会补造未打印的字段或时间戳位数。折叠成一行的叶子调用按打印的耗时绘制，只能跳到这一条原始事件，不会额外计入返回事件。需要原始事件字段、独立的入口/返回记录，或依赖二进制格式的其他 KernelShark 插件时，仍请保留 `.dat`。
 
 If launch prints `Ignoring incompatible FuncGraph plugin`, KernelShark can still open the recording, but FuncGraph's Timeline and details are unavailable. Run `bash integrations/kernelshark/build.sh` from the checkout to rebuild the GUI and plugin together, then reopen the recording. Do not reuse a plugin `.so` from another build.
 
@@ -409,9 +428,9 @@ If finding tasks or preparing the selected task takes longer than a moment, a pr
 
 查找任务或准备所选任务耗时较长时，时间轴工具栏上方会显示进度，不遮挡已有轨道。点击 **Cancel** 会停止准备并收起 FuncGraph 时间轴，不会关闭记录或移动 A/B 标记。如果任务没有完整的函数调用或离 CPU 等待，提示会说明为什么没有添加轨道。期间仍可操作原生轨道或切换任务。
 
-**Color** defaults to **Context**, using the HTML Timeline’s light palette for recorded task (blue), SoftIRQ (green), HardIRQ (orange), and NMI (purple) contexts. You can instead color by **Function** or entry **CPU**. An individual call keeps its color when you zoom; gray groups represent multiple calls too close to draw separately.
+**Color** defaults to **Context**, using the HTML Timeline’s light palette for recorded task (blue), SoftIRQ (green), HardIRQ (orange), and NMI (purple) contexts. Text calls use their printed context markers; when those are missing, the timeline uses function colors and details still show **Unknown context**. You can instead color by **Function** or entry **CPU**. An individual call keeps its color when you zoom; gray groups represent multiple calls too close to draw separately.
 
-**Color** 默认按 **Context** 上色，沿用 HTML 时间轴的浅色配色：任务上下文用蓝色，SoftIRQ 用绿色，HardIRQ 用橙色，NMI 用紫色。也可改按函数名（**Function**）或入口 **CPU** 上色。缩放不改变单条调用的颜色；灰块表示当前尺度下无法分开绘制的一组调用。
+**Color** 默认按 **Context** 上色，沿用 HTML 时间轴的浅色配色：任务上下文用蓝色，SoftIRQ 用绿色，HardIRQ 用橙色，NMI 用紫色。文本调用使用已打印的上下文标记；缺少标记时按函数名着色，详情仍显示 **Unknown context**。也可手动改按函数名（**Function**）或入口 **CPU** 上色。缩放不改变单条调用的颜色；灰块表示当前尺度下无法分开绘制的一组调用。
 
 Gray groups show calls or Off-CPU phases that share a pixel. Hover to see how many match the CPU filter. Left-click to zoom directly to the group, then use **Back to view** to return to the previous range and scroll position. If zooming cannot split the group, left-click opens the list instead. Right-click opens the list at any zoom level. Small groups use a menu with 12 items per page. Larger groups use a scrollable table with trace time, duration, and CPU. Select a row and click **Inspect**, double-click, or press `Enter` to open its exact event without changing the time window. Neither action moves A/B. Use `Page Up` / `Page Down` to move by screen, `Ctrl+Home` / `Ctrl+End` to jump to either end, and `Esc` to dismiss the table without selecting an event.
 

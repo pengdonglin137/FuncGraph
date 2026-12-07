@@ -64,6 +64,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QRubberBand>
 #include <QResizeEvent>
 #include <QScreen>
@@ -105,6 +106,9 @@
 
 #include "KsMainWindow.hpp"
 #include "libkshark-tepdata.h"
+#if __has_include("libkshark-text.h")
+#include "libkshark-text.h"
+#endif
 #include "inline_pixel_hits.hpp"
 #include "preset.hpp"
 #include "process.hpp"
@@ -129,6 +133,7 @@ constexpr ssize_t treeScanRowsPerTick = 16384;
 constexpr size_t callRangeBlock = 256;
 constexpr int entryRole = Qt::UserRole;
 constexpr int exitRole = Qt::UserRole + 1;
+constexpr int completeCallRole = Qt::UserRole + 2;
 enum CallTreeColumn { functionColumn, durationColumn, pidColumn, entryCpuColumn, entryTimeColumn };
 enum Scope { Task, Cpu, All };
 struct CallTreeTarget { int stream, pid, cpu; };
@@ -170,7 +175,40 @@ bool hasRescheduleRequest(unsigned long long flags)
 
 struct SchedulingSample {
     std::optional<unsigned int> flags, preemptDepth;
+    unsigned int printedFlags = 0, printedMask = 0;
 };
+
+#ifdef KS_FTRACE_TEXT_FORMAT
+SchedulingSample schedulingSample(const kshark_text_call &call)
+{
+    SchedulingSample sample;
+    const auto *marks = call.latency;
+    if (!marks[0])
+        return sample;
+    const bool kernel = call.latency_format == KS_TEXT_LATENCY_FTRACE;
+    const auto set = [&](unsigned int flag, bool value) {
+        sample.printedMask |= flag;
+        if (value)
+            sample.printedFlags |= flag;
+    };
+    if (marks[0] != 'X')
+        set(irqsOffFlag, marks[0] == 'd' || marks[0] == 'D');
+    if (marks[2] != '?') {
+        const bool nmi = marks[2] == 'z' || marks[2] == 'Z';
+        set(hardIrqFlag, marks[2] == 'h' || marks[2] == 'H' || marks[2] == 'Z');
+        if (!nmi)
+            set(softIrqFlag, marks[2] == 's' || marks[2] == 'H');
+        if (nmi || kernel)
+            set(nmiFlag, nmi);
+    }
+    set(needReschedFlag, std::strchr("BNbn", marks[1]) != nullptr);
+    if (kernel || std::strchr("Bbnpl", marks[1]))
+        set(preemptReschedFlag, std::strchr("BNLp", marks[1]) != nullptr);
+    const char depth = marks[3];
+    sample.preemptDepth = depth == '.' ? 0 : depth <= '9' ? depth - '0' : depth - 'a' + 10;
+    return sample;
+}
+#endif
 
 struct CallNumberField {
     int offset = -1, size = 0;
@@ -219,7 +257,7 @@ struct CallFields {
 struct StreamEvents {
     kshark_data_stream *stream = nullptr;
     tep_handle *tep = nullptr;
-    bool bigEndian = false;
+    bool bigEndian = false, text = false;
     int entry = -1, retaddrEntry = -1, exit = -1;
     CallFields entryFields, retaddrFields, exitFields;
 
@@ -240,6 +278,7 @@ struct Call {
     bool hasDuration = false;
     CallContext context = UnknownContext;
     uint8_t rescheduleSamples = 0;
+    bool contextInferred = false;
 };
 
 struct RescheduleReference {
@@ -438,11 +477,36 @@ TraceStreamLabel traceStreamLabel(int id, kshark_data_stream *stream)
     return {label, tooltip};
 }
 
+bool supportsEventCounts(kshark_data_stream *stream)
+{
+#ifdef KS_FTRACE_TEXT_FORMAT
+    if (kshark_is_ftrace_text(stream))
+        return true;
+#endif
+    return stream && kshark_is_tep(stream);
+}
+
 StreamEvents streamEvents(kshark_context *context, int id)
 {
     StreamEvents result;
     auto *stream = kshark_get_data_stream(context, id);
-    if (!stream || !kshark_is_tep(stream))
+    if (!stream)
+        return result;
+#ifdef KS_FTRACE_TEXT_FORMAT
+    if (kshark_is_ftrace_text(stream)) {
+        result.stream = stream;
+        result.text = true;
+        const auto idOf = [stream](const char *name) {
+            const int id = kshark_find_event_id(stream, name);
+            return id >= 0 ? id : kshark_find_event_id(stream, (QByteArray("ftrace:") + name).constData());
+        };
+        result.entry = idOf("funcgraph_entry");
+        result.retaddrEntry = idOf("fgraph_retaddr_entry");
+        result.exit = idOf("funcgraph_exit");
+        return result;
+    }
+#endif
+    if (!kshark_is_tep(stream))
         return result;
     result.stream = stream;
     result.tep = kshark_get_tep(stream);
@@ -499,6 +563,25 @@ QString functionName(tep_handle *tep, unsigned long long address)
     return symbol ? QString::fromLocal8Bit(symbol) : QStringLiteral("0x%1").arg(address, 0, 16);
 }
 
+QString functionName(const StreamEvents &stream, unsigned long long address)
+{
+#ifdef KS_FTRACE_TEXT_FORMAT
+    if (stream.text) {
+        const auto *name = kshark_text_function_name(stream.stream, address);
+        return name ? QString::fromLocal8Bit(name) : QStringLiteral("Unknown function");
+    }
+#endif
+    return functionName(stream.tep, address);
+}
+
+int64_t callEndTime(const Call &call, kshark_entry *const *rows)
+{
+    const auto timestamp = rows[call.exit]->ts;
+    if (call.entry == call.exit && call.hasDuration && __int128(timestamp) + call.duration <= INT64_MAX)
+        return timestamp + int64_t(call.duration);
+    return timestamp;
+}
+
 class InputLock {
 public:
     explicit InputLock(pthread_mutex_t &mutex) : mutex(mutex) { pthread_mutex_lock(&mutex); }
@@ -549,7 +632,10 @@ struct DecodedCallRecord {
     unsigned long long address = 0, duration = 0, retaddr = 0;
     int depth = -1;
     uint16_t flags = missingFlags;
-    bool overrun = false, hasDuration = false;
+    CallContext textContext = UnknownContext;
+    bool overrun = false, hasDuration = false, leaf = false, textReschedule = false, contextInferred = false;
+
+    bool rescheduleRequested() const { return textReschedule || hasRescheduleRequest(flags); }
 };
 
 template <bool BigEndian>
@@ -578,6 +664,30 @@ DecodedCallRecord decodeCallFields(const CallFields &layout, const tep_record *r
 
 DecodedCallRecord decodeCallRecordLocked(const StreamEvents &stream, const CallFields &layout, const kshark_entry *entry, bool returning)
 {
+#ifdef KS_FTRACE_TEXT_FORMAT
+    if (stream.text) {
+        kshark_text_call call{};
+        if (!kshark_text_read_call(stream.stream, entry, &call) || returning != (call.kind == KS_TEXT_CALL_RETURN))
+            return {};
+        DecodedCallRecord decoded;
+        decoded.address = call.symbol_id;
+        decoded.depth = call.depth;
+        switch (call.context) {
+        case KS_TEXT_CONTEXT_TASK: decoded.textContext = TaskContext; break;
+        case KS_TEXT_CONTEXT_SOFTIRQ: decoded.textContext = SoftIrq; break;
+        case KS_TEXT_CONTEXT_HARDIRQ: decoded.textContext = HardIrq; break;
+        case KS_TEXT_CONTEXT_NMI: decoded.textContext = Nmi; break;
+        case KS_TEXT_CONTEXT_UNKNOWN: break;
+        }
+        decoded.leaf = call.kind == KS_TEXT_CALL_LEAF;
+        decoded.contextInferred = call.context_inferred;
+        decoded.textReschedule = hasRescheduleRequest(schedulingSample(call).printedFlags);
+        decoded.hasDuration = call.duration_ns >= 0;
+        if (decoded.hasDuration)
+            decoded.duration = call.duration_ns;
+        return decoded;
+    }
+#endif
     const auto record = readExactRecordLocked(stream.stream, entry);
     if (!record || tep_data_type(stream.tep, record.get()) != entry->event_id)
         return {};
@@ -587,6 +697,8 @@ DecodedCallRecord decodeCallRecordLocked(const StreamEvents &stream, const CallF
 
 DecodedCallRecord decodeCallRecord(const StreamEvents &stream, const CallFields &layout, const kshark_entry *entry, bool returning)
 {
+    if (stream.text)
+        return decodeCallRecordLocked(stream, layout, entry, returning);
     InputLock lock(stream.stream->input_mutex);
     return decodeCallRecordLocked(stream, layout, entry, returning);
 }
@@ -606,13 +718,18 @@ struct CallEndpointLookup {
             return {};
         const auto events = streamEvents(context, target->stream_id);
         const auto endpoint = events.functionEndpoint(target->event_id);
-        if (!events.tep || endpoint == FunctionEndpoint::None)
+        if (!events.stream || endpoint == FunctionEndpoint::None)
             return {};
         const bool returning = endpoint == FunctionEndpoint::Return;
         const auto record = endpointRecord(events, target, returning);
         if (record.depth < 0)
             return {};
-        return CallEndpointLookup{row, row + (returning ? -1 : 1), events, returning, record, {}};
+        auto lookup = CallEndpointLookup{row, row + (returning ? -1 : 1), events, returning, record, {}};
+        if (record.leaf) {
+            lookup.next = -1;
+            lookup.call = Call{row, row, record.address, record.duration, record.depth, -1, record.depth, record.hasDuration};
+        }
+        return lookup;
     }
 
     bool advance(kshark_entry **rows, ssize_t size, std::optional<int64_t> boundary = {}, bool before = false)
@@ -641,10 +758,12 @@ struct CallEndpointLookup {
             if (record.depth > selected.depth)
                 continue;
             next = -1;
-            if (record.depth == selected.depth && candidateReturns != returning && record.address == selected.address) {
+            if (record.depth == selected.depth && candidateReturns != returning && !record.leaf &&
+                (record.address == selected.address || (events.text && (!record.address || !selected.address)))) {
                 const auto &exit = candidateReturns ? record : selected;
                 call = Call{returning ? other : row, returning ? row : other,
-                            record.address, exit.duration, record.depth, -1, record.depth, exit.hasDuration};
+                            candidateReturns ? selected.address : record.address,
+                            exit.duration, record.depth, -1, record.depth, exit.hasDuration};
             }
             break;
         }
@@ -709,7 +828,7 @@ public:
         if (entry->event_id == KS_EVENT_OVERFLOW) {
             result.lost = true;
             taskStack.clear();
-        } else if (result.callRecordsMaterialized && entry->pid == taskPid && entry->event_id >= 0 && taskStream.tep) {
+        } else if (result.callRecordsMaterialized && entry->pid == taskPid && entry->event_id >= 0 && taskStream.stream) {
             decode(taskStream, taskStack, entry, row, true, true, inputLocked);
         }
     }
@@ -764,7 +883,7 @@ void CallScanner::read(const kshark_entry *entry, ssize_t row, bool inRange, Sco
     auto stream = result.streams.find(entry->stream_id);
     if (stream == result.streams.end())
         stream = result.streams.insert(entry->stream_id, streamEvents(context, entry->stream_id));
-    if (!stream->tep || (entry->event_id != stream->exit && entry->event_id != stream->entry &&
+    if (!stream->stream || (entry->event_id != stream->exit && entry->event_id != stream->entry &&
                          entry->event_id != stream->retaddrEntry))
         return;
     decode(*stream, stacks[callTaskKey(entry)], entry, row, inRange);
@@ -792,20 +911,24 @@ void CallScanner::decode(const StreamEvents &stream, QVector<int> &stack, const 
         stack.removeLast();
     if (!returning) {
         const int parent = !stack.isEmpty() && result.calls[stack.last()].depth == depth - 1 ? stack.last() : -1;
-        stack.append(int(result.calls.size()));
+        const auto callIndex = int(result.calls.size());
+        if (!record.leaf)
+            stack.append(callIndex);
         const auto flags = record.flags;
         const auto context = flags == DecodedCallRecord::missingFlags
-            ? UnknownContext : flags & nmiFlag ? Nmi : flags & hardIrqFlag ? HardIrq : flags & softIrqFlag ? SoftIrq : TaskContext;
-        const uint8_t sample = hasRescheduleRequest(flags) ? EntryReschedule : 0;
+            ? record.textContext : flags & nmiFlag ? Nmi : flags & hardIrqFlag ? HardIrq : flags & softIrqFlag ? SoftIrq : TaskContext;
+        const uint8_t sample = record.rescheduleRequested() ? EntryReschedule : 0;
         const int recordedRootDepth = parent >= 0 ? result.calls[parent].recordedRootDepth : depth;
-        result.calls.push_back({row, -1, record.address, 0, depth, parent, recordedRootDepth, false, context, sample});
+        result.calls.push_back({row, record.leaf ? row : -1, record.address, record.leaf ? record.duration : 0,
+                                depth, parent, recordedRootDepth, record.leaf && record.hasDuration, context, sample,
+                                record.contextInferred});
         if (indexTask && (record.retaddr || !result.inlineReturnSites.empty())) {
             if (result.inlineReturnSites.empty())
                 result.inlineReturnSites.resize(result.calls.size() - 1);
             result.inlineReturnSites.push_back(record.retaddr);
         }
         if (indexTask && sample)
-            result.rescheduleOrder.push_back({uint32_t(stack.last()), 0});
+            result.rescheduleOrder.push_back({uint32_t(callIndex), 0});
         return;
     }
     if (stack.isEmpty() || result.calls[stack.last()].depth != depth) {
@@ -814,14 +937,14 @@ void CallScanner::decode(const StreamEvents &stream, QVector<int> &stack, const 
     }
     const int callIndex = stack.takeLast();
     auto &call = result.calls[callIndex];
-    if (call.address != record.address) {
+    if (call.address != record.address && !(stream.text && !record.address)) {
         result.incomplete += inRange;
         return;
     }
     call.exit = row;
     if (indexTask)
         result.returnOrder.push_back(callIndex);
-    if (hasRescheduleRequest(record.flags)) {
+    if (record.rescheduleRequested()) {
         call.rescheduleSamples |= ReturnReschedule;
         if (indexTask)
             result.rescheduleOrder.push_back({uint32_t(callIndex), 1});
@@ -850,7 +973,9 @@ public:
         if (column == functionColumn && role == entryRole)
             return QVariant::fromValue(qlonglong(entry));
         if (column == functionColumn && role == exitRole)
-            return exit >= 0 ? QVariant::fromValue(qlonglong(exit)) : QVariant();
+            return exit >= 0 && exit != entry ? QVariant::fromValue(qlonglong(exit)) : QVariant();
+        if (column == functionColumn && role == completeCallRole)
+            return exit >= 0;
         if (role != Qt::DisplayRole && role != Qt::EditRole)
             return QTreeWidgetItem::data(column, role);
         if (column == functionColumn)
@@ -1828,7 +1953,7 @@ private:
 #if defined(KS_HAS_TASK_TRACK_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
     static bool canInspect(const QTreeWidgetItem *item)
     {
-        return item && item->text(2).toInt() > 0 && item->data(0, entryRole).isValid() && item->data(0, exitRole).isValid();
+        return item && item->text(2).toInt() > 0 && item->data(0, completeCallRole).toBool();
     }
 
     void inspectCurrentCall()
@@ -1836,7 +1961,7 @@ private:
         const auto *item = cached && !loading ? tree->currentItem() : nullptr;
         if (!canInspect(item)) {
             if (item) {
-                const auto message = item->data(0, exitRole).isValid()
+                const auto message = item->data(0, completeCallRole).toBool()
                     ? QStringLiteral("FuncGraph Timeline inspection is not available for this task.")
                     : QStringLiteral("This event has no complete recorded call.");
                 window->statusBar()->showMessage(message, 5000);
@@ -2467,26 +2592,26 @@ private:
             const auto *entry = rows[row];
             if (entry->ts < low || entry->ts > high) {
                 const Call *call = nullptr;
-                tep_handle *tep = nullptr;
+                StreamEvents source;
                 if (const auto *index = indexedTaskCalls(window, entry->stream_id, entry->pid)) {
                     outsideLookup.reset();
                     call = callAt(*index, row);
                     if (!call)
                         call = callReturningAt(*index, row);
-                    tep = index->streams.value(entry->stream_id).tep;
+                    source = index->streams.value(entry->stream_id);
                 } else {
                     const bool before = entry->ts < low;
                     call = lookupOutsideCall(row, rows, size, before ? low : high, before);
                     if (call)
-                        tep = outsideLookup->scan.events.tep;
+                        source = outsideLookup->scan.events;
                 }
-                if (call && call->exit >= 0 && (rows[call->exit]->ts < low || rows[call->entry]->ts > high)) {
+                if (call && call->exit >= 0 && (callEndTime(*call, rows) < low || rows[call->entry]->ts > high)) {
                     if (outsideSelection && outsideSelection->child(0)->data(0, entryRole).toLongLong() == call->entry)
                         return true;
                     delete std::exchange(outsideSelection, nullptr);
                     auto *group = new QTreeWidgetItem(QStringList{QStringLiteral("Selection outside time range")});
                     group->setFlags(Qt::ItemIsEnabled);
-                    group->addChild(new CallTreeItem(*call, *rows[call->entry], functionName(tep, call->address)));
+                    group->addChild(new CallTreeItem(*call, *rows[call->entry], functionName(source, call->address)));
                     outsideSelection = group;
                     tree->insertTopLevelItem(0, group);
                     group->setFirstColumnSpanned(true);
@@ -2981,7 +3106,7 @@ private:
                 auto *parent = call.parent >= 0 ? job.items.value(call.parent) : nullptr;
                 auto &name = job.functionNames[qMakePair(int(entry->stream_id), call.address)];
                 if (name.isNull())
-                    name = functionName(result.streams.value(entry->stream_id).tep, call.address);
+                    name = functionName(result.streams.value(entry->stream_id), call.address);
                 auto ownedItem = std::make_unique<CallTreeItem>(call, *entry, name);
                 auto *item = ownedItem.get();
                 if (parent)
@@ -3338,6 +3463,12 @@ private:
         auto state = text.substr(statePos + fieldName.size());
         state = state.substr(0, state.find(' '));
         state = state.substr(0, state.find(fieldName));
+        return classifyState(state);
+    }
+
+public:
+    static SwitchState classifyState(std::string_view state)
+    {
         if (state.empty())
             return SwitchState::Missing;
         if (state == "R+")
@@ -3347,6 +3478,7 @@ private:
         return state.find_first_of("ZX") == state.npos ? SwitchState::Blocking : SwitchState::Exited;
     }
 
+private:
     struct CachedState { unsigned long long raw = 0; SwitchState state = SwitchState::Missing; };
     std::array<CachedState, 16> cache;
     tep_format_field *stateField = nullptr, *previousComm = nullptr, *nextComm = nullptr;
@@ -3360,8 +3492,20 @@ struct SchedulingEvents {
     bool canAffectWait(int id) const { return sw >= 0 && id >= 0 && (id == sw || id == reason || isWake(id)); }
 };
 
-SchedulingEvents schedulingEvents(tep_handle *tep)
+SchedulingEvents schedulingEvents(const StreamEvents &stream)
 {
+    const auto tep = stream.tep;
+#ifdef KS_FTRACE_TEXT_FORMAT
+    if (stream.text) {
+        const auto idOf = [&stream](const char *name) {
+            const auto qualified = QByteArray("sched:") + name;
+            const int id = kshark_find_event_id(stream.stream, qualified.constData());
+            return id >= 0 ? id : kshark_find_event_id(stream.stream, name);
+        };
+        return {idOf("sched_switch"), idOf("sched_waking"), idOf("sched_wakeup"),
+                idOf("sched_wakeup_new"), idOf("sched_blocked_reason")};
+    }
+#endif
     if (!tep)
         return {};
     const auto idOf = [tep](const char *name) {
@@ -3448,6 +3592,11 @@ public:
 private:
     void completeWait(kshark_entry **rows, ssize_t row);
     void readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_record *record, size_t ordinal, const SwitchRoute *known);
+    void applySwitch(kshark_entry **rows, ssize_t row, int pid, SwitchRoute route, SwitchState state);
+    void setBlockedReason(ssize_t row, QString caller, int ioWait);
+#ifdef KS_FTRACE_TEXT_FORMAT
+    void readText(kshark_entry **rows, ssize_t row, int pid, size_t ordinal, const SwitchRoute *known);
+#endif
 
     SwitchRouting &routing;
     SwitchPrefix &prefix;
@@ -3478,8 +3627,8 @@ WaitScanner::WaitScanner(int streamId, int pid, SwitchRouting &routing)
     if (!kshark_instance(&context))
         return;
     stream = streamEvents(context, streamId);
-    events = schedulingEvents(stream.tep);
-    if (events.sw >= 0) {
+    events = schedulingEvents(stream);
+    if (events.sw >= 0 && stream.tep) {
         switchEvent = tep_find_event(stream.tep, events.sw);
         if (switchEvent) {
             previousPid = tep_find_field(switchEvent, "prev_pid");
@@ -3519,6 +3668,11 @@ void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_reco
         if (ordinal == prefix.covered)
             routing.append(prefix, route, row);
     }
+    applySwitch(rows, row, pid, route, route.switchesOut(pid) ? stateReader.read(switchEvent, record, eventText) : SwitchState::Missing);
+}
+
+void WaitScanner::applySwitch(kshark_entry **rows, ssize_t row, int pid, SwitchRoute route, SwitchState state)
+{
     if (!route.switchesOut(pid)) {
         if (route.next == pid)
             completeWait(rows, row);
@@ -3528,7 +3682,7 @@ void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_reco
         result.partial = true;
     waiting = {};
     waiting.out = row;
-    switch (stateReader.read(switchEvent, record, eventText)) {
+    switch (state) {
     case SwitchState::Missing:
         waiting = {};
         result.partial = true;
@@ -3546,6 +3700,48 @@ void WaitScanner::readSwitch(kshark_entry **rows, ssize_t row, int pid, tep_reco
         break;
     }
 }
+
+void WaitScanner::setBlockedReason(ssize_t row, QString caller, int ioWait)
+{
+    waiting.reason = row;
+    if (caller != QStringLiteral("0x0") && caller != QStringLiteral("(null)") &&
+        caller != QStringLiteral("(nil)") && caller != QStringLiteral("0"))
+        waiting.where = std::move(caller);
+    if (ioWait == 0 || ioWait == 1)
+        waiting.ioWait = ioWait;
+}
+
+#ifdef KS_FTRACE_TEXT_FORMAT
+void WaitScanner::readText(kshark_entry **rows, ssize_t row, int pid, size_t ordinal, const SwitchRoute *known)
+{
+    const auto *entry = rows[row];
+    const auto id = entry->event_id;
+    kshark_text_sched sched{};
+    if (!kshark_text_read_sched(stream.stream, entry, &sched)) {
+        if (id == events.sw) {
+            result.partial = true;
+            waiting = {};
+        }
+        return;
+    }
+    if (id == events.sw) {
+        const SwitchRoute route{sched.prev_pid, sched.next_pid};
+        if (!known && ordinal == prefix.covered)
+            routing.append(prefix, route, row);
+        applySwitch(rows, row, pid, route, SwitchStateReader::classifyState(sched.prev_state));
+    } else if (waiting.state == Blocked && sched.target_pid == pid) {
+        if (id == events.reason && waiting.reason < 0 && waiting.wake < 0 && waiting.waking < 0) {
+            setBlockedReason(row, QString::fromLocal8Bit(sched.caller, int(sched.caller_size)), sched.io_wait);
+        } else if (id == events.waking && waiting.waking < 0 && waiting.wake < 0) {
+            waiting.waking = row;
+            if (sched.context == KS_TEXT_CONTEXT_TASK && entry->pid > 0)
+                waiting.wakingPid = entry->pid;
+        } else if (id == events.wakeup && waiting.wake < 0) {
+            waiting.wake = row;
+        }
+    }
+}
+#endif
 
 void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
 {
@@ -3577,6 +3773,12 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
             return;
         }
     }
+#ifdef KS_FTRACE_TEXT_FORMAT
+    if (stream.text) {
+        readText(rows, row, pid, ordinal, route);
+        return;
+    }
+#endif
     InputLock lock(stream.stream->input_mutex);
     const auto record = readExactRecordLocked(stream.stream, entry);
     if (!record || tep_data_type(stream.tep, record.get()) != id) {
@@ -3598,16 +3800,12 @@ void WaitScanner::read(kshark_entry **rows, ssize_t row, int pid)
     if (waiting.state != Blocked || !field(event, record.get(), "pid", target) || target != unsigned(pid))
         return;
     if (id == events.reason && waiting.reason < 0 && waiting.wake < 0 && waiting.waking < 0) {
-        waiting.reason = row;
         const auto text = eventText.format(event, record.get());
         const auto details = QString::fromLocal8Bit(text.data(), int(text.size()));
-        waiting.where = details.section(QStringLiteral("caller="), 1).trimmed().section(QLatin1Char(' '), 0, 0);
-        if (waiting.where == QStringLiteral("0x0") || waiting.where == QStringLiteral("(null)") ||
-            waiting.where == QStringLiteral("(nil)") || waiting.where == QStringLiteral("0"))
-            waiting.where.clear();
-        unsigned long long io;
-        if ((field(event, record.get(), "io_wait", io) || field(event, record.get(), "iowait", io)) && io <= 1)
-            waiting.ioWait = int(io);
+        const auto caller = details.section(QStringLiteral("caller="), 1).trimmed().section(QLatin1Char(' '), 0, 0);
+        unsigned long long io = 2;
+        const bool hasIo = field(event, record.get(), "io_wait", io) || field(event, record.get(), "iowait", io);
+        setBlockedReason(row, caller, hasIo && io <= 1 ? int(io) : -1);
     } else if (id == events.waking && waiting.waking < 0 && waiting.wake < 0) {
         waiting.waking = row;
         unsigned long long flags, emitter;
@@ -3634,13 +3832,13 @@ public:
                     ssize_t firstRow, Analysis::Interval interval)
         : rows(rows), streamId(streamId), stream(stream), switchId(switchId), firstRow(firstRow), interval(interval)
     {
-        if (auto *event = tep_find_event(stream.tep, switchId)) {
+        if (auto *event = stream.tep ? tep_find_event(stream.tep, switchId) : nullptr) {
             previousPid = tep_find_field(event, "prev_pid");
             nextPid = tep_find_field(event, "next_pid");
         }
     }
 
-    bool supported() const { return previousPid && nextPid; }
+    bool supported() const { return stream.text || (previousPid && nextPid); }
 
     void addCpu(int cpu, CpuActivityBounds bounds, bool includeEarlierStart = true)
     {
@@ -3726,6 +3924,14 @@ private:
     {
         if (entry->event_id != switchId)
             return {};
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (stream.text) {
+            kshark_text_sched sched{};
+            if (!kshark_text_read_sched(stream.stream, entry, &sched))
+                return {};
+            return SwitchRecord{{sched.prev_pid, sched.next_pid}, false};
+        }
+#endif
         InputLock lock(stream.stream->input_mutex);
         const auto record = readExactRecordLocked(stream.stream, entry);
         unsigned long long previous, next;
@@ -3740,7 +3946,11 @@ private:
     {
         if (!pid)
             return QStringLiteral("CPU %1 · Idle").arg(cpu);
-        const auto *name = tep_data_comm_from_pid(stream.tep, pid);
+        kshark_entry task{};
+        task.stream_id = streamId;
+        task.pid = pid;
+        const std::unique_ptr<char, decltype(&std::free)> textName(stream.text ? kshark_get_task(&task) : nullptr, std::free);
+        const auto *name = stream.text ? textName.get() : tep_data_comm_from_pid(stream.tep, pid);
         return QStringLiteral("CPU %1 · %2 (PID %3)").arg(cpu)
             .arg(name && *name ? QString::fromLocal8Bit(name) : QStringLiteral("Unknown task")).arg(pid);
     }
@@ -3802,10 +4012,11 @@ private:
     QHash<QString, QVariant> pending;
 };
 
-QString contextName(CallContext context)
+QString contextName(CallContext context, bool inferred = false)
 {
     static const char *names[] = {"Task", "SoftIRQ", "HardIRQ", "NMI", "Unknown context"};
-    return QString::fromLatin1(names[context]);
+    const auto name = QString::fromLatin1(names[context]);
+    return inferred ? QStringLiteral("%1 (inferred)").arg(name) : name;
 }
 
 QColor hslColor(int hue, int saturation, int lightness)
@@ -3852,6 +4063,23 @@ QString recordedCallSite(tep_handle *tep, unsigned long long address)
         return {};
     return QStringLiteral("%1+%2/%3").arg(QString::fromLocal8Bit(symbol), hexValue(site - base), hexValue(size));
 }
+
+#ifdef KS_FTRACE_TEXT_FORMAT
+QString recordedTextCallSite(const QString &returnSite)
+{
+    static const QRegularExpression pattern(QStringLiteral(
+        "\\A([A-Za-z0-9_.$]+)\\+0x([0-9a-fA-F]+)/0x([0-9a-fA-F]+)(?: <(?:0x)?[0-9a-fA-F]+>)?\\z"));
+    const auto match = pattern.match(returnSite);
+    if (!match.hasMatch())
+        return {};
+    bool validOffset, validSize;
+    const auto offset = match.captured(2).toULongLong(&validOffset, 16);
+    const auto size = match.captured(3).toULongLong(&validSize, 16);
+    if (!validOffset || !validSize || offset == 0 || offset > size)
+        return {};
+    return QStringLiteral("%1+%2/%3").arg(match.captured(1), hexValue(offset - 1), hexValue(size));
+}
+#endif
 
 QStringList argumentWords(tep_handle *tep, tep_event *event, const tep_record *record)
 {
@@ -5532,9 +5760,11 @@ private:
         QString parentName;
         ssize_t parentRow;
         int entryCpu, returnCpu;
-        int64_t entryTime, returnTime;
+        int64_t entryTime;
+        std::optional<int64_t> returnTime;
         std::optional<unsigned long long> tracerDuration;
         SchedulingSample atEntry, atReturn;
+        QString printedReturnSite;
     };
     struct StackPosition {
         std::vector<int> olderStarts;
@@ -5620,9 +5850,30 @@ private:
         const auto *returned = rows[call->exit];
         const auto stream = scan.streams.value(entry->stream_id);
         arguments.clear();
+        printedArguments.clear();
         callSite.clear();
-        QString retaddr, retval;
+        QString retaddr, retval, printedReturnSite;
         SchedulingSample atEntry, atReturn;
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (stream.text) {
+            const auto printed = [](kshark_text_span span) {
+                return span.size ? QString::fromLocal8Bit(span.data, int(span.size)) : QString();
+            };
+            kshark_text_call sample{};
+            if (kshark_text_read_call(stream.stream, entry, &sample))
+                atEntry = schedulingSample(sample);
+            if (returned != entry && kshark_text_read_call(stream.stream, returned, &sample))
+                atReturn = schedulingSample(sample);
+            kshark_text_call_details details{};
+            if (kshark_text_read_call_details(stream.stream, entry, &details)) {
+                printedArguments = printed(details.arguments);
+                printedReturnSite = printed(details.return_site);
+                callSite = recordedTextCallSite(printedReturnSite);
+            }
+            if (kshark_text_read_call_details(stream.stream, returned, &details))
+                retval = printed(details.return_value);
+        }
+#endif
         if (stream.stream && stream.tep) {
             InputLock lock(stream.stream->input_mutex);
             auto read = [&](const kshark_entry *traceRow, auto decode) {
@@ -5654,14 +5905,16 @@ private:
             });
         }
         const std::unique_ptr<char, decltype(&std::free)> task(kshark_get_task(entry), &std::free);
-        name = functionName(stream.tep, call->address);
+        name = functionName(stream, call->address);
         const auto taskLabel = QStringLiteral("%1 · PID %2 · Stream %3")
             .arg(task ? QString::fromLocal8Bit(task.get()) : QStringLiteral("Unknown"))
             .arg(entry->pid).arg(entry->stream_id);
         const auto contextColor = sliceColor(sliceNameHash(name), call->context, entry->cpu, ByContext);
-        const auto elapsed = duration(double(returned->ts - entry->ts));
+        const auto elapsed = duration(double(callEndTime(*call, rows) - entry->ts));
         title->setHeading(name, true);
-        showBadge(contextName(call->context), contextColor, QStringLiteral("Execution context"));
+        showBadge(contextName(call->context, call->contextInferred), contextColor,
+                  call->contextInferred ? QStringLiteral("Inferred from the text's call stack, IRQ markers, or function names")
+                                        : QStringLiteral("Execution context"));
         elapsedMetric->setText(elapsed);
         setTaskMetric(taskLabel, QStringLiteral("%1 · S%2").arg(entry->pid).arg(entry->stream_id));
         cpuMetric->setText(entry->cpu == returned->cpu ? QString::number(entry->cpu)
@@ -5669,7 +5922,8 @@ private:
         depthMetric->setText(QString::number(call->depth));
         emptyHint->hide();
         summary->show();
-        rawReturnAddress = retaddr;
+        recordedReturnAddress = printedReturnSite == QStringLiteral("0") ? QString()
+            : printedReturnSite.isEmpty() ? retaddr : printedReturnSite;
         auto valueFont = retval.isEmpty() ? returnValue->parentWidget()->font()
             : QFontDatabase::systemFont(QFontDatabase::FixedFont);
         valueFont.setItalic(retval.isEmpty());
@@ -5677,16 +5931,19 @@ private:
         returnValue->setFont(valueFont);
         returnValue->setText(retval.isEmpty() ? QStringLiteral("Not recorded") : retval);
         entryRow = row;
-        returnRow = call->exit;
+        const bool leaf = call->entry == call->exit;
+        entryAction->setText(leaf ? QStringLiteral("Recorded leaf event") : QStringLiteral("Entry event"));
+        returnAction->setVisible(!leaf);
+        returnRow = leaf ? -1 : call->exit;
 #ifdef KS_HAS_TRACE_SLICE_EVENTS
-        eventInterval = {entry->ts, returned->ts};
+        eventInterval = {entry->ts, callEndTime(*call, rows)};
 #endif
         const auto *parent = call->parent >= 0 ? &scan.calls[call->parent] : nullptr;
         const auto parentRow = parent && parent->exit >= 0 && rows[parent->exit]->ts >= rows[parent->entry]->ts
             ? parent->entry : -1;
-        pendingContext = CallContextDetails{parent ? functionName(stream.tep, parent->address) : QString(), parentRow,
-            entry->cpu, returned->cpu, entry->ts, returned->ts,
-            call->hasDuration ? std::optional(call->duration) : std::nullopt, atEntry, atReturn};
+        pendingContext = CallContextDetails{parent ? functionName(stream, parent->address) : QString(), parentRow,
+            entry->cpu, returned->cpu, entry->ts, leaf ? std::nullopt : std::optional(returned->ts),
+            call->hasDuration ? std::optional(call->duration) : std::nullopt, atEntry, atReturn, printedReturnSite};
         showPendingContext();
         resetStackPages();
         const int callIndex = call - scan.calls.data();
@@ -5718,13 +5975,19 @@ private:
         if (details->entryCpu != details->returnCpu)
             contextHtml += detailRow(QStringLiteral("Entry / return CPU"),
                                      QStringLiteral("CPU %1 → %2").arg(details->entryCpu).arg(details->returnCpu));
-        contextHtml += detailRow(QStringLiteral("Return address"), rawReturnAddress, true);
-        const auto timingHtml =
-            detailRow(QStringLiteral("Elapsed (event timestamps)"), duration(double(details->returnTime - details->entryTime))) +
+        if (details->printedReturnSite.isEmpty())
+            contextHtml += detailRow(QStringLiteral("Return address"), recordedReturnAddress, true);
+        else
+            contextHtml += detailRow(QStringLiteral("Printed return site"), details->printedReturnSite, true);
+        auto timingHtml = details->returnTime ?
+            detailRow(QStringLiteral("Elapsed (event timestamps)"), duration(double(*details->returnTime - details->entryTime))) : QString();
+        timingHtml +=
             detailRow(QStringLiteral("Recorded duration (tracer)"),
                       details->tracerDuration ? duration(double(*details->tracerDuration)) : QString()) +
-            detailRow(QStringLiteral("Entry time"), traceTimestamp(details->entryTime)) +
-            detailRow(QStringLiteral("Return time"), traceTimestamp(details->returnTime));
+            detailRow(details->returnTime ? QStringLiteral("Entry time") : QStringLiteral("Recorded event time"),
+                      traceTimestamp(details->entryTime));
+        if (details->returnTime)
+            timingHtml += detailRow(QStringLiteral("Return time"), traceTimestamp(*details->returnTime));
         context->setHtml(section(QStringLiteral("Call context"), contextHtml) +
             schedulingDetails(details->atEntry, details->atReturn) + section(QStringLiteral("Timing"), timingHtml));
     }
@@ -5940,14 +6203,14 @@ private:
 
         const auto begin = position.page * stackPageSize;
         auto **rows = window->traceDataStore()->rows();
-        auto *tep = scan.streams.value(rows[selected.entry]->stream_id).tep;
+        const auto source = scan.streams.value(rows[selected.entry]->stream_id);
         QString stackRows;
         for (size_t offset = count; offset > 0;) {
             const auto &frame = scan.calls[frames[--offset]];
             const bool current = frame.entry == selected.entry;
             const auto label = current ? QStringLiteral("▸ %1").arg(frame.depth) : QString::number(frame.depth);
             const auto link = !current && frame.exit >= 0 && rows[frame.exit]->ts >= rows[frame.entry]->ts ? frame.entry : -1;
-            stackRows += detailRow(label, functionName(tep, frame.address), true, 15, current, link);
+            stackRows += detailRow(label, functionName(source, frame.address), true, 15, current, link);
         }
         const auto title = selected.recordedRootDepth > 0 ? QStringLiteral("Recorded call stack · earlier frames unavailable")
                                                         : QStringLiteral("Recorded call stack · outermost to selected");
@@ -6038,7 +6301,7 @@ private:
                 continue;
             }
             const auto &child = *position;
-            const bool paired = child.exit > child.entry && child.exit < parent.exit;
+            const bool paired = child.exit >= child.entry && child.exit < parent.exit;
             if (child.parent == static_cast<int>(page.parent) && paired && rows[child.exit]->ts >= rows[child.entry]->ts) {
                 if (build.count == calleePageSize) {
                     if (!page.reading || page.reading->page < page.offsets.size()) {
@@ -6085,13 +6348,13 @@ private:
         const auto &calls = page.scan->calls;
         const auto &selected = calls[page.parent];
         auto **rows = window->traceDataStore()->rows();
-        auto *tep = page.scan->streams.value(rows[selected.entry]->stream_id).tep;
+        const auto source = page.scan->streams.value(rows[selected.entry]->stream_id);
         const auto palette = callees->palette();
         const auto card = palette.color(QPalette::AlternateBase).name();
         const auto rail = palette.color(QPalette::Mid).name();
         const auto link = palette.color(QPalette::Link).name();
         const auto node = [&](const Call &call, bool interactive) {
-            const auto name = QStringLiteral("<tt>%1</tt>").arg(functionName(tep, call.address).toHtmlEscaped());
+            const auto name = QStringLiteral("<tt>%1</tt>").arg(functionName(source, call.address).toHtmlEscaped());
             return interactive ? QStringLiteral("<a style='color:%1' href='trace-call:%2'>%3</a>")
                 .arg(link).arg(call.entry).arg(name) : name;
         };
@@ -6104,7 +6367,7 @@ private:
             if (!complete)
                 caller += QStringLiteral(" <small>· incomplete</small>");
         }
-        const auto elapsed = [&](const Call &call) { return traceDuration(rows[call.exit]->ts - rows[call.entry]->ts); };
+        const auto elapsed = [&](const Call &call) { return traceDuration(callEndTime(call, rows) - rows[call.entry]->ts); };
         auto content = QStringLiteral("<tr><td colspan='3' bgcolor='%1'><small>Caller</small> &nbsp;%2</td></tr>"
                                       "<tr><td align='center'><span style='color:%3'>↓</span></td>"
                                       "<td colspan='2' bgcolor='%1'><small>Selected call</small> &nbsp;<b>%4</b></td></tr>")
@@ -6242,6 +6505,7 @@ private:
         returnValue->parentWidget()->setVisible(!wait);
         entryAction->setText(wait ? QStringLiteral("Switch-out event") : QStringLiteral("Entry event"));
         returnAction->setText(wait ? QStringLiteral("Switch-in event") : QStringLiteral("Return event"));
+        returnAction->setVisible(true);
     }
 
     void showBadge(const QString &label, const QColor &color, const QString &hint)
@@ -6831,9 +7095,9 @@ private:
             return sample.preemptDepth ? QString::number(*sample.preemptDepth) : unavailable;
         };
         const auto flag = [&](const SchedulingSample &sample, unsigned int mask) {
-            if (!sample.flags)
+            if (!sample.flags && !(sample.printedMask & mask))
                 return unavailable;
-            return (*sample.flags & mask) ? QStringLiteral("<b>Set</b>") : QStringLiteral("Clear");
+            return (sample.flags.value_or(sample.printedFlags) & mask) ? QStringLiteral("<b>Set</b>") : QStringLiteral("Clear");
         };
         const auto raw = [&](const SchedulingSample &sample) {
             return sample.flags ? QStringLiteral("<tt>0x%1</tt>").arg(*sample.flags, 2, 16, QLatin1Char('0')) : unavailable;
@@ -7257,8 +7521,9 @@ private:
         const bool keepResolved = !error.isEmpty() && retryGeneration == metadataGeneration;
         if (!loading)
             retryGeneration.reset();
-        const auto callerEmpty = rawReturnAddress.isEmpty() ? QStringLiteral("This call has no recorded return address.")
-            : QStringLiteral("No call site resolved with the active preset.");
+        const auto callerEmpty = recordedReturnAddress.isEmpty() ? QStringLiteral("This call has no recorded return address.")
+            : QStringLiteral("Recorded return position: %1. %2").arg(recordedReturnAddress,
+                loading && !callSite.isEmpty() ? status : QStringLiteral("No call site resolved with the active preset."));
         auto calls = metadata.value(QStringLiteral("caller_source")).toArray();
         auto definitions = metadata.value(QStringLiteral("source")).toArray();
         if (calls.isEmpty() && (loading || !error.isEmpty())) {
@@ -7274,8 +7539,7 @@ private:
             if (definitions.isEmpty())
                 definitions = displayedSource.definitions;
         }
-        pendingSource = SourceContent{std::move(calls), std::move(definitions),
-            loading && !rawReturnAddress.isEmpty() ? status : callerEmpty,
+        pendingSource = SourceContent{std::move(calls), std::move(definitions), callerEmpty,
             loading ? status : QStringLiteral("No function definition resolved with the active preset."), error, loading};
         const auto chain = callSiteInlineFrames(pendingSource->calls);
         rememberInlineSite(chain, !loading && error.isEmpty());
@@ -7333,7 +7597,9 @@ private:
             fields += detailRow(label, arguments.at(index), true, 32, index % 2 == 1);
         }
         const auto heading = named == 0 ? "Recorded slot" : named == parameters ? "Parameter" : "Parameter / slot";
-        QString html = fields.isEmpty()
+        QString html = !printedArguments.isEmpty()
+            ? section(QStringLiteral("Printed arguments"), detailRow(QStringLiteral("As recorded"), printedArguments, true))
+            : fields.isEmpty()
             ? QStringLiteral("<p>%1</p>").arg(extra ? QStringLiteral("No parameters in the prototype.") : QStringLiteral("No arguments recorded."))
             : detailTable(columnHeadings(text, {{heading, 32}, {"Captured value (raw)", 68}}) + fields, 2);
         if (!prototype.isEmpty())
@@ -7904,7 +8170,7 @@ private:
 #ifdef KS_HAS_TRACE_SLICE_EVENTS
     std::pair<int64_t, int64_t> eventInterval{};
 #endif
-    QString name, rawReturnAddress, callSite;
+    QString name, recordedReturnAddress, callSite, printedArguments;
     QStringList arguments;
     ProcessGroup worker;
     QTimer timeout, replaceLookupTimer;
@@ -9163,7 +9429,8 @@ public:
         color->addItem(QStringLiteral("Function"), ByName);
         color->addItem(QStringLiteral("CPU"), ByCpu);
         color->setCurrentIndex(qMax(0, color->findData(displayPreferences.value(QStringLiteral("color"), ByContext).toInt())));
-        color->setToolTip(QStringLiteral("Context colors: Task (blue), SoftIRQ (green), HardIRQ (orange), NMI (purple)."));
+        color->setToolTip(QStringLiteral("Context colors: Task (blue), SoftIRQ (green), HardIRQ (orange), NMI (purple). "
+                                        "Text calls without a context marker use function colors. Gray groups combine calls at this zoom level."));
         status = new ToolbarStatus(controls);
         status->setObjectName(QStringLiteral("funcgraph-timeline-status"));
         status->setMinimumWidth(32);
@@ -9456,6 +9723,8 @@ public:
             std::optional<TimelineReportScope::Entry> focus;
             std::optional<TimelineReportScope::Wait> waitFocus;
             const auto *data = this->window->traceDataStore();
+            const auto source = catalogStreams.find(stream);
+            const bool raw = source != catalogStreams.end() && source->second.events.tep;
             const auto rawIdentity = [&](ssize_t row) -> std::optional<TimelineReportScope::Entry> {
                 if (row < 0 || row >= data->size())
                     return {};
@@ -9464,7 +9733,7 @@ public:
                     return {};
                 return TimelineReportScope::Entry{entry->cpu, entry->offset};
             };
-            if (picked && lastInspection && lastInspection->eventRow == selected) {
+            if (raw && picked && lastInspection && lastInspection->eventRow == selected) {
                 const auto row = lastInspection->intervalRow;
                 if (lastInspection->wait) {
                     if (const auto *wait = waitAt(row)) {
@@ -10231,7 +10500,7 @@ public:
         if (kshark_instance(&context)) {
             for (const int id : KsUtils::getStreamIdList(context)) {
                 auto *recording = kshark_get_data_stream(context, id);
-                if (!recording || !kshark_is_tep(recording))
+                if (!supportsEventCounts(recording))
                     continue;
 #ifdef KS_HAS_EVENT_STREAM_BOUNDS
                 if (!eventStreamBounds(id, window->traceDataStore()->size()))
@@ -10442,7 +10711,7 @@ public:
             .arg(cpuFilter < 0 ? QStringLiteral("All recorded CPUs") : QStringLiteral("CPU %1").arg(cpuFilter),
                  traceTimestamp(first), traceTimestamp(last));
         using EventOrder = Analysis::EventOrder;
-        auto scanFrom = [rows, candidates = std::move(candidates), streamId, tep = events.tep, cpuFilter]
+        auto scanFrom = [rows, candidates = std::move(candidates), streamId, tep = events.tep, isText = events.text, cpuFilter]
                 (int64_t firstRow, EventOrder order) {
             struct EventType {
                 QString name, subsystem;
@@ -10454,7 +10723,7 @@ public:
                 bool lost = false;
             };
             auto state = std::make_shared<ScanState>();
-            const auto sample = [rows, streamId, tep, cpuFilter, state](ssize_t row) {
+            const auto sample = [rows, streamId, tep, isText, cpuFilter, state](ssize_t row) {
                 const auto *entry = rows[row];
                 if (entry->stream_id != streamId || (cpuFilter >= 0 && entry->cpu != cpuFilter))
                     return Analysis::Sample{};
@@ -10466,10 +10735,21 @@ public:
                     auto type = state->types.constFind(entry->event_id);
                     if (type == state->types.cend()) {
                         const auto *event = tep ? tep_find_event(tep, entry->event_id) : nullptr;
-                        const auto subsystem = event && event->system ? QString::fromUtf8(event->system) : QString();
-                        const auto label = event && event->system && event->name ?
-                            QStringLiteral("%1:%2").arg(subsystem, QString::fromUtf8(event->name)) :
-                            QStringLiteral("Event ID %1").arg(entry->event_id);
+                        QString subsystem, label;
+                        if (isText) {
+                            const std::unique_ptr<char, decltype(&std::free)> name(kshark_get_event_name(entry), &std::free);
+                            if (name) {
+                                label = QString::fromUtf8(name.get());
+                                const auto separator = label.indexOf(QLatin1Char(':'));
+                                if (separator > 0)
+                                    subsystem = label.left(separator);
+                            }
+                        } else if (event && event->system && event->name) {
+                            subsystem = QString::fromUtf8(event->system);
+                            label = QStringLiteral("%1:%2").arg(subsystem, QString::fromUtf8(event->name));
+                        }
+                        if (label.isEmpty())
+                            label = QStringLiteral("Event ID %1").arg(entry->event_id);
                         type = state->types.insert(entry->event_id, {label, subsystem});
                     }
                     state->lastId = entry->event_id;
@@ -10658,7 +10938,7 @@ public:
                 showInterval(-1, waitPhaseRange(*wait, row, rows), wait, 0);
         } else if (metric == fg::RangeAnalysis::Metric::Calls) {
             if (const auto *call = callAt(calls, row); call && call->exit >= 0)
-                showInterval(row, {rows[row]->ts, rows[call->exit]->ts}, nullptr, callLane(*call));
+                showInterval(row, {rows[row]->ts, callEndTime(*call, rows)}, nullptr, callLane(*call));
         }
         graph->QWidget::update();
     }
@@ -10716,7 +10996,7 @@ public:
         if (!call || call->exit < 0)
             return;
         const auto lane = callLane(*call);
-        const auto start = rows[call->entry]->ts, end = rows[call->exit]->ts;
+        const auto start = rows[call->entry]->ts, end = callEndTime(*call, rows);
         if (lane < 0 || end < start)
             return;
 
@@ -10848,7 +11128,7 @@ private:
         int symbol, depth;
         CallContext context;
         uint8_t rescheduleSamples;
-        bool followsInlineSibling;
+        bool followsInlineSibling, contextInferred;
     };
 
     struct InlineSiteRun {
@@ -12277,7 +12557,7 @@ private:
             return rows[wait.in]->ts - rows[wait.out]->ts;
         }
         const auto &call = searchCandidate(index).call;
-        return rows[call.exit]->ts - rows[call.entry]->ts;
+        return callEndTime(call, rows) - rows[call.entry]->ts;
     }
 
     QVariant waitSearchCell(const Wait &wait, int column) const
@@ -12406,7 +12686,7 @@ private:
                 if ((searchSamples && !(searchSamples & candidate.endpoint)) || call.exit < searchFirstRow ||
                     call.depth > highestDepth || (cpuFilter >= 0 && entry->cpu != cpuFilter))
                     continue;
-                const auto elapsed = rows[call.exit]->ts - entry->ts;
+                const auto elapsed = callEndTime(call, rows) - entry->ts;
                 if (elapsed < minimumDuration)
                     continue;
                 if (searchText.isEmpty()) {
@@ -12606,7 +12886,7 @@ private:
             streamId = streams.front();
         }
         auto *recording = kshark_get_data_stream(context, streamId);
-        if (!recording || !kshark_is_tep(recording))
+        if (!supportsEventCounts(recording))
             return fail(tr("This recording does not support event counts."));
 #ifdef KS_HAS_EVENT_STREAM_BOUNDS
         if (!eventStreamBounds(streamId, data->size()))
@@ -12741,7 +13021,7 @@ private:
         } else {
             const auto candidate = searchCandidate(index);
             const auto &call = candidate.call;
-            const auto start = rows[call.entry]->ts, end = rows[call.exit]->ts;
+            const auto start = rows[call.entry]->ts, end = callEndTime(call, rows);
             fitIfNeeded({start, end});
             const auto lane = callLane(call);
 #ifdef KS_HAS_TRACE_DETAILS_LINK_HISTORY
@@ -12861,7 +13141,7 @@ private:
                 auto found = catalogStreams.find(streamId);
                 if (found == catalogStreams.end() && context) {
                     auto events = streamEvents(context, streamId);
-                    found = catalogStreams.emplace(streamId, CatalogStream{events, schedulingEvents(events.tep), {}, {}}).first;
+                    found = catalogStreams.emplace(streamId, CatalogStream{events, schedulingEvents(events), {}, {}}).first;
                 }
                 slot = {streamId, found == catalogStreams.end() ? nullptr : &found->second};
             }
@@ -12937,7 +13217,14 @@ private:
             ++task.rows.graphEntries;
         }
         const bool isReturn = stream && id == stream->events.exit;
-        if (isReturn && task.rows.graphEntries)
+        bool isLeaf = false;
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (hasCalls && stream->events.text) {
+            kshark_text_call call{};
+            isLeaf = kshark_text_read_call(stream->events.stream, entry, &call) && call.kind == KS_TEXT_CALL_LEAF;
+        }
+#endif
+        if ((isReturn || isLeaf) && task.rows.graphEntries)
             ++task.rows.graphReturns;
         if (hasCalls || isReturn)
             task.rows.calls.add(row, extraRangeCount);
@@ -13326,7 +13613,7 @@ private:
             const auto *call = callAt(calls, interval);
             if (!call || call->exit < 0)
                 return;
-            restoreInspection({event, interval, false, {rows[interval]->ts, rows[call->exit]->ts}}, inspection->reading);
+            restoreInspection({event, interval, false, {rows[interval]->ts, callEndTime(*call, rows)}}, inspection->reading);
         }
         if (inspection->showDetails)
             window->showTraceDetailsTab(details);
@@ -13506,7 +13793,7 @@ private:
         if ((indexed || (phase != Phase::Idle && phase != Phase::Discover)) && choice[0].toInt() == stream && choice[1].toInt() == pid) {
             const bool ready = indexed && (!lanes.empty() || !waits.spans.empty());
             findAction->setEnabled(ready);
-            reportAction->setEnabled(ready);
+            reportAction->setEnabled(ready && canExportReport());
 #ifdef KS_HAS_TRACE_DETAILS
             analyzeRange->setEnabled(indexed);
 #endif
@@ -13710,7 +13997,7 @@ private:
 
     void prepareBatch(kshark_entry **rows, const QElapsedTimer &budget)
     {
-        auto *tep = calls.streams.value(stream).tep;
+        const auto source = calls.streams.value(stream);
         const auto count = calls.calls.size();
         do {
             const auto end = std::min(count, sliceIndex + indexBatchRows);
@@ -13733,7 +14020,7 @@ private:
                 indexCpus[entryCpu] = true;
                 int symbol = symbols.id(call.address);
                 if (symbol < 0) {
-                    const auto name = functionName(tep, call.address);
+                    const auto name = functionName(source, call.address);
                     const auto display = fg::compactFunctionName(name);
                     indexStringBytes += 32 + size_t(name.capacity() + 1) * sizeof(QChar);
                     if (display != name)
@@ -13744,8 +14031,9 @@ private:
                 auto &lane = laneBuilder[call.depth];
                 const bool followsInlineSibling = indexInlineSiblings(lane, sliceIndex, rows);
                 lane.byCpu[entryCpu].push_back(lane.slices.size());
-                lane.slices.push_back({entry->ts, rows[call.exit]->ts, call.entry, call.exit,
-                                       symbol, call.depth, call.context, call.rescheduleSamples, followsInlineSibling});
+                lane.slices.push_back({entry->ts, callEndTime(call, rows), call.entry, call.exit,
+                                       symbol, call.depth, call.context, call.rescheduleSamples, followsInlineSibling,
+                                       call.contextInferred});
             }
             const auto endWait = std::min(waits.spans.size(), waitIndex + indexBatchRows);
             for (; waitIndex < endWait; ++waitIndex) {
@@ -13898,7 +14186,7 @@ private:
 #endif
         notifyCallTreeContext();
         findAction->setEnabled(!empty);
-        reportAction->setEnabled(!empty);
+        reportAction->setEnabled(!empty && canExportReport());
 #ifdef KS_HAS_TRACE_DETAILS
         analyzeRange->setEnabled(true);
         updateAnalysisCpus();
@@ -13948,6 +14236,19 @@ private:
     bool tracksAvailable() const
     {
         return enabled && indexed && !loading && (!lanes.empty() || !waits.spans.empty());
+    }
+
+    bool canExportReport() const
+    {
+        const auto source = catalogStreams.find(stream);
+        if (source == catalogStreams.end())
+            return false;
+        const auto &events = source->second.events;
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (events.text)
+            return kshark_text_has_graph_columns(events.stream);
+#endif
+        return events.tep;
     }
 
     bool canPickDepth() const
@@ -15312,6 +15613,8 @@ private:
         const QColor sliceText(0x24, 0x32, 0x46);
         const QColor rescheduleInk(0x9a, 0x4b, 0x00);
         const auto colorMode = ColorMode(color->currentData().toInt());
+        const auto source = calls.streams.constFind(stream);
+        const bool text = source != calls.streams.cend() && source->text;
         struct CallFill {
             uint64_t key = std::numeric_limits<uint64_t>::max();
             QColor color;
@@ -15326,7 +15629,8 @@ private:
                 (uint64_t(hash) << 3) | uint64_t(slice.context);
             auto &fill = fills[(key ^ (key >> 6)) % fills.size()];
             if (fill.key != key) {
-                const auto shade = sliceColor(hash, slice.context, cpuId, colorMode);
+                const auto mode = text && colorMode == ByContext && slice.context == UnknownContext ? ByName : colorMode;
+                const auto shade = sliceColor(hash, slice.context, cpuId, mode);
                 fill = {key, shade, shade.rgb()};
             }
             return fill;
@@ -16167,8 +16471,9 @@ private:
             addAction(events, label, [this, eventRow] { visitOriginalEvent(eventRow, nullptr, true); });
         };
         if (call) {
-            addEvent(QStringLiteral("Entry event"), call->entry);
-            addEvent(QStringLiteral("Return event"), call->exit);
+            addEvent(call->entry == call->exit ? QStringLiteral("Recorded leaf event") : QStringLiteral("Entry event"), call->entry);
+            if (call->entry != call->exit)
+                addEvent(QStringLiteral("Return event"), call->exit);
             addAction(sliceMenu, QStringLiteral("Find this function"), [this, title] { findFunction(title); });
             addAction(sliceMenu, QStringLiteral("Copy function name"), [title] { QApplication::clipboard()->setText(title); });
         } else {
@@ -16619,7 +16924,8 @@ private:
         if (const auto *call = std::get_if<CallHit>(&shape.detail)) {
             auto text = QStringLiteral("%1\nDepth %2 · CPU %3 · %4 µs elapsed · %5")
                 .arg(symbolFor(*call->slice).name).arg(call->depth).arg(rows[shape.row]->cpu)
-                .arg(double(shape.end - shape.start) / 1000, 0, 'f', 3).arg(contextName(call->slice->context));
+                .arg(double(shape.end - shape.start) / 1000, 0, 'f', 3)
+                .arg(contextName(call->slice->context, call->slice->contextInferred));
             const auto samples = call->slice->rescheduleSamples;
             if (rescheduleMarkers->isChecked() && samples) {
                 const auto endpoints = samples == (EntryReschedule | ReturnReschedule) ? QStringLiteral("entry and return")
@@ -17775,7 +18081,7 @@ private:
         if (call.exit < 0)
             return false;
         auto **rows = window->traceDataStore()->rows();
-        const auto start = rows[call.entry]->ts, end = rows[call.exit]->ts;
+        const auto start = rows[call.entry]->ts, end = callEndTime(call, rows);
         const auto lane = callLane(call);
         if (end < start || lane < 0)
             return false;
@@ -17859,7 +18165,7 @@ private:
                 return InspectionKind::None;
             const auto events = streamEvents(context, entry->stream_id);
             types = inspectionTypes.insert(entry->stream_id, {events.entry, events.retaddrEntry, events.exit,
-                                                               schedulingEvents(events.tep)});
+                                                               schedulingEvents(events)});
         }
         const int id = entry->event_id;
         if (entry->pid > 0 && (id == types->entry || id == types->retaddr || id == types->exit))
@@ -17904,6 +18210,15 @@ private:
         if (!kshark_instance(&context))
             return {kind};
         auto *stream = kshark_get_data_stream(context, entry->stream_id);
+#ifdef KS_FTRACE_TEXT_FORMAT
+        if (kshark_is_ftrace_text(stream)) {
+            kshark_text_sched sched{};
+            if (!kshark_text_read_sched(stream, entry, &sched))
+                return {kind};
+            return kind == InspectionKind::Wait ? InspectionChoices{kind, 0, sched.target_pid} :
+                sched.prev_pid != sched.next_pid ? InspectionChoices{kind, sched.prev_pid, sched.next_pid} : InspectionChoices{kind};
+        }
+#endif
         auto *tep = stream && kshark_is_tep(stream) ? kshark_get_tep(stream) : nullptr;
         if (!tep)
             return {kind};
@@ -18008,7 +18323,7 @@ private:
         }
         const auto result = std::exchange(pairedEvent, std::nullopt);
         const auto &call = result->scan.call;
-        finishPairedEvent(result->scan.row, call ? (result->scan.returning ? call->entry : call->exit) : -1,
+        finishPairedEvent(result->scan.row, call && call->entry != call->exit ? (result->scan.returning ? call->entry : call->exit) : -1,
                           result->intent, result->reader);
     }
 
@@ -18020,7 +18335,7 @@ private:
             return;
         if (callsFor(entry->stream_id, entry->pid)) {
             const auto *call = callForEvent(row, entry);
-            finishPairedEvent(row, call && call->exit >= 0 ? (returning ? call->entry : call->exit) : -1, intent, reader);
+            finishPairedEvent(row, call && call->exit >= 0 && call->entry != call->exit ? (returning ? call->entry : call->exit) : -1, intent, reader);
             return;
         }
         auto scan = CallEndpointLookup::begin(row, entry);
@@ -18094,7 +18409,7 @@ private:
         kshark_context *session = nullptr;
         auto *recording = entry && anchor && entry->stream_id == anchor->stream_id &&
             !window->graphPtr()->isBusy() && kshark_instance(&session) ? kshark_get_data_stream(session, entry->stream_id) : nullptr;
-        const bool countBetween = recording && kshark_is_tep(recording);
+        const bool countBetween = supportsEventCounts(recording);
         addEventDestinationActions(menu, row, {kind, 0, kind == InspectionKind::Call ? entry->pid : 0}, context);
         addDeferredSchedulingActions(menu, row, kind);
         if (!countEvents && !countBetween)

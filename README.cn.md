@@ -93,6 +93,8 @@ mkdir -- "$install_dir" &&
 
 **已经从源码构建了 KernelShark？** 不用再下载桌面包。在 FuncGraph 仓库根目录运行 `./fgreport kernelshark /path/to/trace.dat`。不要省略 `./`：`PATH` 上的 `fgreport` 不会自动使用当前仓库。
 
+用当前源码构建的版本也可运行 `./fgreport kernelshark /path/to/ftrace.txt`，直接浏览文本记录。参见[支持的文本格式和限制](integrations/kernelshark/README.md#open-ftrace-text--打开-ftrace-文本)。
+
 ## 快速开始
 
 ### 最佳实践：采集 → 生成报告 → 分析

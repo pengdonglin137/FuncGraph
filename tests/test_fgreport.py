@@ -716,11 +716,14 @@ class KernelSharkLaunchTest(unittest.TestCase):
                 self.assertEqual(process.returncode, 2, process.stderr)
                 self.assertIn(message, process.stderr)
 
+    def test_forwards_text_to_the_native_reader(self):
+        text = self.home / 'ftrace with spaces.txt'
+        text.write_text('1.234567 | 0) worker-42 | | call();\n', encoding='utf-8')
+        args, _ = self.launched(text.name)
+        self.assertEqual(args, ['-i', str(text)])
+
     def test_invalid_input_gives_actionable_error_without_launching(self):
-        text = self.home / 'trace.txt'
-        text.write_text('not a binary trace', encoding='utf-8')
-        for args, message in [((text.name,), 'Use fgreport --open'),
-                              (('missing.dat',), 'Not a trace file'),
+        for args, message in [(('missing.dat',), 'Not a trace file'),
                               (('--session', 'missing.json'), 'Cannot read KernelShark session'),
                               (('--session', '.'), 'Cannot read KernelShark session'),
                               (('--config', 'missing.ini'), 'Cannot read config'),
@@ -1124,10 +1127,6 @@ class KernelSharkLaunchTest(unittest.TestCase):
         result = run(open_demo)
         self.assertEqual(result.returncode, 2)
         self.assertIn('Not a trace file', result.stderr)
-        trace.write_text('Not a trace-cmd container', encoding='utf-8')
-        result = run(open_demo)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('Not a binary trace-cmd recording', result.stderr)
         trace.write_bytes(self.trace.read_bytes())
         result = run(['bash', '-c', recipe])
         self.assertEqual(result.returncode, 0, result.stderr)
