@@ -75,7 +75,7 @@ python3 -m venv "$venv" &&
 
 在**打开记录的机器**上运行 `uname -sm`；如果采集机和分析机不同，以分析机为准。若输出 `Linux x86_64`，[下载独立桌面包](https://github.com/pengdonglin137/FuncGraph/releases/latest/download/FuncGraph-Desktop-Preview-linux-x86_64.tar.gz)（`FuncGraph-Desktop-Preview-linux-x86_64.tar.gz`）。打开内置示例不用安装 wheel、检出仓库、编译或申请采集权限。需要校验和或其他版本，可到 [GitHub Releases](https://github.com/pengdonglin137/FuncGraph/releases) 选取对应附件，并[校验下载](integrations/kernelshark/preview-guide.md#校验桌面包下载)。
 
-**v0.9.15 桌面包面向 Ubuntu 22.04/24.04 x86_64，自带 Qt，无需另装 KernelShark 或 `trace-cmd`。** 开窗仍需 Python 3 和支持 OpenGL 的 X11/XWayland 环境。旧版同名包的要求不同，请[检查手头的包是否自带 Qt](integrations/kernelshark/preview-guide.md#检查手头的包是否自带-qt)。不能开窗时，可[改用浏览器报告](#已有记录直接生成报告)。
+**从 v0.9.15 起，桌面包面向 Ubuntu 22.04/24.04 x86_64，自带 Qt，无需另装 KernelShark 或 `trace-cmd`。** 开窗仍需 Python 3 和支持 OpenGL 的 X11/XWayland 环境。旧版同名包的要求不同，请[检查手头的包是否自带 Qt](integrations/kernelshark/preview-guide.md#检查手头的包是否自带-qt)。不能开窗时，可[改用浏览器报告](#已有记录直接生成报告)。
 
 在下载目录运行。升级或重试时，把 `install_dir` 改成尚不存在的目录名，不要覆盖已经解压的版本：
 
