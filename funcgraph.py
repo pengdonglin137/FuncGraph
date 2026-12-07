@@ -3,11 +3,18 @@
 
 The implementation lives in the fglib package next to this file. The names
 below are re-exported so that existing `import funcgraph` users keep working.
+
+When fgreport runs the installed module as a script, Python prepends its
+directory to sys.path. Keep the normal site-packages entry instead, so legacy
+backports in that directory cannot shadow standard library modules.
 """
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ == '__main__' and sys.path:
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if sys.path[0] == script_dir and script_dir in sys.path[1:]:
+        sys.path.pop(0)
 
 from fglib.constants import *  # noqa: E402,F401,F403
 from fglib.model import FtraceLine  # noqa: E402,F401

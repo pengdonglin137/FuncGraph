@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from unittest import mock
 
 import helpers
@@ -557,6 +558,30 @@ class FgreportTest(unittest.TestCase):
             html = f.read()
         self.assertIn('id="tlData"', html)
         self.assertIn('id="filterInput"', html)
+
+    def test_installed_report_does_not_shadow_stdlib_pathlib(self):
+        workspace = Path(self.tmp.name)
+        environment = {key: value for key, value in self.env.items()
+                       if key not in ('PYTHONHOME', 'PYTHONPATH', 'PYTHONSAFEPATH')}
+        virtualenv = workspace / 'venv'
+        venv.create(virtualenv, symlinks=True)
+        python = virtualenv / 'bin' / 'python'
+        site_packages = Path(subprocess.check_output(
+            [str(python), '-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+            text=True).strip())
+        root = Path(helpers.ROOT)
+        for name in ('fglib', 'assets'):
+            (site_packages / name).symlink_to(root / name, target_is_directory=True)
+        shutil.copy2(root / 'funcgraph.py', site_packages)
+        launcher = virtualenv / 'bin' / 'fgreport'
+        shutil.copy2(SCRIPT, launcher)
+        (site_packages / 'pathlib.py').write_text(
+            'raise ImportError("legacy pathlib backport shadowed the standard library")\n', encoding='utf-8')
+
+        result = subprocess.run([str(python), str(launcher), '-P', helpers.fixture('pi4_sched'), '-o', 'report.html'],
+                                cwd=workspace, env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('id="tlData"', (workspace / 'report.html').read_text(encoding='utf-8'))
 
 
 class KernelSharkLaunchTest(unittest.TestCase):
