@@ -705,6 +705,8 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 
 连续跟随唤醒链接时，可用返回箭头逐步退回；找不到匹配的等待或调用时，会回到本次跳转前的详情，不丢失更早的返回入口。 / Follow several wake links and use the back arrow to retrace them one at a time. If a wait or call is missing, the earlier return path remains available.
 
+追加记录或调整时钟偏移后，**Back to wait** 和 **Back to wake call** 仍可逐级返回。请求页和链接按原始事件恢复，返回视口随对应录制流的时钟偏移更新。 / After appending a recording or changing a clock offset, **Back to wait** and **Back to wake call** still retrace the same steps. Request pages and links follow the original events, and each saved viewport moves with its recording stream's clock offset.
+
 直接选中发起侧切片，在详情标题栏打开 **Wake requests**，按目标 PID 和时间选择对应的等待。只有一条请求时，可直接选 **Open wake request in Events** 查看原始行；有多条时，选 **View requests in Context & Timing**，长列表则用 **More requests in Context & Timing** 和 **Next requests** / **Previous requests** 翻页。未归因的 IRQ 不会算作任务发起，某页没有任务请求时仍可继续翻页。**Back to wake call** 恢复原切片、页签和请求所在页。 / Select the waker slice and use **Wake requests** in the details header to open a wait by target PID and timestamp. For a single request, choose **Open wake request in Events** to read the original row directly. For multiple requests, choose **View requests in Context & Timing**, or **More requests in Context & Timing** and the paging controls for longer lists. Unattributed IRQ requests are excluded; a page without task requests can still offer a next page. **Back to wake call** restores the original call, tab, and request page.
 
 在 **Context & Timing → Wake requests** 中，每条请求旁的 **Open in Events** 会打开准确的原始 `sched_waking` 行，即使没有匹配的等待也能使用。这不会移动时间轴或 A/B 标记；选择 **Back to Selection Details** 可回到原请求页。 / In **Context & Timing → Wake requests**, use **Open in Events** next to a request to open its exact `sched_waking` row, even if no wait matches. This leaves the timeline and A/B markers unchanged. **Back to Selection Details** restores the original request page.
@@ -746,6 +748,10 @@ In the **Events** table, select a supported event and press `Enter` or click **I
 在 **Events** 表格选中支持的事件后，按 `Enter` 或点 **Inspect**，即可查看调用或等待详情。对 `sched_switch`，可选择切出或切入的任务。只要 **Back to Events** 可用，就可以点击它或按 `Alt+←` 返回原来的事件行；如果该行已被筛选隐藏，则显示预览。即使刚从 **Find** 跳到结果，或焦点已移到时间轴，快捷键仍可用。返回时不改变搜索条件、时间轴视图或 A/B。
 
 追加记录或调整时钟偏移后，**Back to Events** 和 **Back to event fields** 仍按原始事件返回，不使用重排前的行号。返回时恢复原来的表格位置；返回字段窗口还会恢复查找和选区。 / After appending a recording or changing a clock offset, **Back to Events** and **Back to event fields** return to the original event, not its old row number. They restore your reading position, including search and text selection in the fields window.
+
+调整时钟偏移后，**Selection Details** 保留当前调用或等待阶段及所选页签。时间和事件链接随记录更新，**Events** 选中项和 A/B 仍指向原始事件。 / A clock offset keeps the inspected call or wait phase and its selected details tab. Times and links reflect the reordered recording, while the Events selection and A/B stay on their original events.
+
+从 **Call Stack** 或 **Call Graph** 跳转后，即使追加记录或调整时钟偏移，**Back to previous call** 仍能逐步返回原调用、原始入口或返回事件，以及所读页签和页码。打开另一份记录会清除这条路径。 / After following a Call Stack or Call Graph link, **Back to previous call** still restores the original invocation, entry or return event, and reading tab and page after append or a clock offset. Replacing the recording clears this path.
 
 首次展开任务时分批建立索引。切回任务会恢复该任务的 CPU、深度、时间轴纵向位置、上次检查的函数或等待段，以及当时打开的详情子页。**Call Stack** 也会回到上次的页码和滚动位置，打开时才加载。不会改动水平时间范围、原始事件选中行、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看状态仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 

@@ -1600,6 +1600,7 @@ done
         const auto *event = store->rows()[eventRow];
         const auto *top = store->rows()[topRow];
         const auto *marker = store->rows()[1];
+        const auto *parent = store->rows()[0];
         auto *table = viewer->eventTable();
         auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
         auto *clock = window.findChild<KsDataStore *>();
@@ -1630,11 +1631,25 @@ done
         require(inspect && inspect->isEnabled(), "missing enclosing-call action before reorder");
         inspect->trigger();
         const auto backLabel = fromFields ? QStringLiteral("Back to event fields") : QStringLiteral("Back to Events");
-        waitFor([&] { return contextTitle->isVisible() && back->isVisible() && back->accessibleName() == backLabel; },
+        waitFor([&] { return contextTitle->isVisible() && contextTitle->text() == QStringLiteral("enclosing_leaf") &&
+                             back->isVisible() && back->accessibleName() == backLabel; },
                 "the inspected call did not offer to return to its original event");
+        tabs->setCurrentWidget(timing);
+        require(timing->isVisible() && timing->toPlainText().contains(QStringLiteral("47.000001000")),
+                "could not open Context & Timing before reordering");
         window.appendDataFile(contextTail);
+        waitFor([&] { return timing->isVisible() && contextTitle->text() == QStringLiteral("enclosing_leaf") &&
+                             timing->toPlainText().contains(QStringLiteral("47.000001000")); },
+                "append did not restore the original folded call and its timing tab");
         require(back->isVisible() && back->accessibleName() == backLabel, "append discarded the return to the original event");
+        clock->setClockOffset(0, 500000000);
         clock->setClockOffset(0, 1000000000);
+        waitFor([&] { return timing->isVisible() && contextTitle->text() == QStringLiteral("enclosing_leaf") &&
+                             timing->toPlainText().contains(QStringLiteral("48.000001000")) &&
+                             timing->toHtml().contains(QStringLiteral("href=\"trace-call:%1\"").arg(store->rowOf(parent))); },
+                "clock changes lost the folded call, timing tab or relocated parent link");
+        require(viewer->originalSelectedRow() == store->rowOf(event) && window.traceMarkers()->markerAPos() == store->rowOf(marker),
+                "restoring the folded call after reordering changed the original Events selection or marker");
         require(back->isVisible() && back->accessibleName() == backLabel && store->rowOf(event) != eventRow,
                 "clock offset discarded the return or did not reorder the original event");
         viewer->restoreReadingPosition(0, 0, 0);
@@ -1821,6 +1836,35 @@ done
             "the filtered wake request detour changed the event filter, timeline or markers");
     viewer->restoreLocalFilters(-1, {});
     qInfo("PASS Related events previews a filtered wake request and restores the exact wake-up row and filters");
+
+    inspectWakee(wakeContext, 3, true);
+    if (waitTabs->indexOf(relatedWake) >= 0)
+        waitTabs->setCurrentWidget(relatedWake);
+    const auto *switchOut = store->rows()[0];
+    const auto *request = store->rows()[2];
+    const auto *wakeup = store->rows()[3];
+    const auto *switchIn = store->rows()[4];
+    window.markEntry(switchOut, DualMarkerState::A);
+    window.markEntry(switchIn, DualMarkerState::B);
+    viewer->revealRow(store->rowOf(wakeup));
+    require(viewer->originalSelectedRow() == store->rowOf(wakeup) && relatedWake->isVisible(),
+            "could not separate Events selection from the markers before changing the clock");
+    window.appendDataFile(wakeContext);
+    waitFor([&] { return relatedWake->isVisible() && badge->text() == QStringLiteral("Woken · runnable") &&
+                         relatedWake->toPlainText().contains(QStringLiteral("49.000003000")); },
+            "append did not restore the original wait phase and Related events tab");
+    window.findChild<KsDataStore *>()->setClockOffset(0, 1000000000);
+    waitFor([&] { return relatedWake->isVisible() && badge->text() == QStringLiteral("Woken · runnable") &&
+                         relatedWake->toPlainText().contains(QStringLiteral("50.000003000")); },
+            "clock offset lost the original wait phase, Related events tab or relocated timestamp");
+    require(viewer->originalSelectedRow() == store->rowOf(wakeup) && viewer->eventTypeFilters() == filters &&
+            window.traceMarkers()->markerAPos() == store->rowOf(switchOut) && window.traceMarkers()->markerBPos() == store->rowOf(switchIn),
+            "restoring the wait changed the original Events selection, type filter or markers");
+    clickDetailsLink(relatedWake, QStringLiteral("Wake request"), QStringLiteral("trace-event:%1").arg(store->rowOf(request)));
+    waitFor([&] { return preview->isVisible() && viewer->originalSelectedRow() == store->rowOf(request); },
+            "the restored Related events link did not open the original stream's hidden wake request");
+    viewer->restoreLocalFilters(-1, {});
+    qInfo("PASS clock offset restores the original wait phase, Related events and exact wake request link");
 #endif
 
     auto noEnclosingWake = wakeContextRows;
@@ -1910,7 +1954,8 @@ done
     denseWakeRows += QByteArray(wakeLines[3]).replace("49.000004", "49.000101") + '\n';
     denseWakeRows += requestLine(201, false, 199);
     denseWakeRows += QByteArray(wakeLines[4]).replace("49.000009", "49.000210") + '\n';
-    inspectWaker(sample(directory, "paged wake requests.txt", denseWakeRows));
+    const auto denseWake = sample(directory, "paged wake requests.txt", denseWakeRows);
+    inspectWaker(denseWake);
     require(wakeRequests->isVisible() && wakeRequests->menu() && callTabs->currentIndex() == 0,
             "dense wake requests not discoverable from the default tab");
     auto *requestMenu = wakeRequests->menu();
@@ -2006,6 +2051,21 @@ done
 #endif
     qInfo("PASS paged wake requests: bounded pages, IRQ filtering, exact later request and restored reading page");
 
+    inspectWaker(denseWake);
+    callTabs->setCurrentWidget(timing);
+    followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
+    followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
+    const auto *laterRequest = store->rows()[82];
+    window.appendDataFile(denseWake);
+    window.findChild<KsDataStore *>()->setClockOffset(1, -1000000000);
+    waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Page 3")) &&
+                         timing->toPlainText().contains(QStringLiteral("49.000100000")); },
+            "reordering another stream lost the waker's request page or changed its timestamp");
+    followWakeLink(QStringLiteral("Inspect wait · PID 190"), QStringLiteral("trace-wake-wait:%1").arg(store->rowOf(laterRequest)));
+    waitFor([&] { return waitDetails->isVisible() && viewer->originalSelectedRow() == store->rowOf(laterRequest); },
+            "relocated request page linked to a different stream or request");
+    qInfo("PASS paged wake requests: append and an unrelated clock offset keep the later page and exact request");
+
     QByteArray chainedWakeRows = wakeLines[0] + '\n';
     chainedWakeRows += "  49.000001 | 3) second-192 | ...1. |         |  /* sched_switch: prev_comm=second prev_pid=192 prev_prio=120 prev_state=S ==> next_comm=busy next_pid=193 next_prio=120 */\n";
     chainedWakeRows += QByteArray(wakeLines[1]).replace("49.000001", "49.000002") + '\n';
@@ -2018,7 +2078,13 @@ done
     chainedWakeRows += wakeLines[4] + '\n';
     chainedWakeRows += "  49.000011 | 3) busy-193 | ...1. |         |  /* sched_switch: prev_comm=busy prev_pid=193 prev_prio=120 prev_state=R ==> next_comm=second next_pid=192 next_prio=120 */\n";
     constexpr ssize_t firstRequest = 4, firstWakeup = 5, secondRequest = 6, missingWait = 8, lastSwitch = 10;
-    inspectWakee(sample(directory, "chained wake navigation.txt", chainedWakeRows), firstWakeup);
+    const auto chainedWake = sample(directory, "chained wake navigation.txt", chainedWakeRows);
+    inspectWakee(chainedWake, firstWakeup);
+    const auto *chainMarkerA = store->rows()[0];
+    const auto *chainMarkerB = store->rows()[lastSwitch];
+    const auto *chainFirstRequest = store->rows()[firstRequest];
+    const auto *chainFirstWakeup = store->rows()[firstWakeup];
+    const auto *chainSecondRequest = store->rows()[secondRequest];
     window.markEntry(ssize_t(0), DualMarkerState::A);
     window.markEntry(lastSwitch, DualMarkerState::B);
     window.selectTraceRow(firstWakeup);
@@ -2049,18 +2115,37 @@ done
     followWakeLink(QStringLiteral("Inspect wait · PID 192"), QStringLiteral("trace-wake-wait:%1").arg(secondRequest));
     waitFor([&] { return waitDetails->isVisible() && viewer->originalSelectedRow() == secondRequest &&
                          backToWait->accessibleName() == QStringLiteral("Back to wake call"); }, "could not open the second wakee's wait");
+    const auto secondPhase = badge->text();
+    window.appendDataFile(chainedWake);
+    waitFor([&] { return waitDetails->isVisible() && badge->text() == secondPhase &&
+                         backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wake call"); },
+            "append dropped the second wait or its return to the shared waker");
+    constexpr int64_t chainOffset = 1000000000;
+    auto *chainClock = window.findChild<KsDataStore *>();
+    chainClock->setClockOffset(0, chainOffset / 2);
+    chainClock->setClockOffset(0, chainOffset);
+    waitFor([&] { return waitDetails->isVisible() && badge->text() == secondPhase &&
+                         backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wake call"); },
+            "consecutive clock offsets dropped the second wait or its return to the shared waker");
+    require(viewer->originalSelectedRow() == store->rowOf(chainSecondRequest) && store->rowOf(chainSecondRequest) > secondRequest,
+            "the second wake request was not relocated after reordering");
     backToWait->click();
-    waitFor([&] { return timing->isVisible() && viewer->originalSelectedRow() == firstRequest; }, "could not return to the shared waker");
+    waitFor([&] { return timing->isVisible() && viewer->originalSelectedRow() == store->rowOf(chainFirstRequest); },
+            "could not return to the original shared waker after reordering");
     require(backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wait") &&
-            timing->toPlainText().contains(QStringLiteral("Followed wake request")),
+            timing->toPlainText().contains(QStringLiteral("Followed wake request")) &&
+            timing->toPlainText().contains(QStringLiteral("50.000004000")) &&
+            timing->toHtml().contains(QStringLiteral("href=\"trace-event:%1\"").arg(store->rowOf(chainFirstRequest))),
             "returning from the second wait lost the followed request or original return path");
     backToWait->click();
     waitFor([&] { return waitDetails->isVisible() && backToWait->isHidden(); }, "could not return to the first wakee's wait");
-    require(badge->text() == QStringLiteral("Woken · runnable") && viewer->originalSelectedRow() == firstWakeup,
+    require(badge->text() == QStringLiteral("Woken · runnable") && viewer->originalSelectedRow() == store->rowOf(chainFirstWakeup),
             "returning to the first wait did not restore its phase and exact wake completion");
-    require(std::make_pair(wakeHisto->min, wakeHisto->max) == chainedWaitBounds && window.traceMarkers()->markerAPos() == 0 &&
-            window.traceMarkers()->markerBPos() == lastSwitch, "nested wake navigation changed the original view or markers");
-    qInfo("PASS chained wake navigation: failed lookup preserves the earlier return, and two waits unwind in order");
+    require(std::make_pair(wakeHisto->min, wakeHisto->max) ==
+                std::make_pair(chainedWaitBounds.first + chainOffset, chainedWaitBounds.second + chainOffset) &&
+            window.traceMarkers()->markerAPos() == store->rowOf(chainMarkerA) && window.traceMarkers()->markerBPos() == store->rowOf(chainMarkerB),
+            "nested wake navigation lost the original viewport relative to the shifted stream or moved the markers");
+    qInfo("PASS chained wake navigation: failed lookup keeps the earlier return; append and clock offsets preserve both return steps");
 
     for (int index = 2; index < std::min(argc, 4); ++index) {
         window.loadDataFile(QString::fromLocal8Bit(argv[index]));

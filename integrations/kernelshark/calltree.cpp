@@ -5072,6 +5072,14 @@ public:
 
 class FunctionDetails : public QWidget {
 public:
+    struct CallTrailEntry {
+        ssize_t entry, event;
+        QWidget *page;
+        QTextBrowser *pane;
+        int scroll;
+        DetailsReading reading;
+    };
+
     explicit FunctionDetails(KsMainWindow *window, DisplayPreferences &display, std::function<bool(ssize_t, ssize_t)> selectFrame,
                              std::function<void()> locateSelection, std::function<void()> showFilteredSelection,
                              std::function<void(ssize_t, bool)> inspectWaitCall, std::function<void(bool)> returnFromDetour,
@@ -5773,6 +5781,24 @@ public:
         return reading;
     }
 
+    std::vector<CallTrailEntry> callTrail() const
+    {
+        std::vector<CallTrailEntry> trail;
+        trail.reserve(stackTrail.size());
+        for (const auto &step : stackTrail)
+            trail.push_back(step.origin);
+        return trail;
+    }
+
+    void restoreCallTrail(std::vector<CallTrailEntry> trail)
+    {
+        stackTrail.clear();
+        stackTrail.reserve(trail.size());
+        for (auto &step : trail)
+            stackTrail.push_back({std::move(step), {}, {}, true});
+        updateBackButton();
+    }
+
     void restoreReadingPage(const QString &name, bool wait)
     {
         if (name.isEmpty())
@@ -6005,7 +6031,7 @@ private:
         if (!std::holds_alternative<DeferredCall>(deferred))
             return false;
         const auto call = std::get<DeferredCall>(std::exchange(deferred, {}));
-        renderCall(*call.scan, call.row, false, call.reading);
+        renderCall(*call.scan, call.row, !stackTrail.empty(), call.reading);
         return true;
     }
 
@@ -6034,14 +6060,10 @@ private:
         size_t page = 0;
     };
     struct CallNavigation {
-        ssize_t entry, event;
-        QWidget *page;
-        QTextBrowser *pane;
-        int scroll;
+        CallTrailEntry origin;
         StackPosition stackPosition;
         std::vector<size_t> calleeOffsets;
-        std::optional<SourceReading> source;
-        WakeRequestReading wakeRequests;
+        bool replayPages = false;
     };
     struct StackPages {
         const Scan *scan;
@@ -6839,9 +6861,9 @@ private:
         }
         const auto selected = originalSelectedEvent(window);
         const auto event = returnRow >= 0 && selected == returnRow ? returnRow : entryRow;
-        CallNavigation previous{entryRow, event, overviewTabs->currentWidget(), pane, pane->verticalScrollBar()->value(),
+        CallNavigation previous{{entryRow, event, overviewTabs->currentWidget(), pane, pane->verticalScrollBar()->value(), readingPosition(false)},
                                 stackPages ? stackPages->position : StackPosition{},
-                                directCalls ? directCalls->offsets : std::vector<size_t>{}, sourceReadingPosition(), wakeRequestReading()};
+                                directCalls ? directCalls->offsets : std::vector<size_t>{}};
         if (selectFrame(target, target)) {
             stackTrail.push_back(std::move(previous));
             updateBackButton();
@@ -6851,12 +6873,16 @@ private:
     void returnToPreviousCall()
     {
         const bool returnFocus = stackBack->hasFocus();
-        const auto &target = stackTrail.back();
+        const auto &target = stackTrail.back().origin;
         if (!selectFrame(target.entry, target.event))
             return;
         auto previous = std::move(stackTrail.back());
         stackTrail.pop_back();
-        if (stackPages && !previous.stackPosition.olderStarts.empty()) {
+        auto &origin = previous.origin;
+        if (stackPages && previous.replayPages && origin.reading.stack) {
+            stackPages->reading = origin.reading.stack;
+            stackPages->dirty = true;
+        } else if (stackPages && !previous.stackPosition.olderStarts.empty()) {
             auto &position = stackPages->position;
             if (position.page != previous.stackPosition.page) {
                 stackPages->dirty = true;
@@ -6865,25 +6891,29 @@ private:
                 position.olderStarts = std::move(previous.stackPosition.olderStarts);
             }
         }
-        if (directCalls && !previous.calleeOffsets.empty() && directCalls->offsets != previous.calleeOffsets) {
+        if (directCalls && previous.replayPages && origin.reading.callees) {
+            resetCalleeBuild();
+            directCalls->reading = origin.reading.callees;
+            directCalls->dirty = true;
+        } else if (directCalls && !previous.calleeOffsets.empty() && directCalls->offsets != previous.calleeOffsets) {
             resetCalleeBuild();
             directCalls->offsets = std::move(previous.calleeOffsets);
             directCalls->dirty = true;
         }
-        if (previous.pane == callees && directCalls && directCalls->dirty)
-            directCalls->reading = PageReading{directCalls->offsets.size() - 1, previous.scroll};
-        setWakeRequestReading(std::move(previous.wakeRequests));
+        if (!previous.replayPages && origin.pane == callees && directCalls && directCalls->dirty)
+            directCalls->reading = PageReading{directCalls->offsets.size() - 1, origin.scroll};
+        setWakeRequestReading(std::move(origin.reading.wakeRequests));
         if (context->isVisible() && !pendingContext)
             renderWakeRequestPage();
-        if (overviewTabs->currentWidget() != previous.page)
-            overviewTabs->setCurrentWidget(previous.page);
+        if (overviewTabs->currentWidget() != origin.page)
+            overviewTabs->setCurrentWidget(origin.page);
         else
-            rememberDetailsPage(overviewTabs, previous.page);
+            rememberDetailsPage(overviewTabs, origin.page);
         updateBackButton();
         if (returnFocus)
-            previous.pane->setFocus(Qt::OtherFocusReason);
-        previous.pane->verticalScrollBar()->setValue(previous.scroll);
-        pendingSourceReading = std::move(previous.source);
+            origin.pane->setFocus(Qt::OtherFocusReason);
+        origin.pane->verticalScrollBar()->setValue(origin.scroll);
+        pendingSourceReading = std::move(origin.reading.source);
         restoreSourceReading();
     }
 
@@ -10698,6 +10728,8 @@ public:
 #endif
 #endif
         watchMarkerSelection(window->traceMarkers(), this, observedMarker, [this, select](ssize_t row) {
+            if (loading || reorderingRows)
+                return;
 #ifdef KS_HAS_EVENT_BROWSE_MARKER_SCOPE
             if (this->window->viewPtr()->followingEventBrowse())
                 return;
@@ -10754,8 +10786,11 @@ public:
         connect(window, &KsMainWindow::traceSessionSaving, this, &Timeline::saveSession);
         connect(window, &KsMainWindow::traceSessionRestored, this, &Timeline::restoreSession);
 #endif
-#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
-        connect(window, &KsMainWindow::traceRowsAppending, this, &Timeline::captureAppendView);
+#if defined(KS_HAS_SESSION_EXTENSIONS) && defined(KS_HAS_TRACE_APPEND_NOTIFICATION)
+        connect(window, &KsMainWindow::traceRowsAppending, this, &Timeline::captureReorderedView);
+#endif
+#if defined(KS_HAS_SESSION_EXTENSIONS) && defined(KS_HAS_ROW_REORDER_NOTIFICATION)
+        connect(window->traceDataStore(), &KsDataStore::rowsAboutToReorder, this, &Timeline::captureReorderedView);
 #endif
         connect(window, &KsMainWindow::traceRowsLoading, this, [this] {
             loading = true;
@@ -10788,8 +10823,8 @@ public:
         connect(window, &KsMainWindow::traceRowsLoaded, this, [this] {
             loading = false;
             syncToolbarToggle();
-#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
-            restoreAppendView();
+#if defined(KS_HAS_SESSION_EXTENSIONS) && defined(KS_HAS_TRACE_APPEND_NOTIFICATION)
+            restoreReorderedView();
 #endif
 #if defined(KS_HAS_EVENT_TOOLBAR_EXTENSION) && defined(KS_HAS_TRACE_DETAILS)
             updateEventInspector();
@@ -10831,8 +10866,21 @@ public:
             clearCatalog();
             clearRecentTasks();
             clearIndex();
-            if (!loading && enabled)
-                QTimer::singleShot(0, this, [this] { if (!loading && enabled) populate(stream, pid); });
+            if (loading)
+                return;
+#ifdef KS_HAS_SESSION_EXTENSIONS
+            sessionTask.reset();
+            sessionInspection.reset();
+#ifdef KS_HAS_ROW_REORDER_NOTIFICATION
+            restoreReorderedView();
+#endif
+            if (sessionTask) {
+                populate(sessionTask->first, sessionTask->second);
+                return;
+            }
+#endif
+            if (enabled)
+                QTimer::singleShot(0, this, [this] { if (!loading && enabled && phase == Phase::Idle) populate(stream, pid); });
         });
         connect(window, &KsMainWindow::traceWindowClosing, this, [this] {
             enabled = false;
@@ -11490,7 +11538,7 @@ public:
     void followEvent(ssize_t row, bool revealLane = true)
     {
         const auto *data = window->traceDataStore();
-        if (!enabled || loading || window->graphPtr()->isBusy() || row < 0 || row >= data->size())
+        if (!enabled || loading || reorderingRows || window->graphPtr()->isBusy() || row < 0 || row >= data->size())
             return;
         auto **rows = data->rows();
         const auto *entry = rows[row];
@@ -11857,6 +11905,10 @@ private:
         ssize_t eventRow, intervalRow;
         bool wait, showDetails;
         DetailsReading reading;
+#ifdef KS_HAS_TRACE_DETAILS
+        InspectionDetour detour = {};
+        std::vector<FunctionDetails::CallTrailEntry> callTrail = {};
+#endif
     };
 
     struct WorkspaceView {
@@ -11865,10 +11917,15 @@ private:
         std::optional<SessionInspection> inspection;
     };
 
-#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
-    struct AppendView {
+#if defined(KS_HAS_TRACE_APPEND_NOTIFICATION) || defined(KS_HAS_ROW_REORDER_NOTIFICATION)
+    struct ReorderedEvent {
+        const kshark_entry *entry = nullptr;
+        int64_t timestamp = 0;
+    };
+
+    struct ReorderedView {
         WorkspaceView workspace;
-        const kshark_entry *event, *interval;
+        QHash<ssize_t, ReorderedEvent> events;
     };
 #endif
 #endif
@@ -14069,31 +14126,123 @@ private:
         controls->show();
     }
 
-#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
-    void captureAppendView()
+#if defined(KS_HAS_TRACE_APPEND_NOTIFICATION) || defined(KS_HAS_ROW_REORDER_NOTIFICATION)
+    void captureReorderedView()
     {
-        appendView.reset();
+        reorderingRows = true;
+        reorderedView.reset();
         auto workspace = captureWorkspace();
         if (!workspace)
             return;
-        const auto &inspection = workspace->inspection;
-        const auto *event = inspection ? workspaceEntry(inspection->eventRow, workspace->key.first) : nullptr;
-        const auto *interval = inspection ? workspaceEntry(inspection->intervalRow, workspace->key.first) : nullptr;
-        appendView = AppendView{std::move(*workspace), event, interval};
+        auto &saved = reorderedView.emplace(ReorderedView{std::move(*workspace), {}});
+        auto &inspection = saved.workspace.inspection;
+        if (!inspection)
+            return;
+        const auto keep = [this, &saved](ssize_t row, int streamId) {
+            if (const auto *entry = workspaceEntry(row, streamId))
+                saved.events.insert(row, {entry, entry->ts});
+        };
+        const auto keepReading = [&keep](const DetailsReading &reading, int streamId) {
+            for (const auto row : reading.wakeRequests.pageStarts)
+                keep(row, streamId);
+            if (reading.wakeRequests.followed)
+                keep(reading.wakeRequests.followed->first, streamId);
+        };
+        const int streamId = saved.workspace.key.first;
+#ifdef KS_HAS_TRACE_DETAILS
+        if (indexed) {
+            inspection->reading = details->readingPosition(inspection->wait);
+            inspection->detour = detourReturn;
+            if (!inspection->wait)
+                inspection->callTrail = details->callTrail();
+        }
+        for (const auto &step : inspection->callTrail) {
+            keep(step.entry, streamId);
+            keep(step.event, streamId);
+            keepReading(step.reading, streamId);
+        }
+        for (auto origin = inspection->detour; origin; origin = origin->previous) {
+            keep(origin->inspection.eventRow, origin->task.first);
+            keep(origin->inspection.intervalRow, origin->task.first);
+            keepReading(origin->reading, origin->task.first);
+        }
+#endif
+        keep(inspection->eventRow, streamId);
+        keep(inspection->intervalRow, streamId);
+        keepReading(inspection->reading, streamId);
     }
 
-    void restoreAppendView()
+    void restoreReorderedView()
     {
-        auto saved = std::exchange(appendView, {});
+        if (std::exchange(reorderingRows, false))
+            observedMarker = activeMarkerRow(window->traceMarkers());
+        auto saved = std::exchange(reorderedView, {});
         if (!saved)
             return;
         auto &workspace = saved->workspace;
         if (workspace.inspection) {
             const auto *data = window->traceDataStore();
-            const auto event = data->rowOf(saved->event), interval = data->rowOf(saved->interval);
+            const auto relocate = [data, &saved](ssize_t row) { return data->rowOf(saved->events.value(row).entry); };
+            const auto relocateReading = [&relocate](DetailsReading &reading) {
+                auto &requests = reading.wakeRequests;
+                auto &pages = requests.pageStarts;
+                for (auto page = pages.begin(); page != pages.end(); ++page) {
+                    *page = relocate(*page);
+                    if (*page < 0) {
+                        pages.erase(page, pages.end());
+                        break;
+                    }
+                }
+                if (requests.followed) {
+                    requests.followed->first = relocate(requests.followed->first);
+                    if (requests.followed->first < 0) {
+                        requests.followed.reset();
+                        requests.originTabs.reset();
+                    }
+                }
+            };
+            auto &inspection = *workspace.inspection;
+            const auto event = relocate(inspection.eventRow), interval = relocate(inspection.intervalRow);
             if (event >= 0 && interval >= 0) {
-                workspace.inspection->eventRow = event;
-                workspace.inspection->intervalRow = interval;
+                inspection.eventRow = event;
+                inspection.intervalRow = interval;
+                relocateReading(inspection.reading);
+#ifdef KS_HAS_TRACE_DETAILS
+                for (auto step = inspection.callTrail.rbegin(); step != inspection.callTrail.rend(); ++step) {
+                    step->entry = relocate(step->entry);
+                    step->event = relocate(step->event);
+                    if (step->entry < 0 || step->event < 0) {
+                        inspection.callTrail.erase(inspection.callTrail.begin(), step.base());
+                        break;
+                    }
+                    relocateReading(step->reading);
+                }
+                std::vector<InspectionReturn> origins;
+                for (auto origin = inspection.detour; origin; origin = origin->previous) {
+                    const auto originEvent = relocate(origin->inspection.eventRow);
+                    const auto originInterval = relocate(origin->inspection.intervalRow);
+                    if (originEvent < 0 || originInterval < 0)
+                        break;
+                    const auto timestamp = saved->events.value(origin->inspection.eventRow).timestamp;
+                    const auto offset = __int128(data->rows()[originEvent]->ts) - timestamp;
+                    const auto shift = [offset](SearchWindow range) -> SearchWindow {
+                        const auto delta = std::clamp(offset, __int128(INT64_MIN) - range.first, __int128(INT64_MAX) - range.second);
+                        return {int64_t(range.first + delta), int64_t(range.second + delta)};
+                    };
+                    auto &relocated = origins.emplace_back(*origin);
+                    relocated.previous.reset();
+                    relocated.inspection = {originEvent, originInterval, origin->inspection.wait, shift(origin->inspection.range)};
+                    relocated.view.first = shift(origin->view.first);
+                    if (relocated.viewHistory)
+                        relocated.viewHistory->position.first = shift(relocated.viewHistory->position.first);
+                    relocateReading(relocated.reading);
+                }
+                inspection.detour.reset();
+                for (auto origin = origins.rbegin(); origin != origins.rend(); ++origin) {
+                    origin->previous = std::move(inspection.detour);
+                    inspection.detour = std::make_shared<InspectionReturn>(std::move(*origin));
+                }
+#endif
             } else {
                 workspace.inspection.reset();
             }
@@ -14205,7 +14354,7 @@ private:
     void finishSessionInspection()
     {
         const auto key = std::exchange(sessionTask, {});
-        const auto inspection = std::exchange(sessionInspection, {});
+        auto inspection = std::exchange(sessionInspection, {});
         if (!key || *key != qMakePair(stream, pid) || !inspection)
             return;
         const auto event = inspection->eventRow, interval = inspection->intervalRow;
@@ -14222,6 +14371,17 @@ private:
                 return;
             restoreInspection({event, interval, false, {rows[interval]->ts, callEndTime(*call, rows)}}, inspection->reading);
         }
+#ifdef KS_HAS_TRACE_DETAILS
+        for (auto step = inspection->callTrail.rbegin(); step != inspection->callTrail.rend(); ++step) {
+            const auto *call = callAt(calls, step->entry);
+            if (!call || call->exit < 0 || (step->event != call->entry && step->event != call->exit)) {
+                inspection->callTrail.erase(inspection->callTrail.begin(), step.base());
+                break;
+            }
+        }
+        details->restoreCallTrail(std::move(inspection->callTrail));
+        setDetourReturn(inspection->detour);
+#endif
         if (inspection->showDetails)
             window->showTraceDetailsTab(details);
     }
@@ -20179,7 +20339,7 @@ private:
     QList<QPair<ssize_t, QString>> inlineCandidateSites;
     std::optional<InlineTrackHit> hoveredInlineFrame;
 #endif
-    bool enabled = false, loading = false, indexed = false;
+    bool enabled = false, loading = false, indexed = false, reorderingRows = false;
     bool focusChosenTaskWhenReady = false;
 #ifdef KS_HAS_TRACE_DETAILS
     std::optional<EventInspection> pendingEvent;
@@ -20231,8 +20391,8 @@ private:
 #ifdef KS_HAS_SESSION_EXTENSIONS
     std::optional<QPair<int, int>> sessionTask;
     std::optional<SessionInspection> sessionInspection;
-#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
-    std::optional<AppendView> appendView;
+#if defined(KS_HAS_TRACE_APPEND_NOTIFICATION) || defined(KS_HAS_ROW_REORDER_NOTIFICATION)
+    std::optional<ReorderedView> reorderedView;
 #endif
 #endif
     int stream = -1, pid = -1;

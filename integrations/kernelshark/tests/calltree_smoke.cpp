@@ -23752,6 +23752,45 @@ void verifyDirectCalls(KsMainWindow &window, const QString &file, bool sparse)
     awaitPage(0);
     require(links() == expected.mid(0, 32), "Previous did not return to the first page");
 
+#if defined(KS_HAS_TRACE_APPEND_NOTIFICATION) && defined(KS_HAS_ROW_REORDER_NOTIFICATION)
+    if (!sparse) {
+        auto *stack = details->findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-stack"));
+        require(stack, "missing Call Stack before reordering");
+        next->click();
+        awaitPage(32);
+        const auto *root = data->rows()[0];
+        const auto *rootReturn = data->rows()[lastRow];
+        const auto *child = data->rows()[71 + 2 * gap];
+        const auto *secondPageFirst = data->rows()[67 + 2 * gap];
+        const auto *secondPageSecond = data->rows()[69 + 2 * gap];
+        clickTraceLink(calls, expected.last());
+        overview->setCurrentWidget(stack->parentWidget());
+        clickTraceLink(stack, link(0));
+        require(view->originalSelectedRow() == 0 && back->isVisible(), "could not build a two-step call return trail");
+        window.showTraceDetailsTab(view);
+        window.appendDataFile(file);
+        const_cast<KsDataStore *>(data)->setClockOffset(0, 1000000000);
+        waitFor([&] { return cpu->isEnabled(); }, "the original task did not reindex after reordering");
+        require(view->isVisible() && view->originalSelectedRow() == data->rowOf(root) && data->rowOf(root) > 0,
+                "reordering switched away from the original Events selection while Details was hidden");
+        window.showTraceDetailsTab(details);
+        require(stack->isVisible() && back->isVisible() && back->accessibleName() == QStringLiteral("Back to previous call"),
+                "reordering discarded the call trail while Events was open");
+        back->click();
+        require(stack->isVisible() && back->isVisible() && view->originalSelectedRow() == data->rowOf(child),
+                "Back did not restore the relocated child and Call Stack");
+        back->click();
+        const QStringList relocatedPage{link(data->rowOf(secondPageFirst)), link(data->rowOf(secondPageSecond)), link(data->rowOf(child))};
+        waitFor([&] { return calls->isVisible() && links() == relocatedPage; }, "Back did not restore the original caller's second page");
+        require(view->originalSelectedRow() == data->rowOf(rootReturn) && back->isHidden() &&
+                markers->markerAPos() == data->rowOf(root) && markers->markerBPos() == data->rowOf(rootReturn),
+                "returning to the caller lost the exact return event, end of trail or markers");
+        clickTraceLink(calls, relocatedPage.last());
+        require(back->isVisible(), "could not build a call return trail before replacing the recording");
+        qInfo("PASS call return trail: append and clock offset keep exact frames, tabs and paged calls, even while Details is hidden");
+    }
+#endif
+
     if (sparse) {
         next->click();
         if (calls->toPlainText().contains(QStringLiteral("Looking for complete direct calls"))) {
@@ -35424,15 +35463,19 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             const auto *end = data->rows()[finalRow];
             const auto chosenTask = task->currentData();
             const auto chosenCpu = cpu->currentData();
-            const auto titleText = title->text(), badgeText = badge->text();
+            const auto titleText = title->accessibleName(), badgeText = badge->text();
             const auto range = std::make_pair(histo->min, histo->max);
             const auto filters = view->localFilters();
             window.appendDataFile(trace);
             require(data->size() == 2 * (finalRow + 1) && (directCalls ? data->rowOf(event) > eventRow : data->rowOf(inspected) > inspectionRow),
                     "appended trace must interleave original rows and keep their identities");
-            waitFor([&] { return title->isVisible() && title->text() == titleText && badge->text() == badgeText &&
-                                 task->currentData() == chosenTask; },
-                    "append lost the original task or inspected interval");
+            waitFor([&] { return task->currentData() == chosenTask; }, "append lost the original task");
+            waitFor([&] { return title->isVisible(); }, "append did not reopen the original inspection");
+            waitFor([&] { return title->accessibleName() == titleText && badge->text() == badgeText; },
+                    qPrintable(QStringLiteral("append lost the inspected interval (%1, %2)").arg(titleText, badgeText)));
+            markers->updateLabels(*data);
+            require(title->isVisible() && title->accessibleName() == titleText && badge->text() == badgeText,
+                    "refreshing the relocated marker replaced the original inspection");
             require(readingTabs->currentWidget() == readingPage && readingPage->isVisible(),
                     "append switched the reading subpage");
             if (deepStack)
@@ -35469,7 +35512,7 @@ void verifyFuncGraphSession(const QString &mode, const QString &trace, const QSt
             if (directCalls)
                 require(callees->document()->isEmpty(), "append rendered hidden Direct Calls");
             window.showTraceDetailsTab(details);
-            require(readingTabs->currentWidget() == readingPage && readingPage->isVisible() && title->text() == titleText,
+            require(readingTabs->currentWidget() == readingPage && readingPage->isVisible() && title->accessibleName() == titleText,
                     "returning from Events did not reopen the restored reading subpage");
             if (deepStack) {
                 checkStack(savedStack);

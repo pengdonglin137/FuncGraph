@@ -250,6 +250,7 @@ enum class DualMarkerState {
  * widgets.
  */
 #define KS_HAS_DATA_UPDATE_KIND 1
+#define KS_HAS_ROW_REORDER_NOTIFICATION 1
 #define KS_HAS_EVENT_STREAM_BOUNDS 1
 #define KS_HAS_EVENT_STREAM_CPUS 1
 class KsDataStore : public QObject
