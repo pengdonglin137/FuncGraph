@@ -418,6 +418,12 @@ fgreport() { printf 'unexpected PATH launcher\n'; }
         recipes = [[block for block in shell_blocks(guide) if 'compare-named.html' in block] for guide in GUIDES]
         self.assertEqual(*recipes)
         recipe, = recipes[0]
+        try:
+            raw._helper()
+        except raw.RawInputError as error:
+            if os.environ.get('FG_RAW_REQUIRED'):
+                raise
+            self.skipTest(str(error))
         base, current = container(), container(adjacent_calls=True)
         inputs = (('trace.dat', base, current), ('trace.dat.gz', gzip.compress(base), gzip.compress(current)))
         for name, base_contents, current_contents in inputs:
@@ -1364,7 +1370,7 @@ glxinfo() {
             result = run()
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('Refusing to replace:', result.stderr)
-            self.assertEqual(saved.readlink(), missing)
+            self.assertEqual(Path(os.readlink(saved)), missing)
             self.assertFalse(missing.exists())
 
     @unittest.skipUnless(shutil.which('sha256sum'), 'needs sha256sum')

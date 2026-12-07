@@ -30,20 +30,17 @@ if ! has_btf_enum64 "${extra_flags[@]}"; then
     shopt -s nullglob
     headers=(/usr/src/linux-hwe-*-headers-*/include/uapi/linux/btf.h)
     shopt -u nullglob
+    uapi="$trace_source/uapi"
     if (( ${#headers[@]} > 0 )); then
-        uapi="$trace_source/uapi"
         install -D -m644 "${headers[-1]}" "$uapi/linux/btf.h"
-        if has_btf_enum64 "-I$uapi" "${extra_flags[@]}"; then
-            printf 'Using Linux HWE BTF header: %s\n' "${headers[-1]}"
-            export EXTRA_CFLAGS="-I$uapi${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"
-            extra_flags=("-I$uapi" "${extra_flags[@]}")
-        fi
     fi
-fi
-if ! has_btf_enum64 "${extra_flags[@]}"; then
-    printf 'Recent Linux UAPI headers (with struct btf_enum64) are required by libtraceevent 1.9.\n' >&2
-    printf 'Install newer linux-libc-dev (or linux-headers-generic-hwe-22.04 on Ubuntu 22.04), or set EXTRA_CFLAGS=-I/path/to/exported/kernel/headers/include\n' >&2
-    exit 1
+    if (( ${#headers[@]} == 0 )) || ! has_btf_enum64 "-I$uapi" "${extra_flags[@]}"; then
+        printf 'Recent Linux UAPI headers (with struct btf_enum64) are required by libtraceevent 1.9.\n' >&2
+        printf 'Install newer linux-libc-dev (or linux-headers-generic-hwe-22.04 on Ubuntu 22.04), or set EXTRA_CFLAGS=-I/path/to/exported/kernel/headers/include\n' >&2
+        exit 1
+    fi
+    printf 'Using Linux HWE BTF header: %s\n' "${headers[-1]}"
+    export EXTRA_CFLAGS="-I$uapi${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"
 fi
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

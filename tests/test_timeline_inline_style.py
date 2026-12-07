@@ -18,6 +18,7 @@ class InlineSliceDrawingTest(unittest.TestCase):
         fonts = source[source.index('const FONT ='):source.index('let charW =')]
         palette = source[source.index('function palette()'):source.index('function makeHatch(')]
         style = source[source.index('function sliceStyle('):source.index('let matchingCache =')]
+        opacity = source[source.index('let sliceSearchContext ='):source.index('function denseSummary(')]
         thresholds = source[source.index('const DENSE_SLICE_WIDTH'):source.index('const DENSE_ROW_GROUP_LIMIT')]
         drawing = source[source.index('function drawSlice('):source.index('function drawOff(')]
         setup = '''
@@ -36,6 +37,7 @@ class InlineSliceDrawingTest(unittest.TestCase):
             const USER_ERRORS = new Map();
             const ov = {err:false, irq:false, preempt:false, mk:false, rs:false};
             let showMinor = true, colorMode = 'ctx', sel = -1, hov = -1, dimmed = false;
+            const searchHits = null;
             const charW = 6.5;
             function isGhost(index) { return index === 3; }
             function isDim() { return dimmed; }
@@ -73,7 +75,7 @@ class InlineSliceDrawingTest(unittest.TestCase):
             }
             palette();
         '''
-        result = subprocess.run(['node', '-e', timeline_inline_style_script() + fonts + setup + palette + style + thresholds + drawing + assertions],
+        result = subprocess.run(['node', '-e', timeline_inline_style_script() + fonts + setup + palette + style + thresholds + opacity + drawing + assertions],
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -153,7 +155,7 @@ class InlineSliceDrawingTest(unittest.TestCase):
             assert.equal(ctx.font, FONT);
             const narrow = paint(2, 20, 80).filter(operation => operation.kind === 'text');
             assert.equal(narrow.length, 1);
-            assert.equal(narrow[0].text, 'helper_…');
+            assert.equal(narrow[0].text, 'helper…');
             assert.equal(narrow[0].point[0], 24);
             assert.equal(narrow[0].font, FONT);
         ''')

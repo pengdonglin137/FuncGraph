@@ -111,15 +111,28 @@ if actual != metadata:
             self.assertIn('NO_PYTHON=1', arguments)
             self.assertEqual(arguments[-1], 'install_libs' if index % 2 else 'libs')
             self.assertIn('DESTDIR=/' if index % 2 else '-j3', arguments)
+            options = arguments[2:]
+            if index < 2:
+                self.assertTrue(options[0].startswith('O='))
+                self.assertEqual(options[0], calls[1][1][2])
+                options = options[1:]
             if index % 2:
-                self.assertEqual(arguments[2:4], ['-W', ['libtraceevent', 'libtracefs', 'libtracecmd'][index // 2] + '.pc.template'])
+                self.assertEqual(options[:2], ['-W', ['libtraceevent', 'libtracefs', 'libtracecmd'][index // 2] + '.pc.template'])
         self.assertEqual((self.root / 'trace-cmd' / 'trace-input.c').read_text(), 'stock\n')
 
     def test_old_headers_fail_before_building_or_installing(self):
         result = self.run_build(FAIL_HEADERS='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Recent Linux UAPI headers', result.stderr)
-        self.assertEqual([name for name, arguments in self.calls()], ['cc'])
+        calls = self.calls()
+        self.assertEqual(calls[0], ['cc', ['-I/custom/uapi', '-x', 'c', '-', '-fsyntax-only']])
+        host_has_hwe = any(Path('/usr/src').glob('linux-hwe-*-headers-*/include/uapi/linux/btf.h'))
+        self.assertEqual(len(calls), 2 if host_has_hwe else 1)
+        if host_has_hwe:
+            name, arguments = calls[1]
+            self.assertEqual(name, 'cc')
+            self.assertRegex(arguments[0], r'^-I.*/funcgraph-trace-cmd\.[^/]+/uapi$')
+            self.assertEqual(arguments[1:], calls[0][1])
 
     def test_recorder_install_is_opt_in(self):
         result = self.run_build(args=['--with-trace-cmd'])
