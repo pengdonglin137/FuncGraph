@@ -30343,7 +30343,9 @@ void verifyWakeCallViewReturn(KsMainWindow &window)
     auto *back = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
     auto *returnView = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
     auto *tasks = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));
-    require(title && badge && wait && locate && back && returnView && tasks, "missing wake request navigation controls");
+    auto *wakeRequests = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-wake-requests"));
+    require(title && badge && wait && locate && back && returnView && tasks && wakeRequests && wakeRequests->menu(),
+            "missing wake request navigation controls");
     auto *graph = window.graphPtr()->glPtr();
     const auto *histo = graph->model()->histo();
     const auto range = [histo] { return std::make_pair(histo->min, histo->max); };
@@ -30354,6 +30356,7 @@ void verifyWakeCallViewReturn(KsMainWindow &window)
     inspectFromEvents(window, wake, QStringLiteral("funcgraph-inspect-wait"));
     waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Woken · runnable") && selectedTask() == 42; },
             "could not open the wakee's recorded wait");
+    require(wakeRequests->isHidden(), "the call's wake requests button was visible on wait details");
     if (returnView->isVisible())
         returnView->trigger();
     showRange(graph, data->rows()[0]->ts, data->rows()[1]->ts);
@@ -30399,22 +30402,119 @@ void verifyWakeCallViewReturn(KsMainWindow &window)
     auto *overview = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
     auto *context = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-context"));
     require(overview && context, "missing the waker's Context & Timing tab");
+    auto *defaultPage = overview->widget(0);
+    require(overview->currentWidget() == defaultPage && wakeRequests->isVisible() && context->document()->isEmpty(),
+            "the wake requests entry was not available from the default details without rendering Context & Timing");
+    auto *wakeMenu = wakeRequests->menu();
+    const auto openWakeMenu = [&](bool follow) {
+        QTimer::singleShot(0, wakeMenu, [&, follow] {
+            const auto actions = wakeMenu->actions();
+            require(wakeMenu->isVisible() && actions.size() == 1 && actions.front()->isEnabled() &&
+                    actions.front()->text().contains(QStringLiteral("PID 42")), "the wake menu did not offer the recorded wait");
+            wakeMenu->setActiveAction(actions.front());
+            QTest::keyClick(wakeMenu, follow ? Qt::Key_Return : Qt::Key_Escape);
+        });
+        QTest::mouseClick(wakeRequests, Qt::LeftButton);
+    };
+    const auto callRange = range();
+    openWakeMenu(false);
+    require(overview->currentWidget() == defaultPage && range() == callRange &&
+            window.viewPtr()->originalSelectedRow() == wakerEntry && markers->markerAPos() == out && markers->markerBPos() == in,
+            "dismissing the wake menu changed the call selection, viewport or markers");
+    const auto verifyWakeWait = [&] {
+        waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Blocked") && selectedTask() == 42 && back->isVisible(); },
+                "the recorded request did not open the wakee's blocked phase");
+        require(window.viewPtr()->originalSelectedRow() == request && back->accessibleName() == QStringLiteral("Back to wake call") &&
+                wakeRequests->isHidden(), "the wakee did not select the original request or offer a return to the waker");
+    };
+    const auto returnToCall = [&](QWidget *page) {
+        back->click();
+        waitFor([&] { return title->isVisible() && title->text() == QStringLiteral("boundary") && page->isVisible() &&
+                             selectedTask() == 43 && wakeRequests->isVisible(); },
+                "Back to wake call did not restore the directly selected waker and its original tab");
+        require(range() == callRange && window.viewPtr()->originalSelectedRow() == wakerEntry && back->isHidden() &&
+                markers->markerAPos() == out && markers->markerBPos() == in,
+                "the wakee detour lost the waker's selection, timeline or markers");
+    };
+    openWakeMenu(true);
+    verifyWakeWait();
+    returnToCall(defaultPage);
+
     overview->setCurrentWidget(context);
     waitFor([&] { return context->isVisible() && context->toPlainText().contains(QStringLiteral("Wake requests")); },
             "directly selected waker did not list the recorded request");
-    const auto callRange = range();
     clickTraceLink(context, QStringLiteral("trace-wake-wait:%1").arg(request));
-    waitFor([&] { return wait->isVisible() && badge->text() == QStringLiteral("Blocked") && selectedTask() == 42 && back->isVisible(); },
-            "the recorded request did not open the wakee's blocked phase");
-    require(window.viewPtr()->originalSelectedRow() == request && back->accessibleName() == QStringLiteral("Back to wake call"),
-            "the wakee selected a different event or did not offer a return to the waker");
+    verifyWakeWait();
+    returnToCall(context);
+    qInfo("PASS directly selected binary waker: header menu and Context & Timing, exact wakee request, and return to the original tab");
+}
+
+void verifyPagedWakeRequests(KsMainWindow &window)
+{
+    const auto *data = window.traceDataStore();
+    constexpr ssize_t beforeCall = 3, entry = 4, first = 5, last = 86, returned = 87, afterCall = 88;
+    require(data->size() == 93 && data->rows()[beforeCall]->ts == data->rows()[entry]->ts &&
+            data->rows()[entry]->ts == data->rows()[first]->ts && data->rows()[last]->ts == data->rows()[returned]->ts &&
+            data->rows()[returned]->ts == data->rows()[afterCall]->ts, "expected requests tied with both call boundaries");
+    auto *title = window.findChild<QLabel *>(QStringLiteral("funcgraph-function-details-title"));
+    auto *context = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-function-details-context"));
+    auto *wakeRequests = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-wake-requests"));
+    auto *wait = window.findChild<QTextBrowser *>(QStringLiteral("funcgraph-wait-details-text"));
+    auto *back = window.findChild<QToolButton *>(QStringLiteral("funcgraph-call-stack-back"));
+    require(title && context && wakeRequests && wakeRequests->menu() && wait && back, "missing wake page controls");
+    inspectFromEvents(window, entry, QStringLiteral("funcgraph-inspect-event"));
+    waitFor([&] { return title->isVisible() && title->text() == QStringLiteral("boundary") && wakeRequests->isVisible(); },
+            "the binary waker had no requests in the header");
+    require(!context->isVisible(), "the first wake menu should be available without opening Context & Timing");
+    window.activateWindow();
+    waitFor([&] { return window.isActiveWindow(); }, "could not activate the workspace before opening the request menu");
+    auto *menu = wakeRequests->menu();
+    QTimer::singleShot(0, menu, [menu] {
+        const auto actions = menu->actions();
+        require(menu->isVisible() && actions.size() == 17 && actions.front()->text().contains(QStringLiteral("PID 200")) &&
+                actions.back()->text().startsWith(QStringLiteral("More requests")), "binary menu ignored the recorded entry boundary or limit");
+        menu->setActiveAction(actions.back());
+        QTest::keyClick(menu, Qt::Key_Return);
+    });
+    QTest::mouseClick(wakeRequests, Qt::LeftButton);
+    waitFor([&] { return context->isVisible() && context->toPlainText().contains(QStringLiteral("Page 1")); },
+            "More requests did not open the first context page");
+    waitFor([&] { return context->hasFocus(); }, "More requests did not move keyboard focus to the context page");
+    require(context->toHtml().count(QStringLiteral("trace-wake-wait:")) == 16 &&
+            context->toHtml().contains(QStringLiteral("trace-wake-wait:5\"")) &&
+            !context->toHtml().contains(QStringLiteral("trace-wake-wait:3\"")), "first page did not respect record order at entry");
+    const auto nextPage = [&] { clickTraceLink(context, QStringLiteral("trace-wake-page:1")); };
+    nextPage();
+    require(context->toPlainText().contains(QStringLiteral("No task-attributed requests on this page.")) &&
+            !context->toHtml().contains(QStringLiteral("trace-wake-wait:")), "the binary IRQ page was attributed to the interrupted task");
+    nextPage();
+    require(context->toPlainText().contains(QStringLiteral("Page 3")) &&
+            context->toHtml().count(QStringLiteral("trace-wake-wait:")) == 1 &&
+            !context->toPlainText().contains(QStringLiteral("Next requests")), "last page did not respect record order at return");
+
+    window.markEntry(beforeCall, DualMarkerState::A);
+    window.markEntry(afterCall, DualMarkerState::B);
+    const auto *histo = window.graphPtr()->glPtr()->model()->histo();
+    const auto bounds = std::make_pair(histo->min, histo->max);
+    context->setMaximumHeight(2 * (context->fontMetrics().lineSpacing() + context->frameWidth()));
+    QApplication::processEvents();
+    const int scroll = clickTraceLink(context, QStringLiteral("trace-wake-wait:%1").arg(last));
+    require(scroll > 0, "the binary wake page was not scrolled before navigation");
+    waitFor([&] { return wait->isVisible() && back->accessibleName() == QStringLiteral("Back to wake call"); },
+            "later binary request did not open its wakee wait");
+    require(window.viewPtr()->originalSelectedRow() == last, "opening the last request did not select the exact record tied with return");
     back->click();
-    waitFor([&] { return title->isVisible() && title->text() == QStringLiteral("boundary") && context->isVisible() && selectedTask() == 43; },
-            "Back to wake call did not restore the directly selected waker and its context tab");
-    require(range() == callRange && window.viewPtr()->originalSelectedRow() == wakerEntry && back->isHidden() &&
-            markers->markerAPos() == out && markers->markerBPos() == in,
-            "the wakee detour lost the waker's selection, timeline or markers");
-    qInfo("PASS directly selected binary waker: Context & Timing, exact wakee request, and return to the original call");
+    waitFor([&] { return context->isVisible() && context->toPlainText().contains(QStringLiteral("Page 3")) &&
+                         context->verticalScrollBar()->value() == scroll; }, "return did not restore the binary wake page and scroll");
+    require(window.viewPtr()->originalSelectedRow() == entry && bounds == std::make_pair(histo->min, histo->max) &&
+            window.traceMarkers()->markerAPos() == beforeCall && window.traceMarkers()->markerBPos() == afterCall,
+            "return lost the original entry, viewport or markers");
+    context->setMaximumHeight(QWIDGETSIZE_MAX);
+    clickTraceLink(context, QStringLiteral("trace-wake-page:0"));
+    clickTraceLink(context, QStringLiteral("trace-wake-page:0"));
+    require(context->toPlainText().contains(QStringLiteral("Page 1")) &&
+            context->toHtml().count(QStringLiteral("trace-wake-wait:")) == 16, "previous pages lost or duplicated binary requests");
+    qInfo("PASS paged binary wake requests: tied call boundaries, IRQ filtering, exact wait and restored page and scroll");
 }
 #endif
 
@@ -37024,6 +37124,11 @@ done
         }
         if (option == QStringLiteral("--inspect-wake-call")) {
             verifyWakeCallViewReturn(window);
+            window.close();
+            return;
+        }
+        if (option == QStringLiteral("--inspect-paged-wake-call")) {
+            verifyPagedWakeRequests(window);
             window.close();
             return;
         }

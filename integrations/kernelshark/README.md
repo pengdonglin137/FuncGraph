@@ -679,7 +679,9 @@ In wait details, **Call at switch-out** opens the deepest complete call that was
 
 切回被唤醒任务后，跳转前可用的 **Back to view** 仍可回到原先的时间范围。 / After returning to the wakee, any **Back to view** point from before the detour is still available.
 
-也可直接选中发起侧切片，在 **Context & Timing → Wake requests** 点选目标 PID，打开与该条 `sched_waking` 匹配的等待，再用 **Back to wake call** 回到原切片。列表不把未归因的 IRQ 请求算作任务发起；列表截断时可在 Events 中浏览调用区间。 / Select the waker slice directly and use **Context & Timing → Wake requests** to open the matching wait for a recorded `sched_waking`. **Back to wake call** restores the original call. Unattributed IRQ requests are excluded. If the list is truncated, browse the call interval in Events.
+连续跟随唤醒链接时，可用返回箭头逐步退回；找不到匹配的等待或调用时，会回到本次跳转前的详情，不丢失更早的返回入口。 / Follow several wake links and use the back arrow to retrace them one at a time. If a wait or call is missing, the earlier return path remains available.
+
+直接选中发起侧切片，在详情标题栏打开 **Wake requests**，按目标 PID 和时间选择对应的 `sched_waking`。请求较多时，选 **More requests in Context & Timing**，再用 **Next requests** / **Previous requests** 翻页，不需要到 Events 手动查找。未归因的 IRQ 不会算作任务发起，某页没有任务请求时仍可继续翻页。**Back to wake call** 恢复原切片、页签和请求所在页。 / Select the waker slice and use **Wake requests** in the details header to open the matching wait by target PID and timestamp. For longer lists, choose **More requests in Context & Timing** and page through the list without searching Events. Unattributed IRQ requests are excluded; a page without task requests can still offer a next page. **Back to wake call** restores the original call, tab, and request page.
 
 右击单个函数切片或等待段，可显式打开 **Selection Details**（即使详情区已收起），或选择 **Fit this interval** 放大该段。用 **Original events** 直接跳到记录中的入口、返回或调度事件；缺失的事件不会出现在菜单中。函数切片还可复制全名。打开菜单本身不改变选择或 A/B 标记。
 
@@ -1737,7 +1739,9 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/lib/plu
 
 用 `container(sched=True, blocked_reason=True, child_duration=99, switch_out_before_return=True)` 生成混合样本，运行 `--inspect-wait-call=child` 验证切出时的调用链接和返回路径。改用 `switch_out_before_return=False` 和 `--inspect-wait-call=root`，验证同一时间戳下，先返回的子调用不会被选中。
 
-用 `container(sched=True, blocked_reason=True, waking_flags=0, waker_call=True)` 和 `--inspect-wake-call` 验证 `.dat` 中从被唤醒侧的等待跳到发起侧的成对调用，再用 **Back to wait** 和 **Back to view** 分别恢复等待与跳转前的视口。该用例也直接点击发起侧切片，验证 **Wake requests** 和 **Back to wake call**。
+用 `container(sched=True, blocked_reason=True, waking_flags=0, waker_call=True)` 和 `--inspect-wake-call` 验证 `.dat` 中从被唤醒侧的等待跳到发起侧的成对调用，再用 **Back to wait** 和 **Back to view** 分别恢复等待与跳转前的视口。该用例也直接点击发起侧切片，从详情标题栏与 **Context & Timing** 各跳转一次，验证 **Back to wake call** 恢复原页签。
+
+在同一生成命令中加 `paged_waker_requests=True`，运行 `--inspect-paged-wake-call` 验证密集 `.dat` 的分页、IRQ 排除、同一时间戳下按记录顺序判断调用边界，以及跳转后恢复原请求页和滚动位置。
 
 同一混合样本可用 `--display-preferences` 完成跨进程测试：拖动两个分隔线、重启验证设置、在窄窗重置，再次重启检查默认值。测试使用独立的配置目录。
 

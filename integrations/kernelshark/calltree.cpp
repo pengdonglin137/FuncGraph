@@ -363,11 +363,17 @@ struct WaitReading {
     std::optional<int> summary, events;
 };
 
+struct WakeRequestReading {
+    std::vector<ssize_t> pageStarts;
+    int scroll = 0;
+};
+
 struct DetailsReading {
     QString page, overviewPage;
     std::optional<PageReading> stack, callees;
     std::optional<SourceReading> source;
     WaitReading wait;
+    WakeRequestReading wakeRequests;
 };
 
 #ifdef KS_HAS_TRACE_DETAILS
@@ -4263,7 +4269,7 @@ struct WaitCallLinks {
 
 struct WakeRequestLinks {
     std::vector<std::pair<ssize_t, int>> rows;
-    bool limited = false;
+    ssize_t nextAfter = -1;
 };
 
 class SelectionTitleLabel : public QLabel {
@@ -4993,14 +4999,14 @@ public:
     explicit FunctionDetails(KsMainWindow *window, DisplayPreferences &display, std::function<bool(ssize_t, ssize_t)> selectFrame,
                              std::function<void()> locateSelection, std::function<void()> showFilteredSelection,
                              std::function<void(ssize_t, bool)> inspectWaitCall, std::function<void(bool)> returnFromDetour,
-                             std::function<WakeRequestLinks(ssize_t)> wakeRequests, std::function<void(ssize_t)> inspectWakeWait,
+                             std::function<WakeRequestLinks(ssize_t, ssize_t)> wakeRequests, std::function<void(ssize_t)> inspectWakeWait,
                              std::function<void()> fitSelection, std::function<bool(bool)> selectWaitPhase,
                              std::function<void(QWidget *)> analyzeInterval, std::function<void(QWidget *)> analyzeResume,
                              std::function<void(ssize_t)> visitEvent, std::function<void(QWidget *)> showInCallTree,
                              std::function<void(const QString &)> findSymbol,
                              std::function<void(const QString &)> findBlockedLocation)
         : QWidget(window), window(window), selectFrame(std::move(selectFrame)), fitSelection(std::move(fitSelection)),
-          visitEvent(std::move(visitEvent)), wakeRequests(std::move(wakeRequests))
+          visitEvent(std::move(visitEvent)), wakeRequests(std::move(wakeRequests)), inspectWakeWait(std::move(inspectWakeWait))
     {
         setObjectName(QStringLiteral("funcgraph-function-details"));
         setSizePolicy(QSizePolicy::Ignored, sizePolicy().verticalPolicy());
@@ -5148,6 +5154,19 @@ public:
             showInCallTree(callTreeButton);
         });
         headerActions->addWidget(callTreeButton);
+        wakeRequestsButton = new DetailsActionButton(header);
+        wakeRequestsButton->setObjectName(QStringLiteral("funcgraph-selection-wake-requests"));
+        wakeRequestsButton->setText(QStringLiteral("Wake requests"));
+        wakeRequestsButton->setAccessibleName(wakeRequestsButton->text());
+        wakeRequestsButton->setToolTip(QStringLiteral("Inspect waits for wake requests issued during this call"));
+        wakeRequestsButton->setIcon(style()->standardIcon(QStyle::SP_ArrowForward));
+        wakeRequestsButton->setPopupMode(QToolButton::InstantPopup);
+        wakeRequestsButton->setFocusPolicy(Qt::StrongFocus);
+        wakeRequestsButton->hide();
+        auto *wakeMenu = new QMenu(wakeRequestsButton);
+        wakeRequestsButton->setMenu(wakeMenu);
+        connect(wakeMenu, &QMenu::aboutToShow, this, [this, wakeMenu] { populateWakeRequests(wakeMenu); });
+        headerActions->addWidget(wakeRequestsButton);
         analyzeButton = new DetailsActionButton(header);
         analyzeButton->setObjectName(QStringLiteral("funcgraph-selection-analyze"));
         analyzeButton->setText(QStringLiteral("Analyze"));
@@ -5417,12 +5436,14 @@ public:
             renderArgumentTable();
             text->verticalScrollBar()->setValue(scroll);
         });
-        connect(context, &QTextBrowser::anchorClicked, this, [this, inspectWakeWait = std::move(inspectWakeWait)](const QUrl &link) {
-            if (!showingWait && link.scheme() == QStringLiteral("trace-wake-wait")) {
+        connect(context, &QTextBrowser::anchorClicked, this, [this](const QUrl &link) {
+            if (!showingWait && link.scheme() == QStringLiteral("trace-wake-page")) {
+                changeWakeRequestPage(link.path() == QStringLiteral("1"));
+            } else if (!showingWait && link.scheme() == QStringLiteral("trace-wake-wait")) {
                 bool valid = false;
                 const auto row = link.path().toLongLong(&valid);
                 if (valid)
-                    inspectWakeWait(row);
+                    this->inspectWakeWait(row);
             } else {
                 followFrame(link, context);
             }
@@ -5616,6 +5637,7 @@ public:
             reading.stack = call->reading.stack;
             reading.callees = call->reading.callees;
             reading.source = call->reading.source;
+            reading.wakeRequests = call->reading.wakeRequests;
             return reading;
         }
         if (stackPages) {
@@ -5628,6 +5650,7 @@ public:
             reading.callees = directCalls->reading.value_or(PageReading{directCalls->offsets.size() - 1,
                 directCalls->dirty ? 0 : callees->verticalScrollBar()->value()});
         reading.source = sourceReadingPosition();
+        reading.wakeRequests = wakeRequestReading();
         return reading;
     }
 
@@ -5899,6 +5922,7 @@ private:
         StackPosition stackPosition;
         std::vector<size_t> calleeOffsets;
         std::optional<SourceReading> source;
+        WakeRequestReading wakeRequests;
     };
     struct StackPages {
         const Scan *scan;
@@ -5934,6 +5958,7 @@ private:
         pending.reset();
         argumentContent.reset();
         pendingContext.reset();
+        clearWakeRequests();
         pendingSource.reset();
         pendingSourceReading.reset();
         inlineSourceTarget.reset();
@@ -6052,6 +6077,9 @@ private:
         returnValue->setFont(valueFont);
         returnValue->setText(retval.isEmpty() ? QStringLiteral("Not recorded") : retval);
         entryRow = row;
+        selectedWakeRequests = wakeRequests(row, -1);
+        wakeRequestsButton->setVisible(!selectedWakeRequests.rows.empty() || selectedWakeRequests.nextAfter >= 0);
+        setWakeRequestReading(reading.wakeRequests);
         const bool leaf = call->entry == call->exit;
         entryAction->setText(leaf ? QStringLiteral("Recorded leaf event") : QStringLiteral("Entry event"));
         returnAction->setVisible(!leaf);
@@ -6109,18 +6137,70 @@ private:
                       traceTimestamp(details->entryTime));
         if (details->returnTime)
             timingHtml += detailRow(QStringLiteral("Return time"), traceTimestamp(*details->returnTime));
-        const auto requests = wakeRequests(entryRow);
+        callContextHtml = section(QStringLiteral("Call context"), contextHtml) +
+            schedulingDetails(details->atEntry, details->atReturn) + section(QStringLiteral("Timing"), timingHtml);
+        renderWakeRequestPage();
+    }
+
+    WakeRequestReading wakeRequestReading() const
+    {
+        return {wakeRequestPageStarts, pendingContextScroll.value_or(context->verticalScrollBar()->value())};
+    }
+
+    void setWakeRequestReading(WakeRequestReading reading)
+    {
+        wakeRequestPageStarts = std::move(reading.pageStarts);
+        laterWakeRequests.reset();
+        if (!wakeRequestPageStarts.empty())
+            laterWakeRequests = wakeRequests(entryRow, wakeRequestPageStarts.back());
+        pendingContextScroll = reading.scroll;
+    }
+
+    const WakeRequestLinks &wakeRequestPage() const
+    {
+        return laterWakeRequests ? *laterWakeRequests : selectedWakeRequests;
+    }
+
+    void changeWakeRequestPage(bool next)
+    {
+        if (entryRow < 0 || callContextHtml.isEmpty())
+            return;
+        auto reading = wakeRequestReading();
+        if (next && wakeRequestPage().nextAfter >= 0)
+            reading.pageStarts.push_back(wakeRequestPage().nextAfter);
+        else if (!next && !reading.pageStarts.empty())
+            reading.pageStarts.pop_back();
+        else
+            return;
+        reading.scroll = 0;
+        setWakeRequestReading(std::move(reading));
+        renderWakeRequestPage();
+    }
+
+    void renderWakeRequestPage()
+    {
+        const auto &page = wakeRequestPage();
+        const bool paged = !wakeRequestPageStarts.empty() || page.nextAfter >= 0;
         QString wakeHtml;
         auto **rows = window->traceDataStore()->rows();
-        for (const auto &[row, target] : requests.rows) {
+        for (const auto &[row, target] : page.rows) {
             wakeHtml += detailRow(traceTimestamp(rows[row]->ts), QStringLiteral("Inspect wait · PID %1").arg(target),
                                   false, 40, false, row, "trace-wake-wait");
         }
-        if (requests.limited)
-            wakeHtml += detailRow(QStringLiteral("More recorded requests"), QStringLiteral("Browse this call in Events to see more."));
-        context->setHtml((wakeHtml.isEmpty() ? QString() : section(QStringLiteral("Wake requests"), wakeHtml)) +
-            section(QStringLiteral("Call context"), contextHtml) +
-            schedulingDetails(details->atEntry, details->atReturn) + section(QStringLiteral("Timing"), timingHtml));
+        if (paged) {
+            QString controls;
+            const auto linkColor = context->palette().color(QPalette::Link).name();
+            if (!wakeRequestPageStarts.empty())
+                controls += QStringLiteral("<a style='color:%1' href='trace-wake-page:0'>Previous requests</a>&nbsp; ").arg(linkColor);
+            if (page.nextAfter >= 0)
+                controls += QStringLiteral("<a style='color:%1' href='trace-wake-page:1'>Next requests</a>").arg(linkColor);
+            wakeHtml.prepend(QStringLiteral("<tr><td>Page %1</td><td>%2</td></tr>").arg(wakeRequestPageStarts.size() + 1).arg(controls));
+            if (page.rows.empty())
+                wakeHtml += detailRow(QStringLiteral("Wake requests"), QStringLiteral("No task-attributed requests on this page."));
+        }
+        context->setHtml((wakeHtml.isEmpty() ? QString() : section(QStringLiteral("Wake requests"), wakeHtml)) + callContextHtml);
+        if (pendingContextScroll)
+            context->verticalScrollBar()->setValue(*std::exchange(pendingContextScroll, std::nullopt));
     }
 
     void renderWait(const Wait &wait, ssize_t row, const QString &taskLabel, const WaitCallLinks &links,
@@ -6130,6 +6210,7 @@ private:
         pending.reset();
         argumentContent.reset();
         pendingContext.reset();
+        clearWakeRequests();
         pendingSource.reset();
         pendingSourceReading.reset();
         pendingWaitReading = {};
@@ -6579,7 +6660,7 @@ private:
         const auto event = returnRow >= 0 && selected == returnRow ? returnRow : entryRow;
         CallNavigation previous{entryRow, event, overviewTabs->currentWidget(), pane, pane->verticalScrollBar()->value(),
                                 stackPages ? stackPages->position : StackPosition{},
-                                directCalls ? directCalls->offsets : std::vector<size_t>{}, sourceReadingPosition()};
+                                directCalls ? directCalls->offsets : std::vector<size_t>{}, sourceReadingPosition(), wakeRequestReading()};
         if (selectFrame(target, target)) {
             stackTrail.push_back(std::move(previous));
             updateBackButton();
@@ -6610,6 +6691,9 @@ private:
         }
         if (previous.pane == callees && directCalls && directCalls->dirty)
             directCalls->reading = PageReading{directCalls->offsets.size() - 1, previous.scroll};
+        setWakeRequestReading(std::move(previous.wakeRequests));
+        if (context->isVisible() && !pendingContext)
+            renderWakeRequestPage();
         if (overviewTabs->currentWidget() != previous.page)
             overviewTabs->setCurrentWidget(previous.page);
         else
@@ -6745,7 +6829,7 @@ private:
         const int em = fontMetrics().horizontalAdvance(QLatin1Char('M'));
         const bool narrow = width() < qMax(900, em * 70);
         const bool shortPane = shortDetailsPane();
-        const auto buttons = {locateButton, eventButton, callTreeButton, analyzeButton};
+        const auto buttons = {locateButton, eventButton, callTreeButton, wakeRequestsButton, analyzeButton};
         const int spacing = headerActions->spacing();
         const int titleWidth = title->preferredWidth(headingFont);
         const int compactTitleWidth = title->preferredWidth(compactTitleFont);
@@ -6784,6 +6868,8 @@ private:
         const auto treeStyle = compactCallActions ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextOnly;
         if (callTreeButton->toolButtonStyle() != treeStyle)
             callTreeButton->setToolButtonStyle(treeStyle);
+        if (wakeRequestsButton->toolButtonStyle() != treeStyle)
+            wakeRequestsButton->setToolButtonStyle(treeStyle);
         const auto analyzeStyle = iconActions ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextOnly;
         if (analyzeButton->toolButtonStyle() != analyzeStyle)
             analyzeButton->setToolButtonStyle(analyzeStyle);
@@ -8207,6 +8293,43 @@ private:
         visitEvent(row);
     }
 
+    void clearWakeRequests()
+    {
+        selectedWakeRequests = {};
+        laterWakeRequests.reset();
+        wakeRequestPageStarts.clear();
+        pendingContextScroll.reset();
+        callContextHtml.clear();
+        wakeRequestsButton->hide();
+    }
+
+    void populateWakeRequests(QMenu *menu)
+    {
+        menu->clear();
+        auto **rows = window->traceDataStore()->rows();
+        const auto current = [this, entry = entryRow, version = revision] {
+            return !showingWait && entryRow == entry && revision == version;
+        };
+        for (const auto &[row, target] : selectedWakeRequests.rows) {
+            menu->addAction(QStringLiteral("Inspect wait · PID %1 · %2").arg(target).arg(traceTimestamp(rows[row]->ts)),
+                            this, [this, current, row] {
+                if (current())
+                    inspectWakeWait(row);
+            });
+        }
+        if (selectedWakeRequests.nextAfter >= 0) {
+            menu->addAction(QStringLiteral("More requests in Context && Timing"), this, [this, current] {
+                if (current()) {
+                    overviewTabs->setCurrentWidget(context);
+                    QTimer::singleShot(0, this, [this, current] {
+                        if (current() && context->isVisible())
+                            context->setFocus(Qt::OtherFocusReason);
+                    });
+                }
+            });
+        }
+    }
+
 #ifdef KS_HAS_TRACE_SLICE_EVENTS
     void browseEventInterval([[maybe_unused]] bool taskOnly)
     {
@@ -8229,7 +8352,13 @@ private:
     std::function<bool(ssize_t, ssize_t)> selectFrame;
     std::function<void()> fitSelection;
     std::function<void(ssize_t)> visitEvent;
-    std::function<WakeRequestLinks(ssize_t)> wakeRequests;
+    std::function<WakeRequestLinks(ssize_t, ssize_t)> wakeRequests;
+    std::function<void(ssize_t)> inspectWakeWait;
+    WakeRequestLinks selectedWakeRequests;
+    std::optional<WakeRequestLinks> laterWakeRequests;
+    std::vector<ssize_t> wakeRequestPageStarts;
+    std::optional<int> pendingContextScroll;
+    QString callContextHtml;
     std::vector<CallNavigation> stackTrail;
     std::optional<DirectCalls> directCalls;
     std::optional<CalleePageBuild> calleeBuild;
@@ -8250,7 +8379,7 @@ private:
     QWidget *phaseControls;
     QVBoxLayout *phaseStrip;
     QPushButton *beforeWake, *afterWake;
-    DetailsActionButton *analyzeButton;
+    DetailsActionButton *analyzeButton, *wakeRequestsButton;
     QToolButton *resumeCpuButton;
     QMenu *functionActions, *waitActions;
     QString blockedLocation;
@@ -9462,12 +9591,15 @@ class Timeline : public QObject {
         SearchWindow range;
     };
 #ifdef KS_HAS_TRACE_DETAILS
+    struct InspectionReturn;
+    using InspectionDetour = std::shared_ptr<const InspectionReturn>;
     struct InspectionReturn {
         Inspection inspection;
         ViewPosition view;
         QPair<int, int> task;
         DetailsReading reading;
         std::optional<ViewReturn> viewHistory;
+        InspectionDetour previous;
     };
 #endif
     enum class EventIntent { Inspect, InspectFromTree, Enclosing, EnclosingTree, Highlight, WakeCall, WakeWait, RestoreDetour };
@@ -9497,7 +9629,7 @@ class Timeline : public QObject {
         quint64 fieldsRevision = 0;
 #endif
 #ifdef KS_HAS_TRACE_DETAILS
-        std::optional<InspectionReturn> detourOrigin = {};
+        InspectionDetour detourOrigin = {};
 #endif
     };
 
@@ -9518,7 +9650,8 @@ public:
                                       [this] { focusInspection(InspectionFocus::Locate); }, [this] { showFilteredInspection(); },
                                       [this](ssize_t row, bool wakeRequest) { inspectWaitCall(row, wakeRequest); },
                                       [this](bool focus) { returnFromDetour(focus); },
-                                      [this](ssize_t row) { return callWakeRequests(row); }, [this](ssize_t row) { inspectWakeWait(row); },
+                                      [this](ssize_t row, ssize_t after) { return callWakeRequests(row, after); },
+                                      [this](ssize_t row) { inspectWakeWait(row); },
                                       [this] { focusInspection(InspectionFocus::DetailsFit); },
                                       [this](bool woken) { return selectWaitPhase(woken); },
                                       [this](QWidget *focus) { analyzeInspectedInterval(focus); },
@@ -18065,7 +18198,7 @@ private:
     }
 #endif
 
-    WakeRequestLinks callWakeRequests([[maybe_unused]] ssize_t entryRow) const
+    WakeRequestLinks callWakeRequests([[maybe_unused]] ssize_t entryRow, [[maybe_unused]] ssize_t after) const
     {
         WakeRequestLinks links;
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
@@ -18078,7 +18211,7 @@ private:
             return links;
         auto **rows = window->traceDataStore()->rows();
         const auto &requests = taskRows[taskIndex].wakeRequests;
-        auto next = std::upper_bound(requests.begin(), requests.end(), call->entry);
+        auto next = std::upper_bound(requests.begin(), requests.end(), std::max(after, call->entry));
         const bool folded = call->entry == call->exit;
         const auto endTime = callEndTime(*call, rows);
         const auto end = folded ? std::lower_bound(next, requests.end(), endTime,
@@ -18092,7 +18225,8 @@ private:
             if (target > 0)
                 links.rows.emplace_back(*next, target);
         }
-        links.limited = next != end;
+        if (next != end)
+            links.nextAfter = *std::prev(next);
 #endif
         return links;
     }
@@ -18102,11 +18236,18 @@ private:
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
         if (!enabled || !indexed || loading || !lastInspection || lastInspection->wait || window->graphPtr()->isBusy())
             return;
-        const auto links = callWakeRequests(lastInspection->intervalRow);
-        const auto link = std::find_if(links.rows.begin(), links.rows.end(), [row](const auto &request) { return request.first == row; });
-        if (link == links.rows.end())
+        const auto *data = window->traceDataStore();
+        const auto *call = callAt(calls, lastInspection->intervalRow);
+        const auto source = catalogStreams.find(stream);
+        if (!call || call->exit < 0 || row <= call->entry || row >= data->size() || source == catalogStreams.end())
             return;
-        const int target = link->second;
+        auto **rows = data->rows();
+        if (call->entry == call->exit ? rows[row]->cpu != rows[call->entry]->cpu || rows[row]->ts >= callEndTime(*call, rows)
+                                      : row >= call->exit)
+            return;
+        const int target = attributedWakeTarget(row, source->second);
+        if (target <= 0)
+            return;
         if (task->rowForTask(qMakePair(stream, target)) < 0) {
             window->statusBar()->showMessage(QStringLiteral("No recorded wait for the wake request's target task."), 5000);
             return;
@@ -18115,19 +18256,29 @@ private:
         if (selected >= 0 && sameInspectedPhase(selected))
             inspection.eventRow = selected;
         EventInspection event{row, target, true, false, {}, {}, EventIntent::WakeWait};
-        event.detourOrigin = InspectionReturn{inspection, currentViewPosition(), qMakePair(stream, pid),
-                                               details->readingPosition(false), target != pid ? viewOrigin : std::nullopt};
+        event.detourOrigin = captureDetour(inspection, target != pid);
         event.eventsSelectionAtRequest = originalSelectedEvent(window);
         open(stream, target, event, TaskTarget::Exact);
 #endif
     }
 
+    InspectionDetour captureDetour(const Inspection &inspection, bool crossTask) const
+    {
+        return std::make_shared<InspectionReturn>(InspectionReturn{inspection, currentViewPosition(), qMakePair(stream, pid),
+            details->readingPosition(inspection.wait), crossTask ? viewOrigin : std::nullopt, detourReturn});
+    }
+
+    void setDetourReturn(InspectionDetour origin)
+    {
+        if (detourReturn == origin)
+            return;
+        detourReturn = std::move(origin);
+        details->setDetourReturn(detourReturn ? std::optional(detourReturn->inspection.wait) : std::nullopt);
+    }
+
     void clearDetourReturn()
     {
-        if (detourReturn) {
-            detourReturn.reset();
-            details->setDetourReturn({});
-        }
+        setDetourReturn({});
     }
 
     void inspectWaitCall(ssize_t row, bool wakeRequest)
@@ -18137,16 +18288,13 @@ private:
         auto inspection = *lastInspection;
         if (selected >= 0 && sameInspectedPhase(selected))
             inspection.eventRow = selected;
-        InspectionReturn origin{inspection, currentViewPosition(), qMakePair(stream, pid), details->readingPosition(true), {}};
         if (wakeRequest) {
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
             const auto *wait = waitAt(inspection.intervalRow);
             if (!wait || wait->waking != row || !canInspectWakeCall(*wait))
                 return;
-            if (wait->wakingPid != pid)
-                origin.viewHistory = viewOrigin;
             EventInspection event{row, wait->wakingPid, false, false, {}, {}, EventIntent::WakeCall};
-            event.detourOrigin = origin;
+            event.detourOrigin = captureDetour(inspection, wait->wakingPid != pid);
             event.eventsSelectionAtRequest = originalSelectedEvent(window);
             open(stream, wait->wakingPid, event, TaskTarget::Exact);
 #endif
@@ -18155,53 +18303,52 @@ private:
         const auto *call = callContainingRow(inspection.intervalRow);
         if (!call || call->entry != row)
             return;
-        if (revealFunction(*call, row, CallReveal::WaitContext)) {
-            detourReturn = origin;
-            details->setDetourReturn(true);
-        }
+        const auto origin = captureDetour(inspection, false);
+        if (revealFunction(*call, row, CallReveal::WaitContext))
+            setDetourReturn(origin);
     }
 
     void returnFromDetour(bool focus)
     {
         if (!enabled || !indexed || loading || !detourReturn || window->graphPtr()->isBusy())
             return;
-        const auto origin = *detourReturn;
-        restoreDetour(origin, focus);
+        restoreDetour(detourReturn, focus);
     }
 
-    void restoreDetour(const InspectionReturn &origin, bool focus)
+    void restoreDetour(InspectionDetour origin, bool focus)
     {
-        if (!isCurrent(origin.task.first, origin.task.second)) {
+        if (!isCurrent(origin->task.first, origin->task.second)) {
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
-            EventInspection event{origin.inspection.eventRow, origin.task.second, origin.inspection.wait, false, {}, {}, EventIntent::RestoreDetour};
+            EventInspection event{origin->inspection.eventRow, origin->task.second, origin->inspection.wait, false, {}, {}, EventIntent::RestoreDetour};
             event.detourOrigin = origin;
             if (focus)
                 event.focus = details;
-            open(origin.task.first, origin.task.second, event, TaskTarget::Exact);
+            open(origin->task.first, origin->task.second, event, TaskTarget::Exact);
 #endif
             return;
         }
-        const auto &inspection = origin.inspection;
+        const auto &inspection = origin->inspection;
         if (inspection.wait) {
             const auto *wait = waitAt(inspection.intervalRow);
             if (!wait)
                 return;
-            revealCall(inspection.eventRow, -1, inspection.range, wait, false, true, false, origin.reading.wait);
-            details->restoreWaitSummary(origin.reading.wait.summary.value_or(0), focus);
+            revealCall(inspection.eventRow, -1, inspection.range, wait, false, true, false, origin->reading.wait);
+            details->restoreWaitSummary(origin->reading.wait.summary.value_or(0), focus);
         } else {
             const auto *call = callAt(calls, inspection.intervalRow);
             if (!call || call->exit < 0)
                 return;
             clearDetourReturn();
             publishEventSelection(inspection.eventRow, false);
-            restoreInspection(inspection, origin.reading);
+            restoreInspection(inspection, origin->reading);
             focusCallTree(call->entry, inspection.eventRow);
             if (focus)
                 details->focusInspection();
         }
-        restoreViewPosition(origin.view);
-        if (origin.viewHistory)
-            setViewHistory(origin.viewHistory);
+        restoreViewPosition(origin->view);
+        if (origin->viewHistory)
+            setViewHistory(origin->viewHistory);
+        setDetourReturn(origin->previous);
     }
 
     CallLanes::const_iterator laneAtDepth(int recordedDepth) const
@@ -19084,7 +19231,7 @@ private:
         const bool current = entry->stream_id == stream && event.taskPid == pid;
         if (event.intent == EventIntent::RestoreDetour) {
             if (current && event.detourOrigin && details->isVisible())
-                restoreDetour(*event.detourOrigin, !event.focus.isNull());
+                restoreDetour(event.detourOrigin, !event.focus.isNull());
             return;
         }
         if (event.intent == EventIntent::WakeCall || event.intent == EventIntent::WakeWait) {
@@ -19100,11 +19247,10 @@ private:
                 revealed = true;
             }
             if (revealed) {
-                detourReturn = *event.detourOrigin;
-                details->setDetourReturn(toCall);
+                setDetourReturn(event.detourOrigin);
                 details->focusInspection();
             } else {
-                restoreDetour(*event.detourOrigin, true);
+                restoreDetour(event.detourOrigin, true);
                 window->statusBar()->showMessage(toCall ? QStringLiteral("No complete recorded call encloses the wake request.") :
                     QStringLiteral("No complete recorded wait matches the wake request."), 5000);
             }
@@ -19822,7 +19968,7 @@ private:
     std::optional<std::pair<int64_t, int64_t>> picked;
     std::optional<Inspection> lastInspection;
 #ifdef KS_HAS_TRACE_DETAILS
-    std::optional<InspectionReturn> detourReturn;
+    InspectionDetour detourReturn;
 #endif
     Scan calls;
     WaitIndex waits;

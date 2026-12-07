@@ -22,10 +22,11 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
               switch_state_format='default', child_return_address=0x1008, warmup_pid=7, task_name=b'worker',
               adjacent_calls=False, waking_flags=None, record_wakeup=True, shared_inline_site=False,
               mixed_inline_branches=False, inline_tail=None, sched_in_instance=False,
-              blocked_reason_only=False, waker_call=False):
+              blocked_reason_only=False, waker_call=False, paged_waker_requests=False):
     assert not sched_in_instance or (instance and sched and not (empty_top or kvm_only or sched_only))
     assert not blocked_reason_only or (sched and blocked_reason and sched_only and not migrate_wait)
     assert not waker_call or (sched and waking_flags is not None and not (migrate_wait or sched_in_instance))
+    assert not paged_waker_requests or (waker_call and waking_flags == 0 and record_wakeup and not wake_at_switch_out)
     assert switch_state_format in ('default', 'flags', 'priority')
     assert switch_state_format != 'priority' or (sched and sched_only and wait_search and not dense_wait_pages)
 
@@ -311,10 +312,20 @@ def container(endian='<', width=8, clock='mono', lost=0, retaddr=False,
                 migrated.sort(key=lambda item: item[0])
         elif not record_wakeup:
             del scheduled[1 + int(blocked_reason)]
-        if waking_flags is not None:
-            scheduled.append((222 * sched_scale, packed('HBBi', 18, waking_flags, 1, 43) +
-                              b'worker\0'.ljust(16, b'\0') + packed('iii', 42, 120, int(migrate_wait))))
-        if waker_call:
+        def waking_data(flags, target=42):
+            return (packed('HBBi', 18, flags, 1, 43) + b'worker\0'.ljust(16, b'\0') +
+                    packed('iii', target, 120, int(migrate_wait)))
+
+        if paged_waker_requests:
+            start, end = 210 * sched_scale, 222 * sched_scale
+            scheduled.extend([(start, waking_data(0, 197)), (start, entry_data(0x1200, 0, pid=43))])
+            scheduled.extend((start, waking_data(0, 200 + request)) for request in range(16))
+            scheduled.extend((221 * sched_scale, waking_data(8, 216 + request)) for request in range(64))
+            scheduled.extend([(end, waking_data(0)), (end, exit_data(0x1200, 0, start, end, 0, pid=43)),
+                              (end, waking_data(0, 198))])
+        elif waking_flags is not None:
+            scheduled.append((222 * sched_scale, waking_data(waking_flags)))
+        if waker_call and not paged_waker_requests:
             start, end = 210 * sched_scale, 240 * sched_scale
             scheduled.extend([(start, entry_data(0x1200, 0, pid=43)),
                               (end, exit_data(0x1200, 0, start, end, 0, pid=43))])

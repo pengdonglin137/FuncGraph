@@ -1524,7 +1524,7 @@ elDetail.addEventListener('click', ev => {
 const WAIT_PAGE = 100, WAIT_MAX_GAP = 50e6, WAIT_CSV_DEFER_ROWS = 2048;
 const WAIT_LOOKUP_BATCH = 2048;
 let waitCache = null, waitCsvJob = null;
-let inspectedWake = null;
+let inspectedWake = null, wakeCallReturn = null;
 const WAKE_LINK_PAGE = 12;
 function wakerLink(off, wake, label, row = false) {
     return '<button type="button" class="tl-link tl-detail-link" data-waker-off="' + OFF_IDX.get(off) +
@@ -1532,10 +1532,12 @@ function wakerLink(off, wake, label, row = false) {
         esc(trackLabel(TRACKS[wake[0]])) + '">' + esc(label) + '</button>';
 }
 function wakeTargetLabel(wake) { return trackLabel(TRACKS[wake[2]]) + ' · ' + fmtDur(wake[1]); }
-function wakeeLink(wake, phase = null, back = false) {
-    const label = (back ? 'Back to wakee: ' : 'Go to wakee: ') + wakeTargetLabel(wake);
+function wakeeLink(wake, phase = null, back = false, waitReturn = null) {
+    const label = waitReturn && OFF_IDX.get(waitReturn.off) !== wake[5] ?
+        'Back to wait chain: ' + trackLabel(TRACKS[waitReturn.off[0]]) :
+        (back ? 'Back to wakee: ' : 'Go to wakee: ') + wakeTargetLabel(wake);
     return '<button type="button" class="tl-link tl-detail-link" data-wakee-off="' + wake[5] +
-        '" data-wakee-phase="' + (phase || '') + '">' + esc(label) + '</button>';
+        '" data-wakee-phase="' + (phase || '') + '"' + (back ? ' data-wake-back' : '') + '>' + esc(label) + '</button>';
 }
 function wakeRequestItem(wake, slice, back) {
     const linked = WAKE_OF_OFF.get(wake[5]) === wake;
@@ -1558,37 +1560,59 @@ function wakeeLinksHtml(slice) {
     if (!WAKE_REQUEST_RANGES.has(slice)) return '';
     const back = inspectedWake?.wake[4] === slice ? inspectedWake : null;
     return '<section class="an-wake-links" aria-label="Wakeup links"><strong>Wakeups</strong>' +
-        (back ? '<div>' + wakeeLink(back.wake, back.phase, true) + '</div>' : '') +
-        '<div data-wake-links-list>' + wakeeLinksPage(slice, 0, back) + '</div></section>';
+        (back ? '<div>' + wakeeLink(back.wake, back.phase, true, back.waitReturn) + '</div>' : '') +
+        '<div data-wake-links-list="0">' + wakeeLinksPage(slice, 0, back) + '</div></section>';
+}
+function paintWakeRequests(list, slice, page) {
+    list.dataset.wakeLinksList = page;
+    list.innerHTML = wakeeLinksPage(slice, page, inspectedWake);
 }
 function locateWake(wake) {
     const span = view.e - view.s;
     if (wake[1] < view.s || wake[1] >= view.e) panTo(wake[1] - span / 2, span);
 }
-function openWaker(off) {
+function wakeReadingPosition() {
+    return { start: view.s, end: view.e, chartTop: elScroll.scrollTop, detailTop: elDetail.scrollTop,
+        detailLeft: elDetail.scrollLeft, expanded: detailExpanded };
+}
+function restoreWakeReading(position) {
+    if (position.expanded) setDetailExpanded(true);
+    view.s = position.start;
+    view.e = position.end;
+    elScroll.scrollTop = position.chartTop;
+    detailScrollResetPending = false;
+    elDetail.scrollTo({ top: position.detailTop, left: position.detailLeft, behavior: 'instant' });
+    draw();
+}
+function openWaker(off, fromRow) {
     const index = OFF_IDX.get(off), wake = WAKE_OF_OFF.get(index);
     if (!off || !wake || wake[2] !== off[0]) return;
     const track = TRACKS[wake[0]], slice = wake[4], phase = AN.off === off ? AN.waitPhase : null;
     if (!track) return;
+    const waitReturn = AN.kind === 'wait' && waitCache?.off === AN.off ? {
+        off: AN.off, denseOff: AN.denseOff, phase: AN.waitPhase, located: AN.locatedWait,
+        cache: waitCache, page: waitCache.page, callReturn: wakeCallReturn, fromRow, position: wakeReadingPosition(),
+    } : null;
+    const inspection = { phase, wake, waitReturn };
     if (detailExpanded) setDetailExpanded(false);
     revealTaskTrack(track);
     locateWake(wake);
     const hasSlice = slice >= 0 && slice < N && sTask[slice] === wake[0];
     if (hasSlice && displayCall(slice)) {
         setSelection(slice);
-        inspectedWake = { phase, wake };
+        inspectedWake = inspection;
         showDetail(slice);
         revealRow(slice, { nearest: true });
     } else {
         range = null;
         setSelection(-1);
         AN.kind = 'waker';
-        inspectedWake = { phase, wake };
+        inspectedWake = inspection;
         const label = trackLabel(track);
         openDetail('<div class="tl-detail-head"><span class="tl-detail-title">Waker · ' + esc(label) + '</span>' +
             '<button class="tl-close" title="Close (Esc)">×</button></div>' +
             '<section class="an-wake-links" aria-label="Wakeup links"><div>Wake request at ' + fmtDur(wake[1]) +
-            ' · ' + esc(CTX_NAMES[wake[3]]) + '</div><div>' + wakeeLink(wake, phase, true) + '</div>' +
+            ' · ' + esc(CTX_NAMES[wake[3]]) + '</div><div>' + wakeeLink(wake, phase, true, waitReturn) + '</div>' +
             '<div class="tl-context-note">' + (hasSlice ? 'The recorded call is hidden by the current CPU or depth setting.' :
                 'No function slice was recorded at the wake request.') + '</div></section>');
         revealTaskTrack(track);
@@ -1597,20 +1621,59 @@ function openWaker(off) {
     elDetail.querySelector('[data-wakee-off]')?.focus({ preventScroll: true });
     draw();
 }
-function openWakee(off, phase) {
+function openWakee(off, phase, back) {
+    if (!off) return;
+    const waitReturn = back ? inspectedWake?.waitReturn : null;
     if (!ov.off) { toast('Turn on Off-CPU in Timeline tools to show this wait.'); return; }
-    if (!displayWait(off)) { toast('Choose All CPUs in Timeline tools to show this wait.'); return; }
+    if (!displayWait(waitReturn?.off ?? off)) { toast('Choose All CPUs in Timeline tools to show this wait.'); return; }
+    if (waitReturn) {
+        restoreWakeWait(waitReturn, off);
+        return;
+    }
+    const list = elDetail.querySelector('[data-wake-links-list]');
+    const origin = !back && list && showsSelectedSlice(sel) ? {
+        slice: sel, request: OFF_IDX.get(off), inspection: inspectedWake, page: +list.dataset.wakeLinksList,
+        position: wakeReadingPosition(),
+    } : null;
     if (detailExpanded) setDetailExpanded(false);
     setSelection(-1);
     inspectedWake = null;
     range = null;
-    showWaitChain(off, 0, phase);
+    showWaitChain(off, 0, phase, origin);
     if (!phase) setLocatedWait(off, elDetail.querySelector('tr[data-wait] .an-site-btn'));
     const bounds = waitPhaseBounds(off, phase);
     revealWaitRow(off);
     zoomTo(bounds?.start ?? off[1], bounds?.end ?? off[2], -1);
     elDetail.scrollTop = elDetail.scrollLeft = 0;
-    elDetail.querySelector('[data-waker-off]')?.focus({ preventScroll: true });
+    (elDetail.querySelector('[data-wake-call-back]') ?? elDetail.querySelector('[data-waker-off]'))?.focus({ preventScroll: true });
+}
+function restoreWakeWait(origin, linked) {
+    if (detailExpanded) setDetailExpanded(false);
+    setSelection(-1);
+    inspectedWake = null;
+    range = null;
+    waitCache = origin.cache;
+    waitCache.page = origin.page;
+    showWaitChain(origin.off, origin.denseOff, origin.phase, origin.callReturn);
+    const located = origin.located ?? (!origin.phase && origin.off === linked ? linked : null);
+    if (located) setLocatedWait(located, elDetail.querySelector('tr[data-wait="' + OFF_IDX.get(located) + '"] .an-site-btn'));
+    restoreWakeReading(origin.position);
+    const selector = '[data-waker-off="' + OFF_IDX.get(linked) + '"]';
+    elDetail.querySelector(origin.fromRow ? 'tr ' + selector : selector)?.focus({ preventScroll: true });
+}
+function returnToWakeCall() {
+    const origin = AN.kind === 'wait' ? wakeCallReturn : null;
+    if (!origin) return;
+    if (!displayCall(origin.slice)) { toast('The original call is hidden by the current CPU or depth setting.'); return; }
+    if (detailExpanded) setDetailExpanded(false);
+    wakeCallReturn = null;
+    setSelection(origin.slice);
+    inspectedWake = origin.inspection;
+    showDetail(origin.slice);
+    const list = elDetail.querySelector('[data-wake-links-list]');
+    if (origin.page && list) paintWakeRequests(list, origin.slice, origin.page);
+    restoreWakeReading(origin.position);
+    list?.querySelector('[data-wakee-off="' + origin.request + '"]')?.focus({ preventScroll: true });
 }
 function* prepareWaitOrder(track) {
     const records = [];
@@ -1948,15 +2011,17 @@ elDetail.addEventListener('input', event => {
     pauseWaitReplay();
     setWaitStep(waitReplay.recorded[event.target.valueAsNumber]);
 });
-function showWaitChain(off, denseOff = 0, phase = null) {
+function showWaitChain(off, denseOff = 0, phase = null, callReturn = AN.kind === 'wait' && AN.off === off ? wakeCallReturn : null) {
     const sameWait = waitCache?.off === off;
-    if (sameWait && AN.kind === 'wait' && AN.denseOff === denseOff && AN.waitPhase === phase && elDetail.classList.contains('show')) return;
+    if (sameWait && AN.kind === 'wait' && AN.denseOff === denseOff && AN.waitPhase === phase &&
+            wakeCallReturn === callReturn && elDetail.classList.contains('show')) return;
     AN.kind = 'wait';
     AN.off = off;
     AN.denseOff = denseOff;
     AN.waitPhase = phase;
     AN.locatedWait = null;
     inspectedWake = null;
+    wakeCallReturn = callReturn;
     if (!sameWait) waitCache = { off: off, steps: [], next: off, gap: null, seen: new Set(), page: 0, stop: null };
     const data = waitCache, label = trackLabel(TRACKS[off[0]]);
     const work = extendWaitChain(data, (data.page + 1) * WAIT_PAGE), busy = !work.next().done;
@@ -1976,7 +2041,9 @@ function showWaitChain(off, denseOff = 0, phase = null) {
     const wake = WAKE_OF_OFF.get(OFF_IDX.get(off));
     const wakerJump = wake?.[2] === off[0] && TRACKS[wake[0]] ?
         wakerLink(off, wake, 'Go to waker: ' + trackLabel(TRACKS[wake[0]])) : '';
-    html += waitReplayHtml(off, wakerJump) + '<div class="an-hint an-wait-hint">' +
+    const back = wakeCallReturn ? '<button type="button" class="tl-link tl-detail-link" data-wake-call-back>Back to wake call: ' +
+        esc(nameOf(wakeCallReturn.slice)) + '</button>' : '';
+    html += (back ? '<div class="an-wake-links">' + back + '</div>' : '') + waitReplayHtml(off, wakerJump) + '<div class="an-hint an-wait-hint">' +
         (denseOff ? '<div class="an-wait-dense">' + denseOffMessage(denseOff) + '</div>' : '') +
         (!D.caps.sched_events ? '<div>Capture sched_switch and sched_waking (fgcapture.sh --sched) to record wakeups.</div>' : '') +
         '<details><summary>' + (TIMED ? 'Further rows: temporal candidates, not proven dependencies · ≤ 50 ms · all tasks' :
@@ -2091,16 +2158,17 @@ function exportWaitCsv(button) {
     queueWaitCsv(true);
 }
 elDetail.addEventListener('click', ev => {
-    const wakeLink = ev.target.closest('[data-waker-off], [data-wakee-off], [data-wake-page]');
+    const wakeLink = ev.target.closest('[data-waker-off], [data-wakee-off], [data-wake-page], [data-wake-call-back]');
     if (wakeLink) {
         ev.stopImmediatePropagation();
         if (wakeLink.hasAttribute('data-wake-page')) {
             const list = wakeLink.closest('[data-wake-links-list]'), page = +wakeLink.dataset.wakePage;
             if (!WAKE_REQUEST_RANGES.has(sel)) return;
-            list.innerHTML = wakeeLinksPage(sel, page, inspectedWake);
+            paintWakeRequests(list, sel, page);
             list.querySelector('[data-wakee-off], [data-wake-page]:enabled')?.focus({ preventScroll: true });
-        } else if (wakeLink.hasAttribute('data-waker-off')) openWaker(D.offcpu[+wakeLink.dataset.wakerOff]);
-        else openWakee(D.offcpu[+wakeLink.dataset.wakeeOff], wakeLink.dataset.wakeePhase || null);
+        } else if (wakeLink.hasAttribute('data-wake-call-back')) returnToWakeCall();
+        else if (wakeLink.hasAttribute('data-waker-off')) openWaker(D.offcpu[+wakeLink.dataset.wakerOff], !!wakeLink.closest('tr[data-wait]'));
+        else openWakee(D.offcpu[+wakeLink.dataset.wakeeOff], wakeLink.dataset.wakeePhase || null, wakeLink.hasAttribute('data-wake-back'));
         return;
     }
     const action = ev.target.closest('[data-act]');

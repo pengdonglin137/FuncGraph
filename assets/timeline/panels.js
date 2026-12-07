@@ -2411,6 +2411,7 @@ function openDetail(html, fillContent, sliceIndex = null, dense = null, initialS
 }
 function hideDetail() {
     inspectedWake = null;
+    wakeCallReturn = null;
     AN.waitPhase = null;
     AN.locatedWait = null;
     childListReturn = null;
@@ -3957,7 +3958,7 @@ ${N ? '' : '<p>No function calls were recorded. Search has no call matches; shar
 <li><b>Tools → Saved views…</b>: name a position, selected call or range and applied filter, with optional notes. Click a saved name to restore it. Import / export transfers views for matching report data only; share the report separately. Browser storage failures are shown in the dialog.</li>
 <li>Call details have native navigation buttons: <kbd>↑</kbd> recorded parent · <kbd>↓</kbd> first recorded child · <kbd>[</kbd>/<kbd>]</kbd> recorded siblings (task roots stay within the task); synthetic frames are skipped</li>
 <li><kbd>E</kbd>/<kbd>Shift+E</kbd> next/prev error · <kbd>/</kbd> search, <kbd>N</kbd>/<kbd>Shift+N</kbd> next/prev match</li>
-<li>Click an off-CPU segment to see its wait chain. Use <b>Go to waker</b> and <b>Back to wakee</b> to jump between recorded endpoints. A slice's <b>Wakeups</b> lists requests recorded in the call or its descendants. <b>Go to wakee</b> is available when a matching wait was recorded.</li>
+<li>Click an off-CPU segment to see its wait chain. Use <b>Go to waker</b> and <b>Back to wakee</b> to jump between recorded endpoints. A slice's <b>Wakeups</b> lists requests recorded in the call or its descendants. When a request matches a wait, <b>Go to wakee</b> opens it and <b>Back to wake call</b> returns to the original slice.</li>
 <li><b>Tasks</b>: find recorded tasks by name / PID / CPU, including tasks without traced calls; browse 100 identities per page with Previous / Next and export all matching rows, not just this page</li>
 <li><kbd>G</kbd> or <b>Go to…</b>: center at an offset without changing zoom, or enter start/end to show an exact interval. Timestamped reports accept ns/us/ms/s; recorded timestamps require a known exact origin. Packed and call-order coordinates are explicitly not wall-clock time. Selection, filters and analysis stay unchanged.</li>
 <li><b>Errors</b>: independent pages of 200 kernel error groups, 200 user API hint groups and 100 atomic groups. Previous / Next replaces rows without losing a group's occurrence position; CSV exports include the complete current scope, not just the page. User hints match explicit API symbol conventions, not captured errno or verified propagation. <code>result:failure</code> matches both spaces; <code>ret:all</code> remains kernel errno only.</li>

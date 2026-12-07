@@ -901,11 +901,11 @@ done
                 "locating the wake call replaced the original event or moved the viewport");
     }
     auto *inspectSelected = window.findChild<QToolButton *>(QStringLiteral("funcgraph-inspect-selected-event"));
-    const auto inspectWakee = [&](const QString &path) {
+    const auto inspectWakee = [&](const QString &path, ssize_t wakeup = 3) {
         window.loadDataFile(path);
         window.showTraceDetailsTab(viewer);
         viewer->showAllEventTimes();
-        viewer->revealRow(3);
+        viewer->revealRow(wakeup);
         require(inspectSelected && inspectSelected->isEnabled(), "wake event has no default Inspect button");
         inspectSelected->click();
         waitFor([&] { return waitDetails->isVisible() && badge->text() == QStringLiteral("Woken · runnable"); },
@@ -924,14 +924,15 @@ done
     QApplication::processEvents();
     require(viewer->originalSelectedRow() == 3, "expected the wake completion to be selected before following the link");
     const auto waitBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
-    const auto clickWakeCall = [&] {
+    const auto clickWakeCall = [&](ssize_t request = 2) {
         auto link = waitDetails->document()->find(QStringLiteral("Find enclosing call"));
         require(!link.isNull(), "wait summary did not link to the attributed wake request call");
         link.setPosition((link.selectionStart() + link.selectionEnd()) / 2);
         waitDetails->setTextCursor(link);
         waitDetails->ensureCursorVisible();
         const auto point = waitDetails->cursorRect(link).center();
-        require(waitDetails->anchorAt(point) == QStringLiteral("trace-wake-call:2"), "summary did not link to the original wake request");
+        require(waitDetails->anchorAt(point) == QStringLiteral("trace-wake-call:%1").arg(request),
+                "summary did not link to the original wake request");
         const auto scroll = waitDetails->verticalScrollBar()->value();
         for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
             QMouseEvent click(type, point, Qt::LeftButton, type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
@@ -980,8 +981,9 @@ done
     qInfo("PASS wait summary preserves the wakee when no call matches and never attributes an IRQ request to the interrupted task");
 
     auto *callTabs = window.findChild<QTabWidget *>(QStringLiteral("funcgraph-function-details-overview-tabs"));
-    require(callTabs && timing, "missing Context & Timing for the waker's call");
-    for (const auto &path : {wakeContext, noEnclosingFile, unattributedFile}) {
+    auto *wakeRequests = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-wake-requests"));
+    require(callTabs && timing && wakeRequests, "missing wake request controls for the waker's call");
+    const auto inspectWaker = [&](const QString &path) {
         window.loadDataFile(path);
         window.showTraceDetailsTab(viewer);
         viewer->showAllEventTimes();
@@ -993,6 +995,11 @@ done
         inspect->trigger();
         waitFor([&] { return contextTitle->isVisible() && contextTitle->text() == QStringLiteral("wake_source"); },
                 "could not inspect the folded waker call");
+    };
+    for (const auto &path : {wakeContext, noEnclosingFile, unattributedFile}) {
+        inspectWaker(path);
+        require(wakeRequests->isVisible() == (path == wakeContext),
+                "the wake requests button did not respect the leaf's duration or IRQ attribution");
         callTabs->setCurrentWidget(timing);
         waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Call context")); },
                 "could not read the text waker's Context & Timing");
@@ -1000,6 +1007,119 @@ done
         require(hasRequest == (path == wakeContext), "waker links did not respect the leaf's duration or IRQ attribution");
     }
     qInfo("PASS folded text waker lists only the attributed wake request inside the call");
+
+    const auto wakeLines = wakeContextRows.split('\n');
+    QByteArray denseWakeRows = wakeLines[0] + '\n';
+    denseWakeRows += QByteArray(wakeLines[1]).replace("8.000 us", "200.000 us") + '\n';
+    const auto requestLine = [](int micros, bool irq, int target) {
+        return QStringLiteral("  49.%1 | 2) waker-191   | %2 |         |  /* sched_waking: comm=sleeper pid=%3 prio=120 target_cpu=002 */\n")
+            .arg(micros, 6, 10, QLatin1Char('0')).arg(irq ? QStringLiteral("..h1.") : QStringLiteral("...1.")).arg(target).toLatin1();
+    };
+    for (int request = 0; request < 80; ++request)
+        denseWakeRows += requestLine(3 + request, request >= 16, 200 + request);
+    denseWakeRows += requestLine(100, false, 190);
+    denseWakeRows += QByteArray(wakeLines[3]).replace("49.000004", "49.000101") + '\n';
+    denseWakeRows += requestLine(201, false, 199);
+    denseWakeRows += QByteArray(wakeLines[4]).replace("49.000009", "49.000210") + '\n';
+    inspectWaker(sample(directory, "paged wake requests.txt", denseWakeRows));
+    require(wakeRequests->isVisible() && wakeRequests->menu() && callTabs->currentIndex() == 0,
+            "dense wake requests not discoverable from the default tab");
+    auto *requestMenu = wakeRequests->menu();
+    QTimer::singleShot(0, requestMenu, [requestMenu] {
+        const auto actions = requestMenu->actions();
+        require(actions.size() == 17 && actions.back()->text().startsWith(QStringLiteral("More requests")),
+                "the menu did not keep the first page bounded and offer the next requests");
+        actions.back()->trigger();
+        requestMenu->hide();
+    });
+    wakeRequests->showMenu();
+    waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Page 1")); },
+            "More requests did not open the first Context & Timing page");
+    const auto followWakeLink = [&](const QString &text, const QString &href) {
+        auto link = timing->document()->find(text);
+        require(!link.isNull(), "missing wake page link");
+        link.setPosition((link.selectionStart() + link.selectionEnd()) / 2);
+        timing->setTextCursor(link);
+        timing->ensureCursorVisible();
+        const auto point = timing->cursorRect(link).center();
+        require(timing->anchorAt(point) == href, "wake page link did not identify the expected request or direction");
+        for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent click(type, point, Qt::LeftButton, type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(timing->viewport(), &click);
+        }
+    };
+    require(timing->toHtml().count(QStringLiteral("trace-wake-wait:")) == 16, "first page lost requests");
+    followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
+    require(timing->toPlainText().contains(QStringLiteral("No task-attributed requests on this page.")) &&
+            !timing->toHtml().contains(QStringLiteral("trace-wake-wait:")), "IRQ-only page incorrectly attributed a request");
+    followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
+    require(timing->toPlainText().contains(QStringLiteral("Page 3")) &&
+            timing->toHtml().count(QStringLiteral("trace-wake-wait:")) == 1 &&
+            !timing->toPlainText().contains(QStringLiteral("Next requests")), "last page lost the later request or included the estimated end");
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(ssize_t(85), DualMarkerState::B);
+    const auto denseBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
+    followWakeLink(QStringLiteral("Inspect wait · PID 190"), QStringLiteral("trace-wake-wait:82"));
+    waitFor([&] { return waitDetails->isVisible() && badge->text() == QStringLiteral("Blocked") &&
+                         backToWait->accessibleName() == QStringLiteral("Back to wake call"); },
+            "later-page request did not open the matching wait");
+    require(viewer->originalSelectedRow() == 82, "later-page jump selected a different request");
+    backToWait->click();
+    waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Page 3")) &&
+                        viewer->originalSelectedRow() == 1; }, "Back to wake call did not restore the paged request and original row");
+    require(std::make_pair(wakeHisto->min, wakeHisto->max) == denseBounds && window.traceMarkers()->markerAPos() == 0 &&
+            window.traceMarkers()->markerBPos() == 85, "later-page detour changed the viewport or markers");
+    followWakeLink(QStringLiteral("Previous requests"), QStringLiteral("trace-wake-page:0"));
+    require(timing->toPlainText().contains(QStringLiteral("Page 2")), "could not return one page after the wake detour");
+    followWakeLink(QStringLiteral("Previous requests"), QStringLiteral("trace-wake-page:0"));
+    require(timing->toPlainText().contains(QStringLiteral("Page 1")) &&
+            timing->toHtml().count(QStringLiteral("trace-wake-wait:")) == 16, "previous pages lost or duplicated requests");
+    qInfo("PASS paged wake requests: bounded pages, IRQ filtering, exact later request and restored reading page");
+
+    QByteArray chainedWakeRows = wakeLines[0] + '\n';
+    chainedWakeRows += "  49.000001 | 3) second-192 | ...1. |         |  /* sched_switch: prev_comm=second prev_pid=192 prev_prio=120 prev_state=S ==> next_comm=busy next_pid=193 next_prio=120 */\n";
+    chainedWakeRows += QByteArray(wakeLines[1]).replace("49.000001", "49.000002") + '\n';
+    chainedWakeRows += "  49.000003 | 4) lonely-194 | ...1. | 2.000 us |  no_wait();\n";
+    chainedWakeRows += QByteArray(wakeLines[2]).replace("49.000003", "49.000004") + '\n';
+    chainedWakeRows += QByteArray(wakeLines[3]).replace("49.000004", "49.000005") + '\n';
+    chainedWakeRows += "  49.000006 | 2) waker-191 | ...1. |         |  /* sched_waking: comm=second pid=192 prio=120 target_cpu=003 */\n"
+                       "  49.000007 | 2) waker-191 | ...1. |         |  /* sched_wakeup: comm=second pid=192 prio=120 target_cpu=003 */\n"
+                       "  49.000008 | 2) waker-191 | ...1. |         |  /* sched_waking: comm=lonely pid=194 prio=120 target_cpu=004 */\n";
+    chainedWakeRows += wakeLines[4] + '\n';
+    chainedWakeRows += "  49.000011 | 3) busy-193 | ...1. |         |  /* sched_switch: prev_comm=busy prev_pid=193 prev_prio=120 prev_state=R ==> next_comm=second next_pid=192 next_prio=120 */\n";
+    constexpr ssize_t firstRequest = 4, firstWakeup = 5, secondRequest = 6, missingWait = 8, lastSwitch = 10;
+    inspectWakee(sample(directory, "chained wake navigation.txt", chainedWakeRows), firstWakeup);
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(lastSwitch, DualMarkerState::B);
+    window.selectTraceRow(firstWakeup);
+    require(viewer->originalSelectedRow() == firstWakeup && badge->text() == QStringLiteral("Woken · runnable"),
+            "expected the first wake completion to be selected before following the chain");
+    const auto chainedWaitBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
+    clickWakeCall(firstRequest);
+    waitFor([&] { return contextTitle->text() == QStringLiteral("wake_source") && backToWait->isVisible(); },
+            "could not reach the shared waker from the first wait");
+    callTabs->setCurrentWidget(timing);
+    const auto chainedCallBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
+    followWakeLink(QStringLiteral("Inspect wait · PID 194"), QStringLiteral("trace-wake-wait:%1").arg(missingWait));
+    waitFor([&] { return timing->isVisible() && window.statusBar()->currentMessage().contains(QStringLiteral("No complete recorded wait")); },
+            "a known target without a matching wait did not return to the waker with an explanation");
+    require(backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wait") &&
+            viewer->originalSelectedRow() == firstRequest && std::make_pair(wakeHisto->min, wakeHisto->max) == chainedCallBounds,
+            "a failed jump lost the original return path, request or viewport");
+    followWakeLink(QStringLiteral("Inspect wait · PID 192"), QStringLiteral("trace-wake-wait:%1").arg(secondRequest));
+    waitFor([&] { return waitDetails->isVisible() && viewer->originalSelectedRow() == secondRequest &&
+                         backToWait->accessibleName() == QStringLiteral("Back to wake call"); }, "could not open the second wakee's wait");
+    backToWait->click();
+    waitFor([&] { return timing->isVisible() && viewer->originalSelectedRow() == firstRequest; }, "could not return to the shared waker");
+    require(backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wait"),
+            "returning from the second wait lost the original wait's return path");
+    backToWait->click();
+    waitFor([&] { return waitDetails->isVisible() && backToWait->isHidden(); }, "could not return to the first wakee's wait");
+    require(badge->text() == QStringLiteral("Woken · runnable") && viewer->originalSelectedRow() == firstWakeup,
+            "returning to the first wait did not restore its phase and exact wake completion");
+    require(std::make_pair(wakeHisto->min, wakeHisto->max) == chainedWaitBounds && window.traceMarkers()->markerAPos() == 0 &&
+            window.traceMarkers()->markerBPos() == lastSwitch, "nested wake navigation changed the original view or markers");
+    qInfo("PASS chained wake navigation: failed lookup preserves the earlier return, and two waits unwind in order");
 
     for (int index = 2; index < std::min(argc, 4); ++index) {
         window.loadDataFile(QString::fromLocal8Bit(argv[index]));

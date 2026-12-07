@@ -4279,6 +4279,34 @@ class BrowserSmokeTest(unittest.TestCase):
         self.page.keyboard.press('Enter')
         self.assertEqual(requests.count(), 12)
 
+    def test_wakee_returns_to_original_ancestor_and_request_page(self):
+        tasks = [dict(pid=1, comm='wakee', kind=0, cpu=0), dict(pid=2, comm='waker', kind=0, cpu=1)]
+        wakes = [[1, 110000 + index * 1000, 0, 0, 2, -1] for index in range(12)]
+        wakes.append([1, 180000, 0, 0, 2, 0])
+        self.open_range_data(['waiting', 'parent', 'source'], starts=[0, 0, 100000], durations=[1000000, 800000, 200000],
+                             parents=[-1, -1, 1], columns={'task': [0, 1, 1], 'depth': [0, 0, 1]},
+                             extra={'tasks': tasks, 'offcpu': [[0, 120000, 250000, 1, -1, -1, 0, 0, 0, 1]], 'wakeups': wakes})
+        self.ev("fgView('timeline').probe().select(1)")
+        self.ev("fgView('timeline').probe().zoomTo(100000, 490000, -1)")
+        original_view = self.ev("fgView('timeline').probe().view()")
+        self.page.get_by_role('button', name='Next requests').press('Enter')
+        request = self.page.locator('.an-wake-requests [data-wakee-off="0"]')
+        request.press('Enter')
+        self.page.get_by_text('Wait chain · wakee 1', exact=True).wait_for()
+        back = self.page.get_by_role('button', name='Back to wake call: parent', exact=True)
+        self.assertTrue(back.is_visible())
+
+        self.page.locator('.an-wait-shortcuts [data-waker-off="0"]').press('Enter')
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 2)
+        self.page.get_by_role('button', name='Back to wakee:', exact=False).press('Enter')
+        self.assertTrue(back.is_visible())
+        back.press('Enter')
+
+        self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 1)
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), original_view)
+        self.assertIn('13–13 of 13', self.page.locator('.an-wake-pages').inner_text())
+        self.assertEqual(request.evaluate('(node) => node === document.activeElement'), True)
+
     def test_wait_chain_wakeup_links_round_trip_to_the_exact_wait_phase(self):
         records = [[0, 100000, 300000, 1, 0, -1, 0, 1, 0, 1],
                    [0, 400000, 600000, 1, 0, -1, 0, 1, 0, 1]]
@@ -4286,12 +4314,16 @@ class BrowserSmokeTest(unittest.TestCase):
                             wake_ready=[[180000, 0, 0]])
         self.page.mouse.click(*self.wait_point_at(240000))
         self.page.get_by_text('Wakeup → resume · 120.0 us', exact=True).wait_for()
+        self.ev("fgView('timeline').probe().zoomTo(215000, 260000, -1)")
+        original_view = self.ev("fgView('timeline').probe().view()")
         self.page.locator('.an-wait-shortcuts [data-waker-off="0"]').press('Enter')
         self.assertEqual(self.ev("fgView('timeline').probe().sel()"), 1)
+        self.assertNotEqual(self.ev("fgView('timeline').probe().view()"), original_view)
         self.assertTrue(self.page.get_by_role('button', name='Back to wakee:', exact=False).is_visible())
         self.page.keyboard.press('Enter')
         self.page.get_by_text('Wakeup → resume · 120.0 us', exact=True).wait_for()
         self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), original_view)
         self.page.locator('tr[data-wait="0"] [data-waker-off]').click()
         self.page.locator('[data-wakee-off="1"]').click()
         self.assertEqual(self.page.locator('.an-wait-phase').count(), 0)
@@ -4306,6 +4338,28 @@ class BrowserSmokeTest(unittest.TestCase):
         self.assertEqual(self.ev("fgView('timeline').probe().sel()"), -1)
         self.page.get_by_role('button', name='Back to wakee:', exact=False).click()
         self.assertEqual(self.page.locator('tr[data-wait="0"] .an-site-btn').get_attribute('aria-current'), 'location')
+
+    def test_wait_chain_returns_from_later_waker_to_original_page_and_focus(self):
+        self.open_wait_data(count=225)
+        self.page.locator('[data-act=wait-next]').press('Enter')
+        rows = self.page.locator('tr[data-wait]')
+        self.assertEqual(rows.first.get_attribute('data-wait'), '100')
+        self.page.locator('tr[data-wait="110"] .an-site-btn').press('Enter')
+        link = self.page.locator('tr[data-wait="110"] [data-waker-off]')
+        link.scroll_into_view_if_needed()
+        original_view = self.ev("fgView('timeline').probe().view()")
+        detail = self.page.locator('.tl-detail')
+        original_scroll = detail.evaluate('node => node.scrollTop')
+        self.assertGreater(original_scroll, 0)
+        link.press('Enter')
+        self.page.get_by_text('No function slice was recorded at the wake request.').wait_for()
+        self.page.get_by_role('button', name='Back to wait chain:', exact=False).press('Enter')
+        self.assertEqual(rows.first.get_attribute('data-wait'), '100')
+        self.assertEqual(rows.last.get_attribute('data-wait'), '199')
+        self.assertEqual(self.ev("fgView('timeline').probe().view()"), original_view)
+        self.assertEqual(detail.evaluate('node => node.scrollTop'), original_scroll)
+        self.assertEqual(self.page.locator('tr[data-wait="110"] .an-site-btn').get_attribute('aria-current'), 'location')
+        self.assertTrue(link.evaluate('node => node === document.activeElement'))
 
     def test_wait_chain_selects_measured_phase_and_exports_readiness_separately(self):
         for requests, readiness, waker, latency in (
