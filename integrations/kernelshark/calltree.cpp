@@ -3381,6 +3381,14 @@ static std::pair<ssize_t, ssize_t> waitPhaseRows(const Wait &wait, bool woken)
     return {woken ? wait.wake : wait.out, woken || wait.wake < 0 ? wait.in : wait.wake};
 }
 
+static bool waitPhaseDurationVerified(const Wait &wait, bool woken, kshark_entry *const *rows, bool crossCpuClock)
+{
+    if (crossCpuClock)
+        return true;
+    const auto [first, last] = waitPhaseRows(wait, woken);
+    return rows[first]->cpu == rows[last]->cpu;
+}
+
 static fg::RangeAnalysis::Interval waitPhaseInterval(const Wait &wait, bool woken, kshark_entry *const *rows)
 {
     const auto [first, last] = waitPhaseRows(wait, woken);
@@ -3392,14 +3400,21 @@ struct ResumeCpuPhase {
     int cpu;
 };
 
-static std::optional<ResumeCpuPhase> resumeCpuPhase(const Wait &wait, bool woken, kshark_entry *const *rows)
+static std::optional<ResumeCpuPhase> resumeCpuPhase(const Wait &wait, bool woken, kshark_entry *const *rows,
+                                                   bool *unverifiedClock = nullptr)
 {
     if (woken ? wait.wake < 0 : wait.state == Blocked)
         return {};
-    const auto range = waitPhaseInterval(wait, woken, rows);
+    const auto [first, last] = waitPhaseRows(wait, woken);
+    const fg::RangeAnalysis::Interval range{rows[first]->ts, rows[last]->ts};
     const int cpu = rows[wait.in]->cpu;
     if (cpu < 0 || range.first >= range.second)
         return {};
+    if ((rows[first]->cpu != cpu || rows[last]->cpu != cpu) && !recordedTextClock(rows[first]->stream_id).crossCpuWarning.isEmpty()) {
+        if (unverifiedClock)
+            *unverifiedClock = true;
+        return {};
+    }
     return ResumeCpuPhase{range, cpu};
 }
 
@@ -6390,6 +6405,14 @@ private:
         if (unverified(out, in) || (wake && (unverified(out, wake) || unverified(wake, in))) ||
             (wait.waking >= 0 && unverified(rows[wait.waking], wake ? wake : in)))
             facts += detailRow(QStringLiteral("Trace clock"), clock.crossCpuWarning);
+        if (!clock.crossCpuWarning.isEmpty()) {
+            bool unverifiedResumeClock = false;
+            resumeCpuPhase(wait, false, rows, &unverifiedResumeClock);
+            resumeCpuPhase(wait, true, rows, &unverifiedResumeClock);
+            if (unverifiedResumeClock)
+                facts += detailRow(QStringLiteral("Resume CPU analysis"),
+                                   QStringLiteral("Unavailable for phases whose timestamps cannot be compared with the resume CPU's clock."));
+        }
         if (blocked) {
             facts += detailRow(QStringLiteral("Blocked at"), wait.where, true) +
                 detailRow(QStringLiteral("I/O wait"), wait.ioWait < 0 ? QStringLiteral("Unknown")
@@ -9153,6 +9176,7 @@ struct GroupEntry {
     int cpu;
     QString label;
     std::optional<size_t> wait;
+    bool durationVerified = true;
 };
 
 class GroupListModel : public QAbstractTableModel {
@@ -9206,7 +9230,7 @@ public:
         if (row < 0 || row >= count)
             return std::nullopt;
         const auto entry = lookup(size_t(row), Detail::Interval);
-        return entry ? std::optional<int64_t>(entry->end - entry->start) : std::nullopt;
+        return entry && entry->durationVerified ? std::optional<int64_t>(entry->end - entry->start) : std::nullopt;
     }
 
     QVariant data(const QModelIndex &index, int role) const override
@@ -9220,12 +9244,14 @@ public:
         const auto entry = at(index.row());
         if (!entry)
             return {};
+        if (role == Qt::ToolTipRole && index.column() == Duration && !entry->durationVerified)
+            return QStringLiteral("This wait phase crosses CPUs without a verified common clock.");
         if (role == Qt::ToolTipRole)
             return index.column() == Label ? QVariant(QStringLiteral("<qt>%1</qt>").arg(entry->label.toHtmlEscaped())) : QVariant();
         switch (index.column()) {
         case Label: return entry->label;
         case Time: return traceTimestamp(entry->start);
-        case Duration: return traceDuration(entry->end - entry->start);
+        case Duration: return entry->durationVerified ? traceDuration(entry->end - entry->start) : QStringLiteral("Unverified");
         case Cpu: return entry->cpu;
         default: return {};
         }
@@ -11091,13 +11117,14 @@ public:
         if (metric == Analysis::Metric::Events)
             return prepareEventCounts(rows, data->size(), analysisStream, {first, last}, analysisCpu, error);
         const bool callMetric = metric == Analysis::Metric::Calls;
+        const auto clockWarning = callMetric ? QString() : recordedTextClock(stream).crossCpuWarning;
         const auto description = QStringLiteral("%1 · %2 · %3 → %4%5")
             .arg(task->currentText(), cpu->currentText(), traceTimestamp(first), traceTimestamp(last),
                  callMetric ? QStringLiteral(" · ") + depth->currentText() : QString());
-        auto makeScan = [this, rows, cpuFilter, depthLimit = levels(), callMetric](Analysis::Interval range,
+        auto makeScan = [this, rows, cpuFilter, depthLimit = levels(), callMetric, clockWarning](Analysis::Interval range,
                 bool startsOnly, const Analysis::Category &category) {
             const auto [start, finish] = range;
-            std::vector<Analysis::Series> sources;
+            Analysis::Scan scan{};
             if (callMetric) {
                 int level = 0;
                 for (const auto &[recordedDepth, lane] : lanes) {
@@ -11111,7 +11138,7 @@ public:
                     const auto end = std::upper_bound(begin, slices.cend(), finish,
                         [](int64_t time, const Slice &slice) { return time < slice.startTime; });
                     if (begin != end) {
-                        sources.push_back({size_t(end - begin), [this, rows, cpuFilter, slices = &*begin](size_t index) {
+                        scan.sources.push_back({size_t(end - begin), [this, rows, cpuFilter, slices = &*begin](size_t index) {
                             const auto &slice = slices[index];
                             if (cpuFilter >= 0 && rows[slice.entry]->cpu != cpuFilter)
                                 return Analysis::Sample{};
@@ -11131,14 +11158,30 @@ public:
                     [rows](int64_t time, const Wait &wait) { return time < rows[wait.out]->ts; });
                 if (begin != end) {
                     const auto count = size_t(end - begin) * (phase ? 1 : 2);
-                    sources.push_back({count, [rows, cpuFilter, spans = &*begin, onlyPhase = bool(phase),
+                    const auto excluded = clockWarning.isEmpty() ? nullptr : std::make_shared<size_t>(0);
+                    if (excluded) {
+                        scan.coverage = [excluded, clockWarning] {
+                            auto description = QStringLiteral("Off-CPU phases; totals are clipped to the analysis range.");
+                            if (*excluded)
+                                description += QStringLiteral(" Excluded %1 cross-CPU wait phase(s). %2").arg(*excluded).arg(clockWarning);
+                            return Analysis::Coverage{description, *excluded != 0};
+                        };
+                    }
+                    scan.sources.push_back({count, [rows, cpuFilter, range, excluded, spans = &*begin, onlyPhase = bool(phase),
                                               onlyWakeStarts = phase && !onlySwitchStarts](size_t index) {
                         const auto &wait = spans[onlyPhase ? index : index / 2];
                         const bool woken = onlyPhase ? onlyWakeStarts : index % 2;
                         if ((woken && wait.wake < 0) || (cpuFilter >= 0 && rows[wait.out]->cpu != cpuFilter))
                             return Analysis::Sample{};
                         const auto row = woken ? wait.wake : wait.reason >= 0 ? wait.reason : wait.out;
-                        const auto [start, end] = waitPhaseRange(wait, row, rows);
+                        const auto [first, last] = waitPhaseRows(wait, woken);
+                        const auto start = rows[first]->ts, end = rows[last]->ts;
+                        if (excluded && rows[first]->cpu != rows[last]->cpu) {
+                            const auto clippedStart = std::max(range.first, start), clippedEnd = std::min(range.second, end);
+                            if (clippedStart < clippedEnd || (start == end && clippedStart == clippedEnd))
+                                ++*excluded;
+                            return Analysis::Sample{};
+                        }
                         const auto name = !woken && wait.state == Blocked && wait.where.isEmpty()
                             ? QStringLiteral("Blocked · unknown location") : waitPhaseTitle(wait, woken);
                         const auto phase = woken ? Phase::Woken : wait.state == Blocked ? Phase::Blocked :
@@ -11147,7 +11190,7 @@ public:
                     }});
                 }
             }
-            return Analysis::Scan{std::move(sources)};
+            return scan;
         };
         return Analysis::Query{first, last, description, callMetric ? bool(calls.lost || calls.incomplete || partialCalls) : waits.partial,
             [makeScan, interval = Analysis::Interval{first, last}] { return makeScan(interval, false, {}); }, -1, {},
@@ -17254,6 +17297,10 @@ private:
             groupTable->setCurrentIndex(index);
             groupTable->scrollTo(index, QAbstractItemView::PositionAtCenter);
             groupTable->setFocus(Qt::OtherFocusReason);
+        } else {
+            groupTable->setFocus(Qt::OtherFocusReason);
+            groupLongest->setText(QStringLiteral("No verified duration"));
+            groupLongest->setEnabled(false);
         }
     }
 
@@ -17268,6 +17315,8 @@ private:
             QStringLiteral("%1 calls in this pixel")).arg(qulonglong(count)) : heading);
         groupTable->setAccessibleName(groupHeading->text());
         groupListRevision = revision;
+        groupLongest->setText(QStringLiteral("Select longest"));
+        groupLongest->setEnabled(true);
         groupModel->reset(count, offCpu, [this, revision, read = std::move(read)](size_t row, GroupListModel::Detail detail) {
             return enabled && indexed && !loading && revision == interactionRevision ? read(row, detail) : std::nullopt;
         });
@@ -17283,7 +17332,8 @@ private:
         }
         const int timeWidth = std::max({metrics.horizontalAdvance(QStringLiteral("Trace time")),
             metrics.horizontalAdvance(traceTimestamp(first->start)), metrics.horizontalAdvance(traceTimestamp(last->start))}) + 22;
-        const int durationWidth = metrics.horizontalAdvance(QStringLiteral("999.999 ms")) + 16;
+        const int durationWidth = std::max(metrics.horizontalAdvance(QStringLiteral("999.999 ms")),
+                                           metrics.horizontalAdvance(QStringLiteral("Unverified"))) + 16;
         const int cpuWidth = std::max(metrics.horizontalAdvance(QStringLiteral("CPU")), metrics.horizontalAdvance(QStringLiteral("9999"))) + 14;
         const int width = std::min(bounds.width(), std::max(460, timeWidth + durationWidth + cpuWidth + 260));
         groupTable->setColumnWidth(GroupListModel::Time, timeWidth);
@@ -17375,9 +17425,10 @@ private:
             return;
         const auto &lane = cpuFilter < 0 ? waits.all : *subset;
         const auto focus = waitGroupSelection(lane, group);
+        const bool crossCpuClock = recordedTextClock(stream).crossCpuWarning.isEmpty();
         if (group.count > groupMenuLimit) {
             openGroupList(group.count, true, anchor, revision, focus,
-                [this, group, lane = &lane, durationSpan = size_t(0)](size_t offset, GroupListModel::Detail detail) mutable {
+                [this, group, lane = &lane, crossCpuClock, durationSpan = size_t(0)](size_t offset, GroupListModel::Detail detail) mutable {
                 const auto ordinal = group.firstPhase + offset;
                 const auto position = detail == GroupListModel::Detail::Interval
                     ? (durationSpan = lane->nextPhaseSpan(ordinal, durationSpan)) : lane->spanForPhase(ordinal);
@@ -17385,7 +17436,8 @@ private:
                 const auto phase = waitPhase(rows, lane->spanAt(position), ordinal > lane->phasesBefore(position));
                 const auto &wait = waits.spans[phase.index];
                 return GroupEntry{phase.row, phase.start, phase.end, rows[wait.out]->cpu,
-                                  detail == GroupListModel::Detail::Full ? waitPhaseTitle(wait, phase.woken) : QString(), phase.index};
+                                  detail == GroupListModel::Detail::Full ? waitPhaseTitle(wait, phase.woken) : QString(), phase.index,
+                                  waitPhaseDurationVerified(wait, phase.woken, rows, crossCpuClock)};
             });
             return;
         }
@@ -17407,8 +17459,10 @@ private:
             const auto rawTitle = waitPhaseTitle(wait, phase.woken);
             auto title = metrics.elidedText(rawTitle, Qt::ElideRight, 300);
             title.replace(QLatin1Char('&'), QStringLiteral("&&"));
-            auto *action = groupMenu->addAction(QStringLiteral("%1. %2 · %3 ns · CPU %4")
-                .arg(qulonglong(offset + 1)).arg(title).arg(phase.end - phase.start).arg(rows[wait.out]->cpu));
+            const auto duration = waitPhaseDurationVerified(wait, phase.woken, rows, crossCpuClock) ?
+                QStringLiteral("%1 ns").arg(phase.end - phase.start) : QStringLiteral("Unverified");
+            auto *action = groupMenu->addAction(QStringLiteral("%1. %2 · %3 · CPU %4")
+                .arg(qulonglong(offset + 1)).arg(title, duration).arg(rows[wait.out]->cpu));
             if (focus == offset) {
                 action->setCheckable(true);
                 action->setChecked(true);
@@ -17555,8 +17609,14 @@ private:
         }
         const auto &wait = waits.spans[std::get<WaitHit>(shape.detail).index];
         const bool woken = shape.row == wait.wake;
-        auto text = waitPhaseTitle(wait, woken) + QStringLiteral("\n%1 µs off-CPU")
-            .arg(double(rows[wait.in]->ts - rows[wait.out]->ts) / 1000, 0, 'f', 3);
+        const auto clock = recordedTextClock(rows[wait.out]->stream_id);
+        const bool crossCpuClock = clock.crossCpuWarning.isEmpty();
+        const bool totalVerified = crossCpuClock || rows[wait.out]->cpu == rows[wait.in]->cpu;
+        const bool phaseVerified = waitPhaseDurationVerified(wait, woken, rows, crossCpuClock);
+        auto text = waitPhaseTitle(wait, woken);
+        text += totalVerified ? QStringLiteral("\n%1 µs off-CPU")
+            .arg(double(rows[wait.in]->ts - rows[wait.out]->ts) / 1000, 0, 'f', 3)
+            : QStringLiteral("\nOff-CPU duration: Unverified");
         if (!woken && wait.state == Blocked) {
             text += QStringLiteral("\nI/O wait: %1").arg(wait.ioWait < 0 ? QStringLiteral("unknown") :
                 wait.ioWait ? QStringLiteral("yes") : QStringLiteral("no"));
@@ -17564,7 +17624,10 @@ private:
                 text += QStringLiteral("\nNo wake-up event recorded");
         }
         if (wait.wake >= 0)
-            text += QStringLiteral("\n%1 µs in this phase").arg(double(shape.end - shape.start) / 1000, 0, 'f', 3);
+            text += phaseVerified ? QStringLiteral("\n%1 µs in this phase").arg(double(shape.end - shape.start) / 1000, 0, 'f', 3)
+                                  : QStringLiteral("\nPhase duration: Unverified");
+        if (!totalVerified || !phaseVerified)
+            text += QLatin1Char('\n') + clock.crossCpuWarning;
         return text;
     }
 

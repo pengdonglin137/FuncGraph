@@ -21630,6 +21630,18 @@ void verifyReadEventFields(KsMainWindow &window)
     const auto fits = [fields](QWidget *widget) {
         return widget && widget->isVisible() && fields->rect().contains(QRect(widget->mapTo(fields, QPoint()), widget->size()));
     };
+    auto *copyTimeAction = fields->findChild<QPushButton *>(QStringLiteral("trace-event-fields-copy-time"));
+    auto *copyEventAction = fields->findChild<QPushButton *>(QStringLiteral("trace-event-fields-copy-event"));
+    auto *closeAction = fields->findChild<QPushButton *>(QStringLiteral("trace-event-fields-close"));
+    const auto footerFits = [&] { return fits(copyTimeAction) && fits(copyEventAction) && fits(closeAction); };
+    require(footerFits(), "the narrow reader clipped the copy or close buttons");
+    fields->resize(640, 360);
+    QApplication::processEvents();
+    require(footerFits() && copyTimeAction->mapTo(fields, QPoint()).y() == closeAction->mapTo(fields, QPoint()).y(),
+            "the copy and close buttons did not return to one row in the wide reader");
+    fields->resize(compactWidth, 360);
+    QApplication::processEvents();
+    require(fields->width() <= compactWidth && footerFits(), "the footer did not fit after narrowing the reader again");
     auto *locateAction = fields->findChild<QPushButton *>(QStringLiteral("trace-event-fields-locate"));
     auto *filterAction = fields->findChild<QToolButton *>(QStringLiteral("trace-event-fields-filter"));
     auto *inspectAction = fields->findChild<QToolButton *>(QStringLiteral("trace-event-fields-inspect"));
@@ -21661,8 +21673,11 @@ void verifyReadEventFields(KsMainWindow &window)
     };
     QTest::keyClicks(query, term.toUpper());
     require(atMatch(firstMatch), "Info search did not select the first case-insensitive match");
+    const auto copiedBeforeSearch = QApplication::clipboard()->text();
     QTest::keyClick(query, Qt::Key_Return);
-    require(atMatch(secondMatch), "Enter did not go to the next Info match");
+    require(fields->isVisible() && query->hasFocus() && atMatch(secondMatch) &&
+            QApplication::clipboard()->text() == copiedBeforeSearch,
+            "Enter did not advance Info search without closing the reader or changing the clipboard");
     QTest::mouseClick(findPrev, Qt::LeftButton);
     require(atMatch(firstMatch), "Previous did not go to the first Info match");
     QTest::keyClick(findPrev, Qt::Key_F3, Qt::ShiftModifier);
@@ -21702,7 +21717,11 @@ void verifyReadEventFields(KsMainWindow &window)
     QTest::keyClick(query, Qt::Key_Escape);
     require(fields->isVisible() && !query->isVisible() && info->hasFocus(),
             "Escape in the search bar did not return focus to Info without closing fields");
-    closeFields(fields);
+    const QPointer<QDialog> closed(fields);
+    QTest::mouseClick(closeAction, Qt::LeftButton);
+    waitFor([&] { return !closed || !closed->isVisible(); }, "the narrow footer's Close button did not close fields");
+    if (closed)
+        QCoreApplication::sendPostedEvents(closed, QEvent::DeferredDelete);
     waitFor([&] { return table->hasFocus(); }, "double-click did not return focus to the table");
     const auto afterDoubleClick = view->readingPosition();
     require(afterDoubleClick.selected == beforeDoubleClick.selected && afterDoubleClick.top == beforeDoubleClick.top &&

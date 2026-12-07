@@ -89,6 +89,7 @@ struct kshark_text_sched_fields {
 	struct kshark_text_sched route;
 	struct kshark_text_span prev_comm, next_comm, target_comm;
 	int target_cpu;
+	struct kshark_text_span prev_prio, next_prio, target_prio;
 };
 
 bool kshark_text_read_sched_fields(struct kshark_data_stream *stream,

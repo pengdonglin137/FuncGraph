@@ -240,20 +240,20 @@ protected:
 	}
 };
 
-class EventFieldsActions final : public QWidget
+class EventFieldsActionRow final : public QWidget
 {
 public:
-	EventFieldsActions(QWidget *reading, QWidget *actions, QWidget *parent)
-	: QWidget(parent), _reading(reading), _actions(actions)
+	EventFieldsActionRow(QWidget *leading, QWidget *trailing, QWidget *parent)
+	: QWidget(parent), _leading(leading), _trailing(trailing)
 	{
 		_layout.setContentsMargins(0, 0, 0, 0);
-		_layout.addWidget(reading, 1);
-		_layout.addWidget(actions, 0, Qt::AlignRight);
+		_layout.addWidget(leading, 1);
+		_layout.addWidget(trailing, 0, Qt::AlignRight);
 	}
 
 	QSize minimumSizeHint() const override
 	{
-		return {qMax(_reading->minimumSizeHint().width(), _actions->minimumSizeHint().width()),
+		return {qMax(_leading->minimumSizeHint().width(), _trailing->minimumSizeHint().width()),
 			_layout.minimumSize().height()};
 	}
 
@@ -261,7 +261,7 @@ protected:
 	bool event(QEvent *event) override
 	{
 		if (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::LayoutRequest) {
-			const int inlineWidth = _reading->sizeHint().width() + _layout.spacing() + _actions->sizeHint().width();
+			const int inlineWidth = _leading->sizeHint().width() + _layout.spacing() + _trailing->sizeHint().width();
 			const bool stack = width() < inlineWidth;
 			const auto direction = stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
 			if (direction != _layout.direction()) {
@@ -274,8 +274,8 @@ protected:
 	}
 
 private:
-	QWidget *_reading;
-	QWidget *_actions;
+	QWidget *_leading;
+	QWidget *_trailing;
 	QBoxLayout _layout{QBoxLayout::LeftToRight, this};
 };
 
@@ -4336,15 +4336,22 @@ static QStringList printedSchedulingFields(const kshark_entry *entry)
 	};
 	const auto &route = fields.route;
 	QStringList values;
+	const auto addPriority = [&values](const QString &label, kshark_text_span priority) {
+		if (priority.size)
+			values << label.arg(QString::fromLatin1(priority.data, int(priority.size)));
+	};
 	if (route.prev_pid >= 0) {
 		values << KsTraceViewer::tr("Switch out: %1").arg(task(route.prev_pid, fields.prev_comm))
 		       << KsTraceViewer::tr("Switch in: %1").arg(task(route.next_pid, fields.next_comm));
 		if (route.prev_state[0])
 			values << KsTraceViewer::tr("State: %1").arg(QString::fromLatin1(route.prev_state));
+		addPriority(KsTraceViewer::tr("Outgoing priority: %1"), fields.prev_prio);
+		addPriority(KsTraceViewer::tr("Incoming priority: %1"), fields.next_prio);
 	} else {
 		values << KsTraceViewer::tr("Target: %1").arg(task(route.target_pid, fields.target_comm));
 		if (fields.target_cpu >= 0)
 			values << KsTraceViewer::tr("Target CPU: %1").arg(fields.target_cpu);
+		addPriority(KsTraceViewer::tr("Target priority: %1"), fields.target_prio);
 		if (route.io_wait == 0 || route.io_wait == 1)
 			values << KsTraceViewer::tr("I/O wait: %1").arg(route.io_wait ? KsTraceViewer::tr("Yes") : KsTraceViewer::tr("No"));
 		if (route.caller_size)
@@ -4436,7 +4443,7 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 	auto *eventActions = new QWidget(dialog);
 	auto *eventButtons = new QHBoxLayout(eventActions);
 	eventButtons->setContentsMargins(0, 0, 0, 0);
-	layout->addWidget(new EventFieldsActions(readingActions, eventActions, dialog));
+	layout->addWidget(new EventFieldsActionRow(readingActions, eventActions, dialog));
 	auto *inspectionStatus = new QLabel(dialog);
 	inspectionStatus->setObjectName(QStringLiteral("trace-event-fields-inspect-status"));
 	inspectionStatus->setTextFormat(Qt::PlainText);
@@ -4445,12 +4452,18 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 	layout->addWidget(inspectionStatus);
 	layout->addWidget(findBar);
 	layout->addWidget(body, 1);
-	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
-	auto *copyTime = buttons->addButton(tr("Copy timestamp"), QDialogButtonBox::ActionRole);
+	auto *closeButtons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+	auto *close = closeButtons->button(QDialogButtonBox::Close);
+	close->setObjectName(QStringLiteral("trace-event-fields-close"));
+	close->setAutoDefault(false);
+	auto *copyButtons = new QDialogButtonBox(dialog);
+	auto *copyTime = copyButtons->addButton(tr("Copy timestamp"), QDialogButtonBox::ActionRole);
 	copyTime->setObjectName(QStringLiteral("trace-event-fields-copy-time"));
 	copyTime->setToolTip(tr("Copy the exact timestamp in seconds for Events search or Go to time."));
-	auto *copyEvent = buttons->addButton(tr("Copy event"), QDialogButtonBox::ActionRole);
+	copyTime->setAutoDefault(false);
+	auto *copyEvent = copyButtons->addButton(tr("Copy event"), QDialogButtonBox::ActionRole);
 	copyEvent->setObjectName(QStringLiteral("trace-event-fields-copy-event"));
+	copyEvent->setAutoDefault(false);
 	struct ReadingEvent {
 		int row = -1;
 		int previousRow = -1;
@@ -4546,8 +4559,8 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 	connect(copyEvent, &QPushButton::clicked, dialog, [reading] {
 		QApplication::clipboard()->setText(reading->fields.join(QLatin1Char('\n')));
 	});
-	connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-	layout->addWidget(buttons);
+	connect(closeButtons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+	layout->addWidget(new EventFieldsActionRow(copyButtons, closeButtons, dialog));
 	showEvent(row);
 	if (saved)
 		findBar->restore(saved->infoQuery, saved->infoFindOpen);

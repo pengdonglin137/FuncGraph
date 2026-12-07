@@ -638,7 +638,7 @@ const Record *recordAt(kshark_data_stream *stream, const kshark_entry *entry)
 
 Text payloadField(Text payload, Text name, size_t *fieldStart = nullptr)
 {
-	for (auto pos = payload.find(name); pos != Text::npos; pos = payload.find(name, pos + name.size())) {
+	for (auto pos = payload.rfind(name); pos != Text::npos; pos = pos ? payload.rfind(name, pos - 1) : Text::npos) {
 		const auto end = pos + name.size();
 		if ((pos && payload[pos - 1] != ' ' && payload[pos - 1] != '\t') || end == payload.size() || payload[end] != '=')
 			continue;
@@ -656,20 +656,33 @@ int printedPid(Text token)
 	return unsignedNumber(token, pid) ? pid : -1;
 }
 
-Text compactNameAndPid(Text payload)
+Text printedPriority(Text value)
 {
-	const auto prio = payload.rfind(" [");
-	return prio == Text::npos ? Text{} : payload.substr(0, prio);
+	if (value.empty())
+		return {};
+	int priority;
+	const auto end = value.data() + value.size();
+	const auto result = std::from_chars(value.data(), end, priority);
+	return result.ec == std::errc{} && result.ptr == end ? value : Text{};
 }
 
-int compactPid(Text payload, Text *comm = nullptr)
+struct PrintedTask { Text comm, priority; };
+
+int compactPid(Text payload, PrintedTask *task = nullptr)
 {
-	const auto name = compactNameAndPid(payload);
+	const auto prio = payload.rfind(" [");
+	if (prio == Text::npos)
+		return -1;
+	const auto name = payload.substr(0, prio);
 	const auto colon = name.rfind(':');
 	if (colon == Text::npos)
 		return -1;
-	if (comm)
-		*comm = name.substr(0, colon);
+	if (task) {
+		task->comm = name.substr(0, colon);
+		const auto end = payload.find(']', prio + 2);
+		if (end != Text::npos)
+			task->priority = printedPriority(payload.substr(prio + 2, end - prio - 2));
+	}
 	return printedPid(name.substr(colon + 1));
 }
 
@@ -685,40 +698,53 @@ Text commBeforePid(Text payload, Text commField, Text pidField, int pid)
 	return payload.substr(commField.size(), field - 1 - commField.size());
 }
 
-struct SwitchComms { Text prev, next; };
+struct SwitchTasks { PrintedTask prev, next; };
 
-Text switchRoute(Text payload, kshark_text_sched &sched, SwitchComms *comms = nullptr)
+Text switchRoute(Text payload, kshark_text_sched &sched, SwitchTasks *tasks = nullptr)
 {
 	const auto separator = payload.find(" ==> ");
 	if (separator == Text::npos)
 		return {};
 	const auto before = payload.substr(0, separator), after = payload.substr(separator + 5);
-	size_t prio = 0;
-	if (!payloadField(before, "prev_prio", &prio).empty()) {
-		sched.prev_pid = printedPid(payloadField(before.substr(0, prio), "prev_pid"));
-		sched.next_pid = printedPid(payloadField(after, "next_pid"));
-		if (comms) {
-			comms->prev = commBeforePid(before.substr(0, prio), "prev_comm=", "prev_pid=", sched.prev_pid);
-			size_t nextPrio;
-			if (!payloadField(after, "next_prio", &nextPrio).empty())
-				comms->next = commBeforePid(after.substr(0, nextPrio), "next_comm=", "next_pid=", sched.next_pid);
+	size_t prevPrio = before.size(), nextPrio = after.size();
+	const auto prevPriority = payloadField(before, "prev_prio", &prevPrio);
+	if (!prevPriority.empty() && (before.substr(0, 10) == "prev_comm=" || before.substr(0, 9) == "prev_pid=")) {
+		const auto nextPriority = payloadField(after, "next_prio", &nextPrio);
+		const auto prevFields = before.substr(0, prevPrio), nextFields = after.substr(0, nextPrio);
+		sched.prev_pid = printedPid(payloadField(prevFields, "prev_pid"));
+		sched.next_pid = printedPid(payloadField(nextFields, "next_pid"));
+		if (tasks) {
+			tasks->prev = {commBeforePid(prevFields, "prev_comm=", "prev_pid=", sched.prev_pid), printedPriority(prevPriority)};
+			tasks->next = {commBeforePid(nextFields, "next_comm=", "next_pid=", sched.next_pid), printedPriority(nextPriority)};
 		}
-		return payloadField(before.substr(prio), "prev_state");
+		return payloadField(before.substr(prevPrio), "prev_state");
 	}
-	sched.prev_pid = compactPid(before, comms ? &comms->prev : nullptr);
-	sched.next_pid = compactPid(after, comms ? &comms->next : nullptr);
+	sched.prev_pid = compactPid(before, tasks ? &tasks->prev : nullptr);
+	sched.next_pid = compactPid(after, tasks ? &tasks->next : nullptr);
 	const auto end = before.rfind(']');
 	return end == Text::npos ? Text{} : trim(before.substr(end + 1));
 }
 
-int wakeTarget(Text payload, Text *comm = nullptr)
+int wakeTarget(Text payload, PrintedTask *task = nullptr, int *cpu = nullptr)
 {
-	const auto pid = printedPid(payloadField(payload, "pid"));
-	if (pid < 0 && payload.find("CPU:") != Text::npos)
-		return compactPid(payload, comm);
-	size_t prio;
-	if (comm && !payloadField(payload, "prio", &prio).empty())
-		*comm = commBeforePid(payload.substr(0, prio), "comm=", "pid=", pid);
+	size_t prio = payload.size();
+	const auto priority = payloadField(payload, "prio", &prio);
+	const auto cpuPosition = payload.rfind(" CPU:");
+	if ((payload.substr(0, 5) != "comm=" || priority.empty()) && cpuPosition != Text::npos) {
+		const auto pid = compactPid(payload.substr(0, cpuPosition), task);
+		if (pid >= 0) {
+			if (cpu)
+				*cpu = printedPid(trim(payload.substr(cpuPosition + 5)));
+			return pid;
+		}
+	}
+	const auto taskFields = payload.substr(0, prio);
+	size_t pidPosition = taskFields.size();
+	const auto pid = printedPid(payloadField(taskFields, "pid", &pidPosition));
+	if (task)
+		*task = {commBeforePid(taskFields, "comm=", "pid=", pid), printedPriority(priority)};
+	if (cpu)
+		*cpu = printedPid(payloadField(payload.substr(pidPosition), "target_cpu"));
 	return pid;
 }
 
@@ -755,16 +781,16 @@ void restoreTaskNames(Input &input, std::unordered_map<int, TaskNameEvidence> &e
 		const auto payload = trim(Text(record.line).substr(record.payloadOffset, record.payloadSize));
 		if (kind == NameEvent::Switch) {
 			kshark_text_sched sched{-1, -1, -1, -1, {}, record.call.context, nullptr, 0};
-			SwitchComms comms{};
-			switchRoute(payload, sched, &comms);
+			SwitchTasks tasks{};
+			switchRoute(payload, sched, &tasks);
 			if (sched.prev_pid >= 0 && sched.next_pid >= 0) {
-				observe(sched.prev_pid, comms.prev);
-				observe(sched.next_pid, comms.next);
+				observe(sched.prev_pid, tasks.prev.comm);
+				observe(sched.next_pid, tasks.next.comm);
 			}
 		} else {
-			Text comm;
-			const auto pid = wakeTarget(payload, &comm);
-			observe(pid, comm);
+			PrintedTask task{};
+			const auto pid = wakeTarget(payload, &task);
+			observe(pid, task.comm);
 		}
 	}
 	for (const auto &[pid, name] : evidence)
@@ -922,38 +948,37 @@ static bool readScheduling(kshark_data_stream *stream, const kshark_entry *entry
 	*sched = {-1, -1, -1, -1, {}, record->call.context, nullptr, 0};
 	const auto span = [](Text value) { return kshark_text_span{value.data(), value.size()}; };
 	if (event == "sched_switch") {
-		SwitchComms comms{};
-		const auto state = switchRoute(payload, *sched, fields ? &comms : nullptr);
+		SwitchTasks tasks{};
+		const auto state = switchRoute(payload, *sched, fields ? &tasks : nullptr);
 		if (!state.empty() && state.size() < sizeof(sched->prev_state) &&
 		    state.find_first_not_of("RSDTtZXxPKWNI+|") == Text::npos)
 			std::copy(state.begin(), state.end(), sched->prev_state);
 		if (fields) {
-			fields->prev_comm = span(comms.prev);
-			fields->next_comm = span(comms.next);
+			fields->prev_comm = span(tasks.prev.comm);
+			fields->next_comm = span(tasks.next.comm);
+			fields->prev_prio = span(tasks.prev.priority);
+			fields->next_prio = span(tasks.next.priority);
 		}
 		return sched->prev_pid >= 0 && sched->next_pid >= 0;
 	}
 	if (!isWakeEvent(event) && event != "sched_blocked_reason")
 		return false;
-	Text comm;
-	sched->target_pid = wakeTarget(payload, fields && isWakeEvent(event) ? &comm : nullptr);
 	if (event == "sched_blocked_reason") {
+		sched->target_pid = printedPid(payloadField(payload, "pid"));
 		const auto caller = payloadField(payload, "caller");
 		sched->caller = caller.data();
 		sched->caller_size = caller.size();
 		const auto io = payloadField(payload, "io_wait");
 		sched->io_wait = printedPid(io.empty() ? payloadField(payload, "iowait") : io);
-	} else if (fields) {
-		fields->target_comm = span(comm);
-		for (const Text delimiter : {" target_cpu=", " CPU:"}) {
-			const auto position = payload.rfind(delimiter);
-			if (position == Text::npos)
-				continue;
-			const auto cpu = printedPid(payload.substr(position + delimiter.size()));
-			if (cpu >= 0 && cpu <= INT16_MAX) {
+	} else {
+		PrintedTask task{};
+		int cpu = -1;
+		sched->target_pid = wakeTarget(payload, fields ? &task : nullptr, fields ? &cpu : nullptr);
+		if (fields) {
+			fields->target_comm = span(task.comm);
+			fields->target_prio = span(task.priority);
+			if (cpu >= 0 && cpu <= INT16_MAX)
 				fields->target_cpu = cpu;
-				break;
-			}
 		}
 	}
 	return sched->target_pid >= 0;

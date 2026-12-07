@@ -653,7 +653,9 @@ Double-click an Events row to read its full `Info` and metadata. Selecting a row
 
 双击 Events 的任意事件行即可读取完整 `Info` 和元数据；选中行不再突然增高。也可右击选 **Read event fields…**，或在表格中按 `Shift+Enter`。用 `Shift+F10` 或 `Menu` 键打开选中行的菜单，不受鼠标位置影响。隐藏事件可点预览上的 **Fields…**。窗口自动换行，可复制完整事件、选中的字段文本或精确时间戳；按 `Esc` 返回表格，保留筛选和阅读位置。
 
-对 ftrace 和 `trace-cmd report` 文本，字段窗口会在 **Info** 上方单独列出可解析的调度字段，如切出和切入任务、任务状态、唤醒目标和目标 CPU。只显示记录中实际读到的字段，原始 **Info** 保持不变。 / For ftrace and `trace-cmd report` text, the fields reader shows parsed scheduling values above **Info**, such as switch participants, state, and wake target or target CPU. It shows only values read from the record and keeps **Info** intact.
+对 ftrace 和 `trace-cmd report` 文本，字段窗口会在 **Info** 上方单独列出可解析的调度字段，如切出和切入任务、任务状态、原始优先级、唤醒目标和目标 CPU。只显示记录中实际读到的字段，原始 **Info** 保持不变。 / For ftrace and `trace-cmd report` text, the fields reader shows parsed scheduling values above **Info**, such as switch participants, state, recorded priorities, and wake target or target CPU. It shows only values read from the record and keeps **Info** intact.
+
+窗口较窄时，底部的复制和关闭按钮会分行显示。**Find in Info** 中按 `Enter` 只跳到下一处匹配，不会关闭窗口。 / In narrow windows, the copy and close controls can use separate rows. In **Find in Info**, `Enter` moves to the next match without closing the reader.
 
 **Events** 跟随时间轴时，时间窗更新不会关闭字段窗口。正在阅读的事件即使移出视口也会保留，只有 **Previous event** / **Next event** 会按最新列表更新；空列表暂时禁用这两个按钮。 / In live Events, changes to the time window keep the displayed event and your reading position. **Previous event** / **Next event** use the latest list and are disabled when it is empty.
 
@@ -1202,6 +1204,9 @@ The timeline keeps zooming past **1 ns/px**, down to a **1 ns window**. Double-c
 - 想在 **Events** 接着浏览同类型记录，从结果右侧箭头选 **Filter Events to this type**。这会设置 Events 的事件类型下拉框，范围与手动选下拉项相同，不限于分析区间或当前记录流。原有 CPU 和原生筛选继续生效；返回分析不清除新设的类型筛选。如果最初从 Events 启动分析，还可从分组页返回启动时的原始事件。
 - 想查看某个统计结果中的全部原始记录，选 **Browse matching events**。它把分析的来源、CPU、类型和时间范围一次带入 Events；如果选了分布图中的时间桶，则只查看该桶。原生筛选继续生效，所以表中可见条目可能少于统计数。按 `Alt+←` 返回原分析位置，Events 筛选会保留。即使调过来源、CPU 或事件类型，点 **Undo scope** 仍可恢复下钻前的四项筛选、选中事件和滚动位置，不影响原生筛选或时间轴。箭头内的 **Clear filters** 是清空这四项，不是撤销。
 - 已在 **Selection Details** 查看等待时，切到 **Woken**、**Runnable** 或 **Preempted** 阶段，点 **Analyze resume CPU**（窄窗口显示为 **CPU**），即可查看任务恢复运行的 CPU 在这一阶段运行了谁。**Back to Selection Details** 或 `Alt+←` 回到原阶段，不改时间轴、A/B 或 CPU 筛选；**Blocked** 阶段不提供此操作。
+- 文本记录声明本地时钟或时钟声明冲突时，只有阶段两端都记录在恢复 CPU 上才提供 **Analyze resume CPU**；切换阶段和查看原始事件仍可用。 / With a local text clock or conflicting clock declarations, **Analyze resume CPU** requires both phase boundaries to be recorded on the resume CPU. You can still select the phase and open its original events.
+- **Off-CPU waits** 统计排除上述时钟条件下两端位于不同 CPU 的阶段，并显示排除数量。同 CPU 阶段仍计入统计。 / **Off-CPU waits** excludes phases with endpoints on different CPUs under those clock conditions and reports how many it omitted. Same-CPU phases still contribute.
+- 时间轴悬浮提示和聚合列表也把这些跨 CPU 时长标为 **Unverified**。原始阶段仍可选中，但 **Select longest** 不会按这些时长排序。 / Timeline tooltips and grouped wait lists label those cross-CPU durations **Unverified**. You can still select the recorded phase, but **Select longest** ignores its duration.
 - 如果再从结果打开原始事件，按两次 `Alt+←`：第一次回到刚才的 **Analysis** 分组或实例，第二次回到原等待阶段。手动切换顶层标签会清除这条返回路径。
 
 Expand the task and click **Analyze range** (shown as **Analyze** when space is tight). To use a smaller interval, `Shift`-drag across the timeline or choose **Select on timeline…** and drag. On release, pick **Browse Events in this range**, **Analyze function calls**, or **Analyze off-CPU waits**, depending on what the recording contains. Browsing Events also works without expanding a task. It sets a fixed time range and preserves the other Events filters; **Undo scope** restores the previous range. Press `Esc` to dismiss the menu without starting an analysis or changing the viewport or A/B.

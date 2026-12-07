@@ -191,11 +191,11 @@ done
         "  40.111000 | 2) worker-8 | 0.121 us       |  after_return();\n");
     const auto scheduling = sample(directory, "scheduling.txt",
         "  41.000000 | 2) worker-8 | ...1. | 0.121 us |  work();\n"
-        "  41.000001 | 2) worker-8 | d..2. | |  /* sched_switch: prev_comm=worker prev_pid=8 prev_prio=120 prev_state=D ==> next_comm=other next_pid=9 next_prio=120 */\n"
+        "  41.000001 | 2) worker-8 | d..2. | |  /* sched_switch: prev_comm=worker prev_pid=8 prev_prio=121 prev_state=D ==> next_comm=other next_pid=9 next_prio=98 */\n"
         "  41.000002 | 2) worker-8 | d..2. | |  /* sched:sched_blocked_reason: pid=8 iowait=1 caller=wait_for_io+0x1/0x10 */\n"
         "  41.000003 | 2) other-9 | ...2. | |  /* sched:sched_waking: comm=worker pid=8 prio=120 target_cpu=002 */\n"
-        "  other-9 [002] dNh2. 41.000004: sched/sched_wakeup: worker:8 [120] CPU:002\n"
-        "  other-9 [002] d..2. 41.000006: sched:sched_switch: other:9 [120] R ==> worker:8 [120]\n"
+        "  other-9 [002] dNh2. 41.000004: sched/sched_wakeup: worker:8 [123] CPU:002\n"
+        "  other-9 [002] d..2. 41.000006: sched:sched_switch: other:9 [97] R ==> worker:8 [122]\n"
         "  41.000009 | 2) worker-8 | ...1. | 0.345 us |  resumed();\n");
 
     KsMainWindow window;
@@ -551,6 +551,30 @@ done
         qInfo("PASS text Coverage: unplaced loss and buffer header overruns without invented events");
     }
 
+    {
+        const auto fieldLikeNames = sample(directory, "scheduler field-like comm.txt",
+            "  other-9 [002] d..2. 40.400001: sched_switch: prev_comm=a prev_prio=1 prev_pid=9 prev_prio=97 prev_state=R ==> next_comm=b next_pid=99 next_pid=8 next_prio=122\n"
+            "  other-9 [002] d..2. 40.400002: sched_waking: comm=io pid=9 pid=8 prio=122 target_cpu=002\n"
+            "  other-9 [002] d..2. 40.400003: sched_wakeup: comm=c target_cpu=7 pid=8 prio=122 target_cpu=002\n"
+            "  other-9 [002] d..2. 40.400004: sched_wakeup: io pid=9:8 [122] CPU:002\n");
+        window.loadDataFile(fieldLikeNames);
+        require(store->size() == 4, "field-like comm fixture failed to load");
+        auto *stream = context->stream[0];
+        kshark_text_sched_fields fields{};
+        kshark_text_sched route{};
+        const auto comm = [](kshark_text_span value) { return QByteArray(value.data, int(value.size)); };
+        require(kshark_text_read_sched(stream, store->rows()[0], &route) && route.prev_pid == 9 && route.next_pid == 8 &&
+                kshark_text_read_sched_fields(stream, store->rows()[0], &fields) &&
+                comm(fields.prev_comm) == "a prev_prio=1" && comm(fields.next_comm) == "b next_pid=99",
+                "the switch parser mistook text in comm for scheduling fields");
+        for (const int row : {1, 2, 3}) {
+            require(kshark_text_read_sched(stream, store->rows()[row], &route) && route.target_pid == 8 &&
+                    kshark_text_read_sched_fields(stream, store->rows()[row], &fields) &&
+                    fields.target_cpu == 2 && comm(fields.target_comm) == (row == 2 ? "c target_cpu=7" : "io pid=9"),
+                    "the wake parser mistook text in comm for scheduling fields");
+        }
+        qInfo("PASS scheduler routing and fields keep field-like text inside task names");
+    }
     window.loadDataFile(scheduling);
     require(store->size() == 7, "scheduling fixture failed to load");
     expandTask(window, 0, 8);
@@ -581,15 +605,18 @@ done
             for (const auto &value : values)
                 require(fields->text().contains(value), "missing or incorrect parsed scheduling field");
         };
-        check(1, {QStringLiteral("Switch out: worker (PID 8)"), QStringLiteral("Switch in: other (PID 9)"), QStringLiteral("State: D")});
+        check(1, {QStringLiteral("Switch out: worker (PID 8)"), QStringLiteral("Switch in: other (PID 9)"), QStringLiteral("State: D"),
+                  QStringLiteral("Outgoing priority: 121"), QStringLiteral("Incoming priority: 98")});
         next->click();
         check(2, {QStringLiteral("Target: PID 8"), QStringLiteral("I/O wait: Yes"), QStringLiteral("Caller: wait_for_io+0x1/0x10")});
+        require(!fields->text().contains(QStringLiteral("priority"), Qt::CaseInsensitive), "block reason invented a scheduling priority");
         next->click();
-        check(3, {QStringLiteral("Target: worker (PID 8)"), QStringLiteral("Target CPU: 2")});
+        check(3, {QStringLiteral("Target: worker (PID 8)"), QStringLiteral("Target CPU: 2"), QStringLiteral("Target priority: 120")});
         next->click();
-        check(4, {QStringLiteral("Target: worker (PID 8)"), QStringLiteral("Target CPU: 2")});
+        check(4, {QStringLiteral("Target: worker (PID 8)"), QStringLiteral("Target CPU: 2"), QStringLiteral("Target priority: 123")});
         next->click();
-        check(5, {QStringLiteral("Switch out: other (PID 9)"), QStringLiteral("Switch in: worker (PID 8)"), QStringLiteral("State: R")});
+        check(5, {QStringLiteral("Switch out: other (PID 9)"), QStringLiteral("Switch in: worker (PID 8)"), QStringLiteral("State: R"),
+                  QStringLiteral("Outgoing priority: 97"), QStringLiteral("Incoming priority: 122")});
         next->click();
         require(!fields->isVisible() && raw->toPlainText().contains(QStringLiteral("resumed()")),
                 "non-scheduling text kept stale scheduling fields");
@@ -656,12 +683,14 @@ done
         const auto mixedClocks = sample(directory, "conflicting clocks.txt", "# fgcapture: clock=local\n# fgcapture: clock=mono\n" + migratedWait);
         const auto remoteRequest = sample(directory, "local clock remote request.txt", "# fgcapture: clock=local\n" +
             QByteArray(migratedWait).replace("2) worker-8 | d..2.", "3) worker-8 | d..2."));
-        const auto checkClock = [&](const QString &file, const QString &clock, const QString &warning, bool unverified) {
+        const auto mixedResume = QByteArray(migratedWait).replace("41.100004 | 3) other-11", "41.100004 | 2) other-9");
+        const auto localResume = sample(directory, "local clock remote wake-up.txt", "# fgcapture: clock=local\n" + mixedResume);
+        const auto monoResume = sample(directory, "shared clock remote wake-up.txt", "# fgcapture: clock=mono\n" + mixedResume);
+        const auto conflictingResume = sample(directory, "conflicting clocks remote wake-up.txt",
+            "# fgcapture: clock=local\n# fgcapture: clock=mono\n" + mixedResume);
+        const auto inspectWakePhase = [&](const QString &file) {
             window.loadDataFile(file);
             expandTask(window, 0, 8);
-            const auto *coverage = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-coverage-button"));
-            require(coverage && coverage->toolTip().contains(QStringLiteral("Trace clock: %1").arg(clock)),
-                    "Coverage did not report the declared text trace clock");
             window.showTraceDetailsTab(viewer);
             viewer->showAllEventTimes();
             viewer->revealRow(3);
@@ -670,8 +699,14 @@ done
             auto *inspect = menu.findChild<QAction *>(QStringLiteral("funcgraph-inspect-wait"));
             require(inspect && inspect->isEnabled(), "migrated text wait lost its original event navigation");
             inspect->trigger();
-            waitFor([&] { return waitDetails->isVisible() && waitDetails->toPlainText().contains(QStringLiteral("Wake request from")); },
-                    "migrated text wait lost its summary");
+            waitFor([&] { return waitDetails->isVisible() && badge->text() == QStringLiteral("Woken · runnable") &&
+                    waitDetails->toPlainText().contains(QStringLiteral("Wake request from")); }, "migrated text wait lost its summary");
+        };
+        const auto checkClock = [&](const QString &file, const QString &clock, const QString &warning, bool unverified) {
+            inspectWakePhase(file);
+            const auto *coverage = window.findChild<QToolButton *>(QStringLiteral("funcgraph-timeline-coverage-button"));
+            require(coverage && coverage->toolTip().contains(QStringLiteral("Trace clock: %1").arg(clock)),
+                    "Coverage did not report the declared text trace clock");
             auto *before = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-before-wake"));
             const auto *after = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-after-wake"));
             const auto *bar = window.findChild<QWidget *>(QStringLiteral("funcgraph-wait-phase-bar"));
@@ -686,6 +721,7 @@ done
             require(warning.isEmpty() ? !waitDetails->toPlainText().contains(QStringLiteral("Trace clock"))
                                       : waitDetails->toPlainText().contains(warning),
                     "wait details did not explain the trace clock limitation accurately");
+            require(resumeCpu->isVisible(), "the same-CPU wake-up and switch-in did not offer resume CPU analysis");
             const auto selectedEvent = viewer->originalSelectedRow();
             before->click();
             waitFor([&] { return before->isChecked() && badge->text() == QStringLiteral("Blocked"); },
@@ -697,7 +733,123 @@ done
         checkClock(remoteRequest, QStringLiteral("local"), localWarning, false);
         checkClock(monoClock, QStringLiteral("mono"), {}, false);
         checkClock(mixedClocks, QStringLiteral("conflicting headers"), QStringLiteral("Conflicting trace clock headers"), true);
-        qInfo("PASS text clock provenance: cross-CPU wait timing, same-CPU phase and original event navigation");
+        const auto positionOnWaitLane = [&](int64_t time) {
+            graph->grabFramebuffer();
+            const auto plot = graph->taskExtensionRect();
+            return QPoint(plot.left() + int(ksmodel_time_to_bin(graph->model()->histo(), time)), plot.top() + 6);
+        };
+        const auto hoverWait = [&](int64_t time) {
+            const auto point = positionOnWaitLane(time);
+            QToolTip::hideText();
+            QHelpEvent tooltip(QEvent::ToolTip, point, graph->mapToGlobal(point));
+            QApplication::sendEvent(graph, &tooltip);
+            return QToolTip::text();
+        };
+        const auto setWaitRange = [&](int64_t first, int64_t last) {
+            auto *histo = graph->model()->histo();
+            ksmodel_set_bining(histo, histo->n_bins, first, last);
+            graph->model()->update();
+            QApplication::processEvents();
+        };
+        auto *analyzeWait = window.findChild<QToolButton *>(QStringLiteral("funcgraph-selection-analyze"));
+        auto *waitAnalysisStatus = window.findChild<QLabel *>(QStringLiteral("funcgraph-analysis-status"));
+        auto *waitAnalysisScope = window.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-scope"));
+        auto *waitAnalysisRun = window.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-run"));
+        require(analyzeWait && waitAnalysisStatus && waitAnalysisScope && waitAnalysisRun, "missing wait analysis controls");
+        const auto waitAnalysisReady = [&] {
+            return counts->isVisible() && waitAnalysisRun->text() == QStringLiteral("Analyze");
+        };
+        for (const auto &file : {localResume, conflictingResume, monoResume}) {
+            inspectWakePhase(file);
+            const auto *after = window.findChild<QPushButton *>(QStringLiteral("funcgraph-wait-after-wake"));
+            require(after && after->isVisible() && viewer->originalSelectedRow() == 3,
+                    "the cross-CPU runnable phase lost its original wake-up row");
+            const bool sharedClock = file == monoResume;
+            require(after->text().contains(sharedClock ? QStringLiteral("2.000") : QStringLiteral("Unverified")),
+                    "the cross-CPU runnable phase did not report clock provenance");
+            require(resumeCpu->isVisible() == sharedClock, "resume CPU analysis ignored the runnable phase's clock provenance");
+            require(waitDetails->toPlainText().contains(QStringLiteral("Resume CPU analysis")) != sharedClock,
+                    "the wait summary did not explain unavailable resume CPU analysis");
+            const auto switchOut = store->rows()[1]->ts, wakeUp = store->rows()[3]->ts, switchIn = store->rows()[4]->ts;
+            setWaitRange(switchOut - 1000, switchIn + 1000);
+            const auto beforeTip = hoverWait(switchOut + 1000);
+            const auto afterTip = hoverWait(wakeUp + 1000);
+            QToolTip::hideText();
+            require(beforeTip.startsWith(QStringLiteral("Blocked")) && beforeTip.contains(QStringLiteral("3.000 µs in this phase")) &&
+                    beforeTip.contains(sharedClock ? QStringLiteral("5.000 µs off-CPU") : QStringLiteral("Off-CPU duration: Unverified")),
+                    "timeline hover lost the same-CPU duration or showed an unverified total as elapsed time");
+            require(afterTip.startsWith(QStringLiteral("Woken")) &&
+                    afterTip.contains(sharedClock ? QStringLiteral("2.000 µs in this phase") : QStringLiteral("Phase duration: Unverified")) &&
+                    afterTip.contains(QStringLiteral("2.000 µs in this phase")) == sharedClock,
+                    "timeline hover did not distinguish an unverified runnable duration");
+            if (file == localResume) {
+                const auto bins = int64_t(graph->model()->histo()->n_bins);
+                setWaitRange(switchOut - 1000, switchOut - 1000 + bins * 10000);
+                const auto point = positionOnWaitLane(switchOut);
+                QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, point, graph->mapToGlobal(point));
+                QApplication::sendEvent(graph, &menuEvent);
+                const auto group = [&] { return graph->findChild<QMenu *>(QStringLiteral("funcgraph-timeline-group-menu")); };
+                waitFor([&] { return group() && group()->isVisible(); }, "did not open the grouped wait phases");
+                QStringList labels;
+                for (const auto *action : group()->actions())
+                    labels << action->text();
+                const auto choices = labels.join(QLatin1Char('\n'));
+                require(choices.contains(QStringLiteral("Blocked · 3000 ns")) &&
+                        choices.contains(QStringLiteral("Woken · waiting to run · Unverified")) &&
+                        !choices.contains(QStringLiteral("2000 ns")), "grouped wait menu treated the cross-CPU phase as measured");
+                QTest::keyClick(group(), Qt::Key_Escape);
+                waitFor([&] { return !group()->isVisible(); }, "grouped wait menu did not close");
+            }
+            analyzeWait->click();
+            waitFor(waitAnalysisReady, "selected wait phase analysis did not finish");
+            const auto excluded = QStringLiteral("Excluded 1 cross-CPU wait phase");
+            require(counts->rowCount() == (sharedClock ? 1 : 0) &&
+                    waitAnalysisStatus->text().contains(excluded) != sharedClock,
+                    "selected wait analysis measured an unverified cross-CPU wait phase");
+            waitAnalysisScope->setCurrentText(QStringLiteral("Whole task"));
+            waitAnalysisRun->click();
+            waitFor(waitAnalysisReady, "whole-task wait analysis did not finish");
+            require(counts->rowCount() == (sharedClock ? 2 : 1) && counts->item(0, 2) &&
+                    counts->item(0, 2)->data(Qt::UserRole).toLongLong() == 3000 &&
+                    waitAnalysisStatus->text().contains(excluded) != sharedClock,
+                    "whole-task wait analysis did not preserve the same-CPU phase separately");
+        }
+        QByteArray denseLocal = "# fgcapture: clock=local\n";
+        constexpr int waitCount = 13;
+        for (int waitIndex = 0; waitIndex < waitCount; ++waitIndex) {
+            auto waitRows = mixedResume;
+            waitRows.replace("41.100006", "41.100012").replace("41.100009", "41.100013");
+            if (waitIndex == waitCount - 1)
+                waitRows.replace("41.100004", "41.100005");
+            denseLocal += waitRows.replace("41.1000", "41." + QByteArray::number(1000 + waitIndex));
+        }
+        window.loadDataFile(sample(directory, "dense local clock waits.txt", denseLocal));
+        require(store->size() == waitCount * 6, "dense local-clock fixture lost records");
+        expandTask(window, 0, 8);
+        const auto firstWait = store->rows()[1]->ts;
+        const auto bins = int64_t(graph->model()->histo()->n_bins);
+        setWaitRange(firstWait - 1000, firstWait - 1000 + bins * 2000000);
+        const auto groupPoint = positionOnWaitLane(firstWait);
+        QContextMenuEvent groupEvent(QContextMenuEvent::Mouse, groupPoint, graph->mapToGlobal(groupPoint));
+        QApplication::sendEvent(graph, &groupEvent);
+        const auto waitGroupTable = [&] { return graph->findChild<QTableView *>(QStringLiteral("funcgraph-timeline-group-table")); };
+        waitFor([&] { return waitGroupTable() && waitGroupTable()->isVisible(); }, "did not open the dense local-clock wait group");
+        auto *groupTable = waitGroupTable();
+        const auto *model = groupTable->model();
+        const auto durationAt = [model](int row) { return model->index(row, 2).data().toString(); };
+        require(model->rowCount() == waitCount * 2 && durationAt(1) == QStringLiteral("Unverified") &&
+                durationAt(waitCount * 2 - 1) == QStringLiteral("Unverified"),
+                "the dense wait group did not label cross-CPU durations");
+        auto *longest = graph->findChild<QPushButton *>(QStringLiteral("funcgraph-timeline-group-longest"));
+        require(longest && longest->isVisible(), "the dense wait group did not offer Select longest");
+        longest->click();
+        waitFor([&] { return longest->text() == QStringLiteral("Select longest"); }, "wait group duration scan did not finish");
+        require(groupTable->currentIndex().row() == waitCount * 2 - 2,
+                "Select longest ranked an unverified cross-CPU duration ahead of a measured one");
+        QTest::keyClick(groupTable, Qt::Key_Escape);
+        waitFor([&] { return !groupTable->isVisible(); }, "dense local-clock wait group did not close");
+        qInfo("PASS dense text wait groups: unverified durations are readable but not ranked");
+        qInfo("PASS text clock provenance: wait details, timeline, wait statistics, resume CPU analysis and original event navigation");
     }
 
     const auto inlineSiblings = sample(directory, "inline siblings.txt",
