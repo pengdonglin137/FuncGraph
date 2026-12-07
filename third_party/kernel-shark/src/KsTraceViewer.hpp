@@ -227,6 +227,7 @@ public:
 	void restoreEventFields(ssize_t row, const EventFieldsReading &reading);
 #define KS_HAS_EVENT_FIELDS_INSPECTION_STATUS 1
 	void showEventFieldsInspectionStatus(QDialog *dialog, const QString &message);
+	void prepareRowReorder();
 	void resetRows();
 
 	void setMarkerSM(KsDualMarkerSM *m);
@@ -286,6 +287,7 @@ signals:
 	void eventToolbarHeightChanged();
 #define KS_HAS_LIVE_EVENT_ROW_CHANGES 1
 	void liveEventRowsChanged();
+	void eventRowsReordered();
 
 	/**
 	 * This signal is used to re-emitted the addTaskPlot signal of the
@@ -366,6 +368,7 @@ private:
 	std::optional<KsFilterProxyModel::TimeRange> _timelineWindow;
 	QTimer _timelineWindowRefresh;
 	bool _refreshingTimelineRows = false;
+	bool _reorderingRows = false;
 	struct EventReadingAnchor {
 		int originalTop, clippedPixels, horizontal;
 		int wideHorizontal = -1;
@@ -390,8 +393,7 @@ private:
 		QString eventType;
 		std::optional<CapturedTime> time;
 		std::optional<KsFilterProxyModel::TaskKey> task;
-		ssize_t selected;
-		EventReadingAnchor anchor;
+		ReadingPosition reading;
 		bool followedSelection;
 	};
 	std::optional<LocalFilterState> _beforeLinkedFilters;
@@ -447,6 +449,8 @@ private:
 	QElapsedTimer	_searchFeedbackTime;
 	QTimer		_liveSearchRefresh;
 	bool		_liveSearchPending = false;
+	enum class SearchStart { SelectMatch, CountOnly, Paused };
+	std::optional<SearchStart> _searchAfterReorder;
 	QVector<int>	_matchList;
 	std::optional<QPair<int, int>> _exactTimeMatches;
 	struct SearchCandidates {
@@ -516,7 +520,7 @@ private:
 	enum class VisibilityRefresh { RevealSelection, EnableTimelineFollow, TimelineMoved, ExpandTimeScope };
 	EventReadingAnchor _readingAnchor() const;
 	void _restoreReadingTop(const EventReadingAnchor &anchor, int visibleTop);
-	void _restoreReadingHorizontal(const EventReadingAnchor &anchor);
+	void _restoreReadingHorizontal(int horizontal, int wideHorizontal);
 	void _refreshVisibility(bool nativeChanged = false, ssize_t selected = -1,
 				VisibilityRefresh reason = VisibilityRefresh::RevealSelection);
 	void _selectEventRow(const QModelIndex &index, KsTableView::EventScroll scroll);
@@ -528,6 +532,7 @@ private:
 			      std::optional<KsFilterProxyModel::TaskKey> task = {});
 	LocalFilterState _localFilterState(bool followedSelection) const;
 	bool _hasFilterHistory() const { return _beforeRevealFilters || _beforeRowFilters || _beforeLinkedFilters; }
+	void _clearFilterHistory();
 	void _markFilterHistoryFollowed();
 	void _restoreFiltersBeforeLink();
 	enum class EventFilter { Stream, Cpu, Type, Time, Task };
@@ -599,7 +604,7 @@ private:
 	void _prepareNearbySearchMatches(int row);
 	void _setSearchExpanded(bool expanded, bool returnFocus = true);
 	void _focusSearch();
-	enum class SearchStart { SelectMatch, CountOnly, Paused };
+	void _queueSearchRecount();
 	void _startSearch(bool backward, SearchStart mode = SearchStart::SelectMatch);
 	bool _isExactTimestampSearch() const;
 	bool _isExactRowSearch() const;

@@ -387,7 +387,7 @@ KsMainWindow::KsMainWindow(QWidget *parent)
 
 	connect(&_data, &KsDataStore::rowsAboutToReorder, this, [this] {
 		_reorderAnchors = _captureRowAnchors();
-		_view.resetRows();
+		_view.prepareRowReorder();
 	});
 	connect(&_data, &KsDataStore::updateWidgets, this, [this](KsDataStore *data, KsDataStore::UpdateKind kind) {
 		if (kind == KsDataStore::UpdateKind::Rows && _reorderAnchors) {
@@ -395,6 +395,8 @@ KsMainWindow::KsMainWindow(QWidget *parent)
 			_reorderAnchors.reset();
 			_restoreRowAnchors(anchors);
 		} else {
+			if (kind == KsDataStore::UpdateKind::Rows)
+				clearTraceDetailsReturn();
 			_view.update(data, kind);
 		}
 	});
@@ -716,7 +718,7 @@ void KsMainWindow::_initTraceDetails()
 	connect(&_traceDetailsReturn, &QToolButton::clicked, this, [this] {
 		if (_traceDetailsReturns.isEmpty())
 			return;
-		const auto [page, destination, focus, row, scroll, fields, timelineWasCollapsed] = _traceDetailsReturns.takeLast();
+		const auto [page, destination, focus, entry, scroll, fields, timelineWasCollapsed] = _traceDetailsReturns.takeLast();
 		if (!page || _traceDetailsPages.indexOf(page) < 0) {
 			clearTraceDetailsReturn();
 			return;
@@ -729,12 +731,13 @@ void KsMainWindow::_initTraceDetails()
 			_graph.glPtr()->setFocus(Qt::OtherFocusReason);
 			return;
 		}
-		if ((row >= 0 && row < _data.size()) || (row < 0 && scroll && page == &_view)) {
+		const auto row = _data.rowOf(entry);
+		if (row >= 0 || (scroll && page == &_view)) {
 			const bool changed = _view.originalSelectedRow() != row;
 			if (changed && row < 0)
 				_view.clearSelection();
 			if (scroll)
-				_view.restoreReadingPosition(row, scroll->top, scroll->horizontal,
+				_view.restoreReadingPosition(row, _data.rowOf(scroll->top), scroll->horizontal,
 							     scroll->clippedPixels, scroll->wideHorizontal);
 			else
 				_view.revealRow(row);
@@ -749,12 +752,7 @@ void KsMainWindow::_initTraceDetails()
 			_view.restoreEventFields(row, *fields);
 	});
 	connect(this, &KsMainWindow::traceRowsLoading, this, [this] {
-		clearTraceDetailsReturn();
 		_setTraceDetailsGrown(false);
-	});
-	connect(&_data, &KsDataStore::updateWidgets, this, [this](KsDataStore *, KsDataStore::UpdateKind kind) {
-		if (kind == KsDataStore::UpdateKind::Rows)
-			clearTraceDetailsReturn();
 	});
 	connect(&_traceDetailsTabs, &QTabBar::tabBarClicked, this, [this](int index) {
 		if (index >= 0)
@@ -858,7 +856,7 @@ void KsMainWindow::showTraceDetailsFromTimeline(QWidget *page, bool focusPage)
 	if (collapsed || origin != page) {
 		if (collapsed)
 			_traceDetailsReturns.clear();
-		_traceDetailsReturns.append({origin, page, _graph.glPtr(), -1, {}, {}, collapsed});
+		_traceDetailsReturns.append({origin, page, _graph.glPtr(), nullptr, {}, {}, collapsed});
 		_updateTraceDetailsReturn();
 	}
 	if (focusPage)
@@ -1128,11 +1126,14 @@ void KsMainWindow::_offerTraceDetailsReturn(QWidget *page, QWidget *destination,
 		_traceDetailsReturns.clear();
 	const bool exactEventReturn = preserveEventOrigin && destination == &_view &&
 		std::any_of(_traceDetailsReturns.cbegin(), _traceDetailsReturns.cend(), [this](const auto &link) {
-			return link.page == &_view && (link.row >= 0 || link.scroll.has_value());
+			return link.page == &_view && (link.entry || link.scroll.has_value());
 		});
 	if (!exactEventReturn)
 		_trimTraceDetailsReturns(destination);
-	_traceDetailsReturns.append({page, destination, focus, row, scroll, fields});
+	std::optional<EventReturnScroll> anchoredScroll;
+	if (scroll)
+		anchoredScroll = EventReturnScroll{_entryAtTraceRow(scroll->top), scroll->horizontal, scroll->clippedPixels, scroll->wideHorizontal};
+	_traceDetailsReturns.append({page, destination, focus, _entryAtTraceRow(row), anchoredScroll, fields});
 	_updateTraceDetailsReturn();
 }
 
@@ -2974,12 +2975,14 @@ void KsMainWindow::_bugReport()
 	QDesktopServices::openUrl(bugs);
 }
 
+const kshark_entry *KsMainWindow::_entryAtTraceRow(ssize_t row) const
+{
+	return row >= 0 && row < _data.size() ? _data.rows()[row] : nullptr;
+}
+
 KsMainWindow::RowAnchors KsMainWindow::_captureRowAnchors()
 {
-	const auto entryAt = [this](ssize_t row) -> const kshark_entry * {
-		return row >= 0 && row < _data.size() ? _data.rows()[row] : nullptr;
-	};
-	return {entryAt(_mState.markerAPos()), entryAt(_mState.markerBPos()), _view.readingPosition()};
+	return {_entryAtTraceRow(_mState.markerAPos()), _entryAtTraceRow(_mState.markerBPos()), _view.readingPosition()};
 }
 
 void KsMainWindow::_restoreRowAnchors(const RowAnchors &anchors)
@@ -3020,9 +3023,11 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 		started = true;
 		if (append)
 			emit traceRowsAppending();
+		else
+			clearTraceDetailsReturn();
 		emit traceRowsLoading();
 		if (append) {
-			_view.resetRows();
+			_view.prepareRowReorder();
 		} else {
 			_view.reset();
 			_mState.reset();
@@ -3084,10 +3089,12 @@ bool KsMainWindow::_load(const QString& fileName, bool append)
 		}
 		_view.loadData(&_data, -1, {}, time);
 	} else {
-		if (loaded)
+		if (loaded) {
 			_restoreRowAnchors(*anchors);
-		else
+		} else {
+			clearTraceDetailsReturn();
 			_view.loadData(&_data);
+		}
 		_graph.loadData(&_data, false);
 		if (loaded)
 			_graph.update(&_data);
@@ -3238,6 +3245,7 @@ void KsMainWindow::loadSession(const QString &fileName)
 		QMetaObject::invokeMethod(this, [&] {
 			_session.swap(candidate);
 			_updateSessionSize = false;
+			clearTraceDetailsReturn();
 			emit traceRowsLoading();
 			_view.reset();
 			_mState.reset();

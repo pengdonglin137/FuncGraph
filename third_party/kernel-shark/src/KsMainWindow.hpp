@@ -277,10 +277,14 @@ private:
 	QAction		_traceDetailsSideAction;
 	QToolButton	_traceDetailsReturn;
 	QAction		_traceDetailsBack;
+	struct EventReturnScroll {
+		const kshark_entry *top;
+		int horizontal, clippedPixels, wideHorizontal;
+	};
 	struct TraceDetailsReturn {
 		QPointer<QWidget> page, destination, focus;
-		ssize_t row;
-		std::optional<EventScroll> scroll;
+		const kshark_entry *entry;
+		std::optional<EventReturnScroll> scroll;
 		std::optional<KsTraceViewer::EventFieldsReading> fields;
 		std::optional<bool> timelineWasCollapsed = {};
 	};
@@ -419,6 +423,7 @@ private:
 	bool	_updateSessionSize;
 
 	bool _load(const QString& fileName, bool append);
+	const kshark_entry *_entryAtTraceRow(ssize_t row) const;
 	RowAnchors _captureRowAnchors();
 	void _restoreRowAnchors(const RowAnchors &anchors);
 	void _initStartPage();

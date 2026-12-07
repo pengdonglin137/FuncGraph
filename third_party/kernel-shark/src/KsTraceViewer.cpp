@@ -1912,6 +1912,8 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
 void KsTraceViewer::loadData(KsDataStore *data, int cpu, const QString &eventType,
 			     std::optional<CapturedTime> time, int stream, std::optional<KsFilterProxyModel::TaskKey> task)
 {
+	_reorderingRows = false;
+	_searchAfterReorder.reset();
 	_dismissFilteredEvent();
 	_data = data;
 	_syncScope(time, task);
@@ -1980,6 +1982,14 @@ void KsTraceViewer::loadReorderedData(KsDataStore *data, const ReadingPosition &
 
 	restoreReadingPosition(data->rowOf(position.selected), data->rowOf(position.top),
 			       position.horizontal, position.clippedPixels, position.wideHorizontal);
+	const auto search = _searchAfterReorder;
+	_searchAfterReorder.reset();
+	_reorderingRows = false;
+	if (search == SearchStart::Paused)
+		_startSearch(_searchBackward, SearchStart::Paused);
+	else if (search == SearchStart::CountOnly)
+		_queueSearchRecount();
+	emit eventRowsReordered();
 }
 
 QPair<int, QString> KsTraceViewer::localFilters() const
@@ -2035,8 +2045,14 @@ bool KsTraceViewer::filterToAnalysis(size_t row, int cpu, int64_t first, int64_t
 KsTraceViewer::LocalFilterState KsTraceViewer::_localFilterState(bool followedSelection) const
 {
 	const auto [previousCpu, previousType] = localFilters();
-	return {previousCpu, streamFilter(), previousType, _capturedTime, _taskFilter, originalSelectedRow(),
-		_readingAnchor(), followedSelection};
+	return {previousCpu, streamFilter(), previousType, _capturedTime, _taskFilter, readingPosition(), followedSelection};
+}
+
+void KsTraceViewer::_clearFilterHistory()
+{
+	_beforeLinkedFilters.reset();
+	_beforeRowFilters.reset();
+	_beforeRevealFilters.reset();
 }
 
 void KsTraceViewer::_applyLinkedFilters(CapturedTime time, int cpu, int type, int stream, ssize_t selected,
@@ -2044,7 +2060,7 @@ void KsTraceViewer::_applyLinkedFilters(CapturedTime time, int cpu, int type, in
 {
 	const bool browse = time.source == CapturedTime::Source::Slice || time.source == CapturedTime::Source::TrackColumn;
 	auto previous = _localFilterState(!browse);
-	const auto anchor = previous.anchor;
+	const int horizontal = previous.reading.horizontal, wideHorizontal = previous.reading.wideHorizontal;
 	const bool filtersChanged = _setLocalFilterIndexes(cpu, type, stream);
 	const bool timeChanged = _syncScope(time, task);
 	const bool newScope = filtersChanged || timeChanged || !previous.time || previous.time->source != time.source;
@@ -2069,7 +2085,7 @@ void KsTraceViewer::_applyLinkedFilters(CapturedTime time, int cpu, int type, in
 			_view.doItemsLayout();
 			setTopRow(0);
 		}
-		_restoreReadingHorizontal(anchor);
+		_restoreReadingHorizontal(horizontal, wideHorizontal);
 		return;
 	}
 	if (filtersChanged || timeChanged)
@@ -2097,11 +2113,12 @@ void KsTraceViewer::_restoreFiltersBeforeLink()
 {
 	auto &history = _beforeRevealFilters ? _beforeRevealFilters :
 			_beforeRowFilters ? _beforeRowFilters : _beforeLinkedFilters;
-	if (!history)
+	if (!history || !_data)
 		return;
 	const auto previous = std::move(*history);
 	history.reset();
 	const auto selected = originalSelectedRow();
+	const auto restoredRow = _data->rowOf(previous.reading.selected);
 	const bool filtersChanged = _setLocalFilterIndexes(std::max(0, _cpuFilter.findData(previous.cpu)),
 							   _eventTypeFilter.indexesForNames(previous.eventType),
 							   std::max(0, _streamFilter.findData(previous.stream)));
@@ -2113,17 +2130,17 @@ void KsTraceViewer::_restoreFiltersBeforeLink()
 		_proxyModel.refreshVisibility(false);
 	else
 		_updateFilterFeedback();
-	if (previous.selected < 0) {
+	if (restoredRow < 0) {
 		_dismissFilteredEvent();
 		_view.clearSelection();
 	}
 	_layout.activate();
 	_view.setFocus(Qt::OtherFocusReason);
-	restoreReadingPosition(previous.selected, previous.anchor.originalTop,
-			       previous.anchor.horizontal, previous.anchor.clippedPixels, previous.anchor.wideHorizontal);
-	if (previous.followedSelection && previous.selected != selected) {
-		if (previous.selected >= 0)
-			emit eventBrowsed(previous.selected, false);
+	restoreReadingPosition(restoredRow, _data->rowOf(previous.reading.top), previous.reading.horizontal,
+			       previous.reading.clippedPixels, previous.reading.wideHorizontal);
+	if (previous.followedSelection && restoredRow != selected) {
+		if (restoredRow >= 0)
+			emit eventBrowsed(restoredRow, false);
 		else
 			emit eventSelectionCleared();
 	}
@@ -2153,15 +2170,15 @@ void KsTraceViewer::_restoreReadingTop(const EventReadingAnchor &anchor, int vis
 	}
 }
 
-void KsTraceViewer::_restoreReadingHorizontal(const EventReadingAnchor &anchor)
+void KsTraceViewer::_restoreReadingHorizontal(int horizontal, int wideHorizontal)
 {
-	const int wideOffset = anchor.wideHorizontal < 0 ? anchor.horizontal : anchor.wideHorizontal;
+	const int wideOffset = wideHorizontal < 0 ? horizontal : wideHorizontal;
 	if (!_wideColumnWidths) {
 		_view.horizontalScrollBar()->setValue(wideOffset);
 		return;
 	}
 	_wideEventScroll = std::max(0, wideOffset);
-	_view.horizontalScrollBar()->setValue(anchor.wideHorizontal >= 0 ? anchor.horizontal : 0);
+	_view.horizontalScrollBar()->setValue(wideHorizontal >= 0 ? horizontal : 0);
 }
 
 void KsTraceViewer::restoreReadingPosition(ssize_t selected, ssize_t top, int horizontal, int clippedPixels, int wideHorizontal)
@@ -2181,7 +2198,7 @@ void KsTraceViewer::restoreReadingPosition(ssize_t selected, ssize_t top, int ho
 	}
 	const EventReadingAnchor anchor{originalTop, clippedPixels, horizontal, wideHorizontal};
 	_restoreReadingTop(anchor, visibleTop);
-	_restoreReadingHorizontal(anchor);
+	_restoreReadingHorizontal(horizontal, wideHorizontal);
 }
 
 /** Connect the QTableView widget and the State machine of the Dual marker. */
@@ -2219,6 +2236,8 @@ void KsTraceViewer::setMarkerSM(KsDualMarkerSM *m)
 /** Reset (empty) the table. */
 void KsTraceViewer::reset()
 {
+	_reorderingRows = false;
+	_searchAfterReorder.reset();
 	_syncScope();
 	_timeFilterButton.setEnabled(false);
 	_syncTimeFollowButton();
@@ -2227,13 +2246,26 @@ void KsTraceViewer::reset()
 	_resizeToContents();
 }
 
+void KsTraceViewer::prepareRowReorder()
+{
+	_searchAfterReorder.reset();
+	if (!_searchQuery.isHidden()) {
+		const auto state = _searchFSM.getState();
+		if (state == search_state_t::Paused_s)
+			_searchAfterReorder = SearchStart::Paused;
+		else if (_liveSearchPending || state == search_state_t::InProgress_s || state == search_state_t::Done_s)
+			_searchAfterReorder = SearchStart::CountOnly;
+	}
+	_reorderingRows = true;
+	resetRows();
+}
+
 void KsTraceViewer::resetRows()
 {
 	_invalidateCpuChoices();
 	_invalidateEventTypeCounts();
-	_beforeLinkedFilters.reset();
-	_beforeRowFilters.reset();
-	_beforeRevealFilters.reset();
+	if (!_reorderingRows)
+		_clearFilterHistory();
 	_dismissFilteredEvent();
 	_searchReset();
 	_restoreEventColumns();
@@ -2542,7 +2574,7 @@ void KsTraceViewer::_refreshVisibility(bool nativeChanged, ssize_t selected, Vis
 	} else if (selected >= 0) {
 		showRow(selected, true);
 	}
-	_restoreReadingHorizontal(wanted);
+	_restoreReadingHorizontal(wanted.horizontal, wanted.wideHorizontal);
 	if (keepLiveContext && wanted.originalTop >= 0) {
 		const int inset = _view.verticalScrollMode() == QAbstractItemView::ScrollPerPixel ? wanted.clippedPixels : 0;
 		if (!wantedIsVisible || _view.rowViewportPosition(wantedTop) != -inset)
@@ -2550,14 +2582,10 @@ void KsTraceViewer::_refreshVisibility(bool nativeChanged, ssize_t selected, Vis
 	}
 	if (refreshSearch) {
 		_liveSearchResults = std::move(reusableSearch);
-		if (keepPaused) {
+		if (keepPaused)
 			_startSearch(_searchBackward, SearchStart::Paused);
-		} else if (!isVisible() || !_showCachedLiveSearch()) {
-			_liveSearchPending = true;
-			_searchFSM.setResultText(tr("Updating…"));
-			if (isVisible())
-				_liveSearchRefresh.start();
-		}
+		else if (!isVisible() || !_showCachedLiveSearch())
+			_queueSearchRecount();
 	}
 	if (timeOnly)
 		_view.finishTimelineHoverUpdate(slid);
@@ -2573,9 +2601,8 @@ void KsTraceViewer::_populateLocalFilters(const KsDataStore *data, int cpu, cons
 	_matchingTaskCatalog.reset();
 	++_taskCatalogRevision;
 	_taskFilterButton.setVisible(data && data->size() > 0 && !(_capturedTime && _capturedTime->task));
-	_beforeLinkedFilters.reset();
-	_beforeRowFilters.reset();
-	_beforeRevealFilters.reset();
+	if (!_reorderingRows)
+		_clearFilterHistory();
 	const QSignalBlocker blockCpu(&_cpuFilter), blockEvent(&_eventTypeFilter), blockStream(&_streamFilter);
 	_streamFilter.clear();
 	_streamFilter.addItem(tr("All streams"), -1);
@@ -2980,9 +3007,7 @@ void KsTraceViewer::_applyLocalFilterIndexes(int cpu, int type, ssize_t selected
 	bool timeChanged = false;
 	const bool discardedScope = update == TimeUpdate::Clear && _hasFilterHistory();
 	if (update == TimeUpdate::Clear) {
-		_beforeLinkedFilters.reset();
-		_beforeRowFilters.reset();
-		_beforeRevealFilters.reset();
+		_clearFilterHistory();
 		timeChanged = _syncScope();
 	} else if (update == TimeUpdate::RevealOutsideScope) {
 		const auto task = selected >= 0 && _proxyModel.acceptsTask(*_data->rows()[selected]) ? _taskFilter : std::nullopt;
@@ -3787,6 +3812,14 @@ void KsTraceViewer::_focusSearch()
 	_searchFSM._searchLineEdit.setFocus(Qt::ShortcutFocusReason);
 }
 
+void KsTraceViewer::_queueSearchRecount()
+{
+	_liveSearchPending = true;
+	_searchFSM.setResultText(tr("Updating…"));
+	if (isVisible())
+		_liveSearchRefresh.start();
+}
+
 void KsTraceViewer::_startSearch(bool backward, SearchStart mode)
 {
 	if (mode == SearchStart::SelectMatch && _timelineWindowRefresh.isActive())
@@ -4370,7 +4403,7 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 	dialog->setObjectName(QStringLiteral("trace-event-fields-dialog"));
 	dialog->setWindowTitle(tr("Recorded event fields"));
 	connect(&_proxyModel, &QAbstractItemModel::modelAboutToBeReset, dialog, [this, dialog] {
-		if (!_refreshingTimelineRows)
+		if (!_refreshingTimelineRows && !_reorderingRows)
 			dialog->reject();
 	});
 	const QPointer<QWidget> focusBefore(window()->focusWidget());
@@ -4465,6 +4498,7 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 	copyEvent->setObjectName(QStringLiteral("trace-event-fields-copy-event"));
 	copyEvent->setAutoDefault(false);
 	struct ReadingEvent {
+		const kshark_entry *entry = nullptr;
 		int row = -1;
 		int previousRow = -1;
 		int nextRow = -1;
@@ -4519,25 +4553,39 @@ void KsTraceViewer::_readEventFields(ssize_t row, std::optional<EventFieldsReadi
 	const auto showEvent = [this, dialog, reading, heading, summary, printedFields, body, findBar, updateNeighbors](int originalRow) {
 		if (originalRow < 0)
 			return;
+		const auto *entry = _data->rows()[originalRow];
+		const bool sameEvent = entry == reading->entry;
 		reading->row = originalRow;
+		reading->entry = entry;
 		dialog->setProperty(eventFieldsRevision, dialog->property(eventFieldsRevision).toULongLong() + 1);
 		showEventFieldsInspectionStatus(dialog, {});
 		QString payload;
 		const auto metadata = _eventFields(originalRow, &payload);
 		const auto title = tr("Event #%1").arg(originalRow);
-		reading->timestamp = KsUtils::timelineTimestamp(_model.entry(originalRow).ts);
+		reading->timestamp = KsUtils::timelineTimestamp(entry->ts);
 		reading->fields = QStringList{title} + metadata;
 		if (!payload.isEmpty())
 			reading->fields << QStringLiteral("Info: %1").arg(payload);
 		heading->setText(title);
 		summary->setText(metadata.join(QStringLiteral("  ·  ")));
-		const auto fields = printedSchedulingFields(_data->rows()[originalRow]);
-		printedFields->setText(fields.join(QStringLiteral("  ·  ")));
-		printedFields->setVisible(!fields.isEmpty());
-		body->setPlainText(payload);
-		findBar->documentChanged();
+		if (!sameEvent) {
+			const auto fields = printedSchedulingFields(entry);
+			printedFields->setText(fields.join(QStringLiteral("  ·  ")));
+			printedFields->setVisible(!fields.isEmpty());
+			body->setPlainText(payload);
+			findBar->documentChanged();
+		}
 		updateNeighbors();
 	};
+	connect(this, &KsTraceViewer::eventRowsReordered, dialog, [this, dialog, reading, showEvent] {
+		if (!dialog->isVisible())
+			return;
+		const auto row = _data->rowOf(reading->entry);
+		if (row < 0)
+			dialog->reject();
+		else
+			showEvent(row);
+	});
 	const auto stepEvent = [this, reading, showEvent](bool forward) {
 		if (_timelineWindowRefresh.isActive())
 			_refreshTimelineWindow();

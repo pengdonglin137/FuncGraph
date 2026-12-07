@@ -579,6 +579,8 @@ In the recorded fields reader, **Filter Events** uses the displayed event even a
 
 **只清除一项筛选：** 点 **Clear filters** 或 **Undo scope** 旁的箭头，选择当前启用的来源、CPU、事件类型、时间或任务。清除时间保留任务，清除任务保留时间范围；其余筛选、原生过滤和时间轴不变。逐项清除不会丢弃已有的 **Undo scope** 返回点。 / Open the arrow next to **Clear filters** or **Undo scope** to remove one active filter. Clearing time keeps the task, and clearing the task keeps the interval. Other filters, native visibility, the timeline and any existing **Undo scope** point stay in place.
 
+追加记录或调整时钟偏移后，**Undo reveal**、**Undo filter** 和 **Undo scope** 仍可按原顺序使用。撤销时按原始事件恢复选中项和阅读位置，而不是按重排前的行号。打开另一份记录会清除旧的撤销历史。 / Appending a recording or changing a clock offset keeps the existing **Undo reveal**, **Undo filter**, and **Undo scope** steps. Undo restores selection and reading position by original event, not by the old row number. Opening a replacement trace clears the old undo history.
+
 也可以右击一条事件，选择 **Filter Events → Start range at this event…** 或 **End range at this event…**，把所点事件的时间填到起点或终点，不用复制时间戳。已有范围的另一端会保留，焦点移到那一栏。点 **Filter** 才应用；取消不改变筛选。
 
 To use a row's timestamp without copying it, right-click the event and choose **Filter Events → Start range at this event…** or **End range at this event…**. The other endpoint of an existing range stays unchanged and receives focus. Select **Filter** to apply; cancel to leave the current filters in place.
@@ -653,6 +655,8 @@ The `#` column keeps the original row number after filtering. Choose **# → ful
 
 Search jumps to a confirmed match without waiting for the whole scan. Use **Prev** / **Next** to step through confirmed matches, including while paused. The count ends in `…` until the scan finishes; only then do **Prev** / **Next** wrap. Selecting another event before the scan finishes keeps your new reading position. / 找到可确认的匹配就会定位，无需等整次扫描结束。扫描或暂停时，**Prev** / **Next** 可浏览已确认的匹配；计数末尾的 `…` 表示尚未扫完，扫完才会首尾循环。扫描期间手动选中另一条事件，完成后不会跳走。
 
+追加记录或调整时钟偏移后，展开的 **Events** 查找会更新已提交查询的结果，不跳走当前选中项。暂停的查询仍需手动继续；只输入、未提交的关键词不会自动运行。 / After appending a recording or changing a clock offset, the open **Events** search refreshes submitted results without moving the selection. Paused searches stay paused, and unsubmitted edits do not run automatically.
+
 Press `Ctrl+C` with the Events table focused to copy the selected event, or right-click any row and choose **Copy event**. The same button is available in a hidden event preview. The clipboard includes the original row number, nanosecond timestamp, stream ID, and display fields, including the full `Info` text. Copying does not change the selection, filters, viewport, or A/B. **Events** 表格聚焦时按 `Ctrl+C` 复制选中事件，也可右击目标行选择 **Copy event**。隐藏事件预览同样提供复制按钮。剪贴板包含原始行号、纳秒时间戳、流 ID 和包括完整 `Info` 在内的显示字段，不改变选择、筛选、视口或 A/B。
 
 Double-click an Events row to read its full `Info` and metadata. Selecting a row no longer changes its height. You can also right-click and choose **Read event fields…**, or press `Shift+Enter` with the table focused. `Shift+F10` or `Menu` opens the action menu for the selected row, regardless of the pointer position. For a hidden event, click **Fields…** on its preview. The window wraps the complete text and can copy the event or its exact timestamp. Press `Esc` to return to the table.
@@ -664,6 +668,8 @@ Double-click an Events row to read its full `Info` and metadata. Selecting a row
 窗口较窄时，底部的复制和关闭按钮会分行显示。**Find in Info** 中按 `Enter` 只跳到下一处匹配，不会关闭窗口。 / In narrow windows, the copy and close controls can use separate rows. In **Find in Info**, `Enter` moves to the next match without closing the reader.
 
 **Events** 跟随时间轴时，时间窗更新不会关闭字段窗口。正在阅读的事件即使移出视口也会保留，只有 **Previous event** / **Next event** 会按最新列表更新；空列表暂时禁用这两个按钮。 / In live Events, changes to the time window keep the displayed event and your reading position. **Previous event** / **Next event** use the latest list and are disabled when it is empty.
+
+追加记录或调整时钟偏移导致事件重新排序时，已打开的字段窗口仍显示原始事件，即使它与 **Events** 的选中项不同。查找、文本选区和滚动位置不变，原始行号和时间戳会更新。打开另一份记录则关闭旧窗口。 / If appending a recording or changing a clock offset reorders events, an open fields reader keeps its own event, which may differ from the **Events** selection. Search, text selection, and scroll position stay in place while the row number and timestamp update. Opening a replacement trace closes the old reader.
 
 `Info` 放不下时，鼠标悬停可预览，不改变选中行、时间范围或 A/B。滚动或更新列表会收起旧预览。特别长的字段在表格里只显示开头；双击可读完整原文，搜索和复制仍使用完整内容。 / Hover over clipped `Info` to preview it without moving the selection, visible range, or A/B. Scrolling or updating the list dismisses the old preview. The table shows only the beginning of unusually long fields; double-click to read the full payload. Search and copy still use the full text.
 
@@ -738,6 +744,8 @@ Opening an original event from a slice menu or **Selection Details** focuses the
 In the **Events** table, select a supported event and press `Enter` or click **Inspect** to focus its call or wait details. For `sched_switch`, choose the switch-out or switch-in task. While **Back to Events** is available, click it or press `Alt+←` to return to the exact original row (or its preview if filtered out). The shortcut works even after following a **Find** result or focusing the timeline. Returning leaves the search settings, timeline view, and A/B unchanged.
 
 在 **Events** 表格选中支持的事件后，按 `Enter` 或点 **Inspect**，即可查看调用或等待详情。对 `sched_switch`，可选择切出或切入的任务。只要 **Back to Events** 可用，就可以点击它或按 `Alt+←` 返回原来的事件行；如果该行已被筛选隐藏，则显示预览。即使刚从 **Find** 跳到结果，或焦点已移到时间轴，快捷键仍可用。返回时不改变搜索条件、时间轴视图或 A/B。
+
+追加记录或调整时钟偏移后，**Back to Events** 和 **Back to event fields** 仍按原始事件返回，不使用重排前的行号。返回时恢复原来的表格位置；返回字段窗口还会恢复查找和选区。 / After appending a recording or changing a clock offset, **Back to Events** and **Back to event fields** return to the original event, not its old row number. They restore your reading position, including search and text selection in the fields window.
 
 首次展开任务时分批建立索引。切回任务会恢复该任务的 CPU、深度、时间轴纵向位置、上次检查的函数或等待段，以及当时打开的详情子页。**Call Stack** 也会回到上次的页码和滚动位置，打开时才加载。不会改动水平时间范围、原始事件选中行、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看状态仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 

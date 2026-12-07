@@ -2,14 +2,17 @@
 #include "libkshark-tepdata.h"
 #include "libkshark-text.h"
 
+#include <QAbstractProxyModel>
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QErrorMessage>
 #include <QFile>
+#include <QHeaderView>
 #include <QHelpEvent>
 #include <QImage>
 #include <QKeyEvent>
@@ -773,8 +776,13 @@ done
         checkClock(remoteRequest, QStringLiteral("local"), localWarning, false);
         checkClock(monoClock, QStringLiteral("mono"), {}, false);
         checkClock(mixedClocks, QStringLiteral("conflicting headers"), QStringLiteral("Conflicting trace clock headers"), true);
+        auto waitWithInfo = migratedWait;
+        waitWithInfo.insert(waitWithInfo.indexOf("  41.100009"),
+            "  41.100008 | 3) worker-8 | ...1. | |  /* tracing_mark_write: search-needle " +
+            QByteArray("wrapped payload ").repeated(240) + "search-needle */\n");
+        const auto localClockWithInfo = sample(directory, "per CPU clock with long Info.txt", "# fgcapture: clock=local\n" + waitWithInfo);
         window.loadDataFile(monoClock);
-        window.appendDataFile(localClock);
+        window.appendDataFile(localClockWithInfo);
         const auto findMarkerRow = [&](int streamId, int64_t time) -> ssize_t {
             for (ssize_t row = 0; row < store->size(); ++row)
                 if (store->rows()[row]->stream_id == streamId && store->rows()[row]->ts == time)
@@ -802,7 +810,62 @@ done
         const auto *eventB = store->rows()[localSwitchOut];
         const auto *readingEvent = store->rows()[localSwitchIn];
         viewer->showAllEventTimes();
+        const auto fieldsRow = findMarkerRow(1, 41100008000);
+        require(fieldsRow > localSwitchIn, "missing long Info in the clock offset fixture");
+        const auto *fieldsEvent = store->rows()[fieldsRow];
+        window.showTraceDetailsTab(viewer);
+        auto *searchToggle = viewer->findChild<QToolButton *>(QStringLiteral("trace-event-search-toggle"));
+        auto *search = viewer->findChild<QLineEdit *>(QStringLiteral("trace-event-search-query"));
+        auto *searchCount = viewer->findChild<QLabel *>(QStringLiteral("trace-event-search-count"));
+        auto *pause = viewer->findChild<QPushButton *>(QStringLiteral("trace-event-search-pause"));
+        auto *resume = viewer->findChild<QPushButton *>(QStringLiteral("trace-event-search-resume"));
+        require(searchToggle && search && searchCount && pause && resume, "missing Events search controls for reorder test");
+        auto browseOptions = viewer->browseOptions();
+        browseOptions.searchColumn = QStringLiteral("Time Stamp");
+        browseOptions.matchMode = 1;
+        browseOptions.searchOpen = true;
+        viewer->restoreBrowseOptions(browseOptions);
+        search->setText(QStringLiteral("41.100001000"));
+        require(QMetaObject::invokeMethod(search, "returnPressed") && searchCount->text().endsWith(QStringLiteral(" / 2")),
+                "the two-stream fixture did not find both switch-out events");
+        window.selectTraceRow(fieldsRow);
+        auto *eventTable = viewer->eventTable();
+        emit eventTable->doubleClicked(eventTable->currentIndex());
+        QPointer<QDialog> reader = viewer->findChild<QDialog *>(QStringLiteral("trace-event-fields-dialog"));
+        require(reader && reader->isVisible(), "could not open Event Fields before reordering");
         window.selectTraceRow(localSwitchIn);
+        auto *findInfo = reader->findChild<QToolButton *>(QStringLiteral("trace-event-fields-find"));
+        auto *query = reader->findChild<QLineEdit *>(QStringLiteral("trace-event-info-query"));
+        auto *matchNext = reader->findChild<QToolButton *>(QStringLiteral("trace-event-info-find-next"));
+        auto *body = reader->findChild<QPlainTextEdit *>(QStringLiteral("trace-event-fields-info"));
+        auto *heading = reader->findChild<QLabel *>(QStringLiteral("trace-event-fields-title"));
+        auto *metadata = reader->findChild<QLabel *>(QStringLiteral("trace-event-fields-metadata"));
+        auto *copyTime = reader->findChild<QPushButton *>(QStringLiteral("trace-event-fields-copy-time"));
+        auto *prevFields = reader->findChild<QPushButton *>(QStringLiteral("trace-event-fields-previous"));
+        require(findInfo && query && matchNext && body && heading && metadata && copyTime && prevFields,
+                "missing controls for the Event Fields reorder test");
+        findInfo->click();
+        const auto needle = QStringLiteral("search-needle");
+        query->setText(needle);
+        matchNext->click();
+        QApplication::processEvents();
+        const auto payload = body->toPlainText();
+        const auto savedFields = viewer->eventFieldsReading(reader);
+        require(savedFields && savedFields->vertical > 0 && body->textCursor().selectionStart() == payload.lastIndexOf(needle) &&
+                body->textCursor().selectedText() == needle, "long Info fixture did not establish a scrolled search match");
+        const auto checkReader = [&](const QString &time) {
+            require(reader && reader->isVisible(), "reordering the trace closed Event Fields");
+            const auto row = store->rowOf(fieldsEvent);
+            require(row >= 0 && heading->text() == QStringLiteral("Event #%1").arg(row) &&
+                    metadata->text().contains(QStringLiteral("Timestamp: %1 ns").arg(fieldsEvent->ts)) && body->toPlainText() == payload,
+                    "Event Fields did not follow its own original event or refresh its metadata");
+            const auto current = viewer->eventFieldsReading(reader);
+            require(current && current->infoQuery == needle && current->infoFindOpen &&
+                    current->anchor == savedFields->anchor && current->position == savedFields->position && current->vertical == savedFields->vertical,
+                    "reordering lost the search, text selection or scroll position in Event Fields");
+            copyTime->click();
+            require(QApplication::clipboard()->text() == time, "Event Fields copied the wrong timestamp after reordering");
+        };
         auto *offsetStore = window.findChild<KsDataStore *>();
         require(offsetStore == store, "missing data store for A/B offset test");
         offsetStore->setClockOffset(1, 1000000000);
@@ -813,16 +876,130 @@ done
         waitFor([&] { return markerB->text() == QStringLiteral("42.100001000"); }, "clock offset did not refresh the marked timestamp");
         require(markerA->text() == QStringLiteral("41.100001000"), "clock offset changed the other stream's timestamp");
         checkMarkerDelta(QStringLiteral("1.000000000"), true, true);
+        require(store->rowOf(fieldsEvent) > fieldsRow, "clock offset did not move the event displayed by Event Fields");
+        checkReader(QStringLiteral("42.100008000"));
+        waitFor([&] { return searchCount->text() == QStringLiteral("1 found"); }, "clock offset did not refresh the active timestamp search");
+        require(viewer->originalSelectedRow() == store->rowOf(readingEvent), "refreshing timestamp search moved the Events selection");
         offsetStore->setClockOffset(1, 0);
         waitFor([&] { return markerB->text() == QStringLiteral("41.100001000"); }, "reversing a clock offset did not restore the timestamp");
         require(window.traceMarkers()->markerAPos() == store->rowOf(eventA) && window.traceMarkers()->markerBPos() == store->rowOf(eventB) &&
                 viewer->originalSelectedRow() == store->rowOf(readingEvent), "reversing the offset confused equal timestamps");
         checkMarkerDelta(QStringLiteral("0.000000000"), true, true);
+        checkReader(QStringLiteral("41.100008000"));
+        waitFor([&] { return searchCount->text() == QStringLiteral("2 found"); }, "reversing the offset left stale timestamp search results");
+        const auto beforeAppend = store->rowOf(fieldsEvent);
+        window.appendDataFile(monoClock);
+        require(store->rowOf(fieldsEvent) > beforeAppend && viewer->originalSelectedRow() == store->rowOf(readingEvent) &&
+                window.traceMarkers()->markerAPos() == store->rowOf(eventA) && window.traceMarkers()->markerBPos() == store->rowOf(eventB),
+                "appending a stream did not preserve the independent Events selection or markers");
+        checkReader(QStringLiteral("41.100008000"));
+        waitFor([&] { return searchCount->text() == QStringLiteral("3 found"); }, "append did not include new events in the timestamp search");
+        const auto previousFields = store->rowOf(fieldsEvent) - 1;
+        prevFields->click();
+        require(heading->text() == QStringLiteral("Event #%1").arg(previousFields) &&
+                viewer->originalSelectedRow() == store->rowOf(readingEvent),
+                "reader navigation after append did not use the reordered Events list");
         window.markEntry(nullptr, DualMarkerState::B);
         require(window.traceMarkers()->markerAPos() == store->rowOf(eventA) && window.traceMarkers()->markerBPos() < 0 &&
                 markerB->text().isEmpty() && markerDelta->text().isEmpty() && markerDelta->toolTip().isEmpty(),
                 "clearing an event-linked marker left stale time or clock readouts");
         qInfo("PASS A/B clock provenance: exact endpoints, signed raw differences, and unverified cross-CPU or cross-stream deltas");
+        window.loadDataFile(monoClock);
+        require(!reader || !reader->isVisible(), "opening a replacement trace kept the old Event Fields reader open");
+        qInfo("PASS Event Fields: independent event, timestamp, search match, scroll and navigation through clock offset and append");
+        viewer->showAllEventTimes();
+        browseOptions.searchColumn = QStringLiteral("Info");
+        browseOptions.matchMode = 0;
+        viewer->restoreBrowseOptions(browseOptions);
+        const auto *searchSelection = store->rows()[0];
+        window.selectTraceRow(0);
+        search->setText(QStringLiteral("target_cpu"));
+        window.appendDataFile(monoClock);
+        QTest::qWait(120);
+        require(search->text() == QStringLiteral("target_cpu") && searchCount->text().isEmpty() && !pause->isVisible(),
+                "append unexpectedly ran an unsubmitted Events search");
+        require(QMetaObject::invokeMethod(search, "returnPressed") && pause->isVisible(), "the Info query did not start a search");
+        pause->click();
+        require(resume->isVisible(), "the Info search did not pause before reordering");
+        offsetStore->setClockOffset(0, 1000000000);
+        require(resume->isVisible() && searchCount->text() == QStringLiteral("Paused") &&
+                viewer->originalSelectedRow() == store->rowOf(searchSelection), "clock offset lost the paused Events search or its selection");
+        resume->click();
+        waitFor([&] { return searchCount->text() == QStringLiteral("4 found"); }, "resuming did not count the reordered Info matches");
+        require(viewer->originalSelectedRow() == store->rowOf(searchSelection), "resuming after reordering selected a different event");
+        qInfo("PASS Events search: exact counts after offset and append, unsubmitted queries and paused search without changing selection");
+        search->clear();
+        searchToggle->click();
+        auto *undo = viewer->findChild<QToolButton *>(QStringLiteral("trace-events-undo-scope"));
+        auto *reveal = viewer->findChild<QPushButton *>(QStringLiteral("trace-filtered-event-reveal"));
+        auto *previewTitle = viewer->findChild<QLabel *>(QStringLiteral("trace-filtered-event-title"));
+        auto *previewInfo = viewer->findChild<QLineEdit *>(QStringLiteral("trace-filtered-event-fields"));
+        auto *proxy = qobject_cast<QAbstractProxyModel *>(eventTable->model());
+        const auto rowFilter = findMarkerRow(0, 42100004000);
+        const auto hiddenRow = findMarkerRow(0, 42100001000);
+        const auto scopeRow = findMarkerRow(0, 42100009000);
+        require(undo && reveal && previewTitle && previewInfo && proxy && rowFilter >= 0 && hiddenRow >= 0 && scopeRow >= 0,
+                "missing controls or rows for layered filter undo");
+        const auto *hidden = store->rows()[hiddenRow];
+        const auto *scopeSelection = store->rows()[scopeRow];
+        const QPair<int64_t, int64_t> scopeRange{41100000000, 42100009000};
+        const int tableMaxHeight = eventTable->maximumHeight();
+        eventTable->setMaximumHeight(eventTable->horizontalHeader()->height() + 3 * eventTable->verticalHeader()->defaultSectionSize());
+        QApplication::processEvents();
+        window.markEntry(hidden, DualMarkerState::A);
+        const auto originalTop = store->rowOf(searchSelection);
+        viewer->restoreReadingPosition(originalTop, originalTop, 0);
+        require(viewer->readingPosition().top == searchSelection, "the filter undo fixture did not establish a scrolled reading position");
+        viewer->filterToTimelineWindow(scopeRange.first, scopeRange.second);
+        require(undo->isVisible() && undo->text() == QStringLiteral("Undo scope"), "capturing time did not create an undo point");
+        window.selectTraceRow(scopeRow);
+        const auto filterIndex = proxy->mapFromSource(proxy->sourceModel()->index(rowFilter, eventTable->columnAt(1)));
+        require(filterIndex.isValid(), "the scoped table did not contain the row used for filtering");
+        eventTable->scrollTo(filterIndex, QAbstractItemView::EnsureVisible);
+        QTimer::singleShot(0, eventTable, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            auto *action = menu ? menu->findChild<QAction *>(QStringLiteral("trace-event-filter-this-cpu-and-type")) : nullptr;
+            require(action && action->isEnabled(), "could not filter Events to the selected CPU and event type");
+            action->trigger();
+            menu->close();
+        });
+        eventTable->customContextMenuRequested(eventTable->visualRect(filterIndex).center());
+        const auto filtered = viewer->localFilters();
+        require(filtered.first == 3 && filtered.second.endsWith(QStringLiteral("sched_wakeup")) &&
+                undo->text() == QStringLiteral("Undo filter"), "filtering did not create a second undo point");
+        viewer->revealRow(hiddenRow);
+        require(reveal->isVisible() && viewer->selectedRow() < 0 && viewer->originalSelectedRow() == hiddenRow,
+                "the excluded event did not open a preview before revealing it");
+        reveal->click();
+        require(undo->text() == QStringLiteral("Undo reveal") && viewer->selectedRow() == hiddenRow,
+                "revealing the hidden event did not create a third undo point");
+        window.appendDataFile(monoClock);
+        require(undo->isVisible() && undo->text() == QStringLiteral("Undo reveal"), "append discarded the Events filter undo history");
+        offsetStore->setClockOffset(0, 0);
+        const auto reorderedHidden = store->rowOf(hidden);
+        require(reorderedHidden != hiddenRow && viewer->selectedRow() == reorderedHidden && undo->text() == QStringLiteral("Undo reveal"),
+                "clock offset discarded the Events filter history or selected a different event");
+        undo->click();
+        require(undo->text() == QStringLiteral("Undo filter") && viewer->localFilters() == filtered && viewer->selectedRow() < 0 &&
+                viewer->originalSelectedRow() == reorderedHidden && reveal->isVisible() &&
+                previewTitle->text().startsWith(QStringLiteral("Event #%1 is hidden").arg(reorderedHidden)) &&
+                previewInfo->text().contains(QStringLiteral("Timestamp: 41100001000 ns")),
+                "Undo reveal restored stale row data instead of the original hidden event");
+        undo->click();
+        require(undo->text() == QStringLiteral("Undo scope") && viewer->localFilters() == qMakePair(-1, QString()) &&
+                viewer->capturedTimeFilter() && viewer->capturedTimeFilter()->range == scopeRange &&
+                viewer->selectedRow() == store->rowOf(scopeSelection), "Undo filter did not restore its earlier scope and original event");
+        undo->click();
+        require(!undo->isVisible() && !viewer->capturedTimeFilter() && viewer->selectedRow() == store->rowOf(searchSelection) &&
+                window.traceMarkers()->markerAPos() == reorderedHidden, "Undo scope lost the earlier event or changed the marker");
+        require(store->rowOf(searchSelection) != originalTop && viewer->readingPosition().top == searchSelection,
+                "Undo scope did not restore the relocated top event");
+        eventTable->setMaximumHeight(tableMaxHeight);
+        viewer->filterToTimelineWindow(scopeRange.first, scopeRange.second);
+        require(undo->isVisible(), "the replacement-trace check needs an undo point");
+        window.loadDataFile(monoClock);
+        require(!undo->isVisible(), "opening another trace kept a stale filter undo point");
+        qInfo("PASS Events undo after reordering: reveal, row filter, time scope, original events and scroll; replacement clears history");
         const auto positionOnWaitLane = [&](int64_t time) {
             graph->grabFramebuffer();
             const auto plot = graph->taskExtensionRect();
@@ -1413,6 +1590,88 @@ done
                 "the leaf-only context included an event at the estimated end");
     }
     qInfo("PASS Events opens a leaf-only text context in Selection Details or Call Tree without a recorded return");
+
+#ifdef KS_HAS_EVENT_FIELDS_RETURN
+    for (const bool fromFields : {false, true}) {
+        window.loadDataFile(contextTail);
+        window.showTraceDetailsTab(viewer);
+        viewer->showAllEventTimes();
+        constexpr ssize_t eventRow = 3, topRow = 2;
+        const auto *event = store->rows()[eventRow];
+        const auto *top = store->rows()[topRow];
+        const auto *marker = store->rows()[1];
+        auto *table = viewer->eventTable();
+        auto *back = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+        auto *clock = window.findChild<KsDataStore *>();
+        require(back && clock == store, "missing details return or clock controls");
+        const int tableMaxHeight = table->maximumHeight();
+        table->setMaximumHeight(table->horizontalHeader()->height() + 3 * table->verticalHeader()->defaultSectionSize());
+        QApplication::processEvents();
+        window.markEntry(marker, DualMarkerState::A);
+        viewer->restoreReadingPosition(eventRow, topRow, 0);
+        require(viewer->readingPosition().top == top, "could not establish a scrolled Events return position");
+        QPointer<QDialog> reader;
+        QMenu actions;
+        if (fromFields) {
+            emit table->doubleClicked(table->currentIndex());
+            reader = viewer->findChild<QDialog *>(QStringLiteral("trace-event-fields-dialog"));
+            require(reader && reader->isVisible(), "could not open the originating Event Fields window");
+            auto *find = reader->findChild<QToolButton *>(QStringLiteral("trace-event-fields-find"));
+            auto *query = reader->findChild<QLineEdit *>(QStringLiteral("trace-event-info-query"));
+            require(find && query, "missing original Event Fields search controls");
+            find->click();
+            query->setText(QStringLiteral("peer"));
+            viewer->prepareEventFieldsInspectionMenu(&actions, eventRow, reader);
+        } else {
+            viewer->prepareEventContextMenu(&actions, eventRow);
+        }
+        const auto savedFields = viewer->eventFieldsReading(reader);
+        auto *inspect = actions.findChild<QAction *>(QStringLiteral("funcgraph-inspect-context"));
+        require(inspect && inspect->isEnabled(), "missing enclosing-call action before reorder");
+        inspect->trigger();
+        const auto backLabel = fromFields ? QStringLiteral("Back to event fields") : QStringLiteral("Back to Events");
+        waitFor([&] { return contextTitle->isVisible() && back->isVisible() && back->accessibleName() == backLabel; },
+                "the inspected call did not offer to return to its original event");
+        window.appendDataFile(contextTail);
+        require(back->isVisible() && back->accessibleName() == backLabel, "append discarded the return to the original event");
+        clock->setClockOffset(0, 1000000000);
+        require(back->isVisible() && back->accessibleName() == backLabel && store->rowOf(event) != eventRow,
+                "clock offset discarded the return or did not reorder the original event");
+        viewer->restoreReadingPosition(0, 0, 0);
+        const auto *histogram = graph->model()->histo();
+        const auto timeline = std::make_pair(histogram->min, histogram->max);
+        back->click();
+        require(viewer->isVisible() && viewer->selectedRow() == store->rowOf(event) &&
+                viewer->readingPosition().top == top && !back->isVisible() &&
+                window.traceMarkers()->markerAPos() == store->rowOf(marker) && std::make_pair(histogram->min, histogram->max) == timeline,
+                "returning after reorder lost the original Events row, scroll position, marker or viewport");
+        if (fromFields) {
+            auto *restored = QApplication::activeModalWidget();
+            auto *heading = restored ? restored->findChild<QLabel *>(QStringLiteral("trace-event-fields-title")) : nullptr;
+            auto *summary = restored ? restored->findChild<QLabel *>(QStringLiteral("trace-event-fields-metadata")) : nullptr;
+            const auto reading = viewer->eventFieldsReading(qobject_cast<QDialog *>(restored));
+            require(heading && summary && reading && savedFields && heading->text() == QStringLiteral("Event #%1").arg(store->rowOf(event)) &&
+                    summary->text().contains(QStringLiteral("Timestamp: 48000009000 ns")) && reading->infoQuery == savedFields->infoQuery &&
+                    reading->infoFindOpen && reading->anchor == savedFields->anchor && reading->position == savedFields->position,
+                    "Back to event fields did not restore the relocated event and its find selection");
+            restored->close();
+        }
+        table->setMaximumHeight(tableMaxHeight);
+        QMenu reloadActions;
+        viewer->prepareEventContextMenu(&reloadActions, store->rowOf(event));
+        auto *inspectBeforeReload = reloadActions.findChild<QAction *>(QStringLiteral("funcgraph-inspect-context"));
+        require(inspectBeforeReload && inspectBeforeReload->isEnabled(), "could not open a return path before replacing rows");
+        inspectBeforeReload->trigger();
+        waitFor([&] { return back->isVisible() && back->accessibleName() == QStringLiteral("Back to Events"); },
+                "the row replacement check did not establish a return path");
+        if (fromFields)
+            clock->reload();
+        else
+            window.loadDataFile(leafOnlyContext);
+        require(!back->isVisible(), "replacing the rows left a stale Events return path");
+    }
+    qInfo("PASS Details return after reorder: original Events selection, scroll and Event Fields; replacement clears the path");
+#endif
 
     const QByteArray wakeContextRows =
         "  49.000000 | 2) sleeper-190 | ...1. |         |  /* sched_switch: prev_comm=sleeper prev_pid=190 prev_prio=120 prev_state=S ==> next_comm=waker next_pid=191 next_prio=120 */\n"
