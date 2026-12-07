@@ -1069,14 +1069,14 @@ bool KsGLWidget::handleTimelineWheel(const QWheelEvent *event, bool blocked)
 	return true;
 }
 
-int KsGLWidget::_zoomBinAt(const QPoint &globalPos)
+int KsGLWidget::_zoomBinAt(const QPoint &globalPos, bool clampToPlot)
 {
 	const auto *histo = _model.histo();
 	const int bins = histo->n_bins;
 	const int bin = mapFromGlobal(globalPos).x() - _bin0Offset();
-	if (bins <= 0 || !histo->data_size || histo->bin_size <= 0 || bin < 0 || bin > bins)
+	if (bins <= 0 || !histo->data_size || histo->bin_size <= 0 || (!clampToPlot && (bin < 0 || bin > bins)))
 		return -1;
-	return qMin(bin, bins - 1);
+	return qBound(0, bin, bins - 1);
 }
 
 /** Reimplemented event handler used to receive key press events. */
@@ -1118,7 +1118,7 @@ bool KsGLWidget::handleTimelineKey(QKeyEvent *event, KeyArea area)
 		const QPoint cursor = QCursor::pos();
 		const auto *underCursor = QApplication::widgetAt(cursor);
 		return underCursor && (underCursor == this || underCursor == _externalTimeRuler) ?
-		       _zoomBinAt(cursor) : -1;
+		       _zoomBinAt(cursor, true) : -1;
 	};
 	const auto pan = qMax<size_t>(1, histo->n_bins * 15 / 100);
 	switch (event->key()) {
@@ -1365,7 +1365,7 @@ void KsGLWidget::showShortcuts(KeyArea area)
 	const auto time = tr("Go to a time or range.");
 	const auto stepFind = tr("Next or previous match while Find is open.");
 	const int timeline = addSection(tr("Timeline"),
-		tr("Zoom or pan without moving the selection or markers. Zoom uses the pointer over the plot or ruler, otherwise the center."), {
+		tr("Zoom or pan without moving the selection or markers. Keys zoom at the pointer over the tracks or ruler, including their edges; elsewhere they zoom at the center."), {
 		{tr("W / + / ="), tr("Zoom in.")},
 		{tr("S / −"), tr("Zoom out.")},
 		{tr("A / ← · D / →"), tr("Pan left or right.")},

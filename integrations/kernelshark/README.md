@@ -688,7 +688,7 @@ The first visit indexes a task in batches. Returning restores its CPU and depth 
 
 指针在轨道或标尺上移动时，竖向参考线跟随指针，标尺显示该像素列起点的时间（纳秒精度），不吸附到附近事件。拖选或移出绘图区后隐藏，不改变 A/B 标记。 The pointer guide spans the tracks, and the ruler shows the start time of the pointed-at column in nanosecond precision, without snapping to nearby events or changing A/B.
 
-时间标尺固定在轨道顶部。鼠标放在轨道的时间区域或标尺刻度上，用 `W` / `S` 或 `Ctrl` + 滚轮，都以鼠标指向的时间为中心缩放；A/B 标记和当前选择不会改变。轨道上不按 `Ctrl` 滚动可查看更深的调用。 The ruler stays above the scrolling tracks. Use `W` / `S` or `Ctrl` + wheel over the plot or ruler to zoom around the pointer without changing A/B or the selection. Wheel alone scrolls the tracks.
+时间标尺固定在轨道顶部。鼠标放在轨道的时间区域或标尺刻度上，用 `W` / `S` 或 `Ctrl` + 滚轮，都以鼠标指向的时间为锚点缩放；鼠标位于左侧轨道标签或标尺留白上时，`W` / `S` 锚定时间轴的左边缘。缩放不改变 A/B 标记或当前选择。轨道上不按 `Ctrl` 滚动可查看更深的调用。 The ruler stays above the scrolling tracks. Use `W` / `S` or `Ctrl` + wheel over the plot or ruler to zoom around the pointer without changing A/B or the selection. Over the left track labels or left ruler margin, `W` / `S` anchors to the left edge of the timeline. Wheel alone scrolls the tracks.
 
 `Ctrl` + 滚轮的缩放量随滚动幅度变化：轻推小幅缩放，连续滚动多格则放大更多。到达记录边界或纳秒精度上限时自动停下。 Fine wheel input makes smaller adjustments; a coalesced multi-notch event applies the full zoom in one update, subject to the recording bounds and nanosecond resolution.
 

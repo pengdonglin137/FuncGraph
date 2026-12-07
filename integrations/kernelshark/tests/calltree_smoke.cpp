@@ -3845,6 +3845,23 @@ void verifyTimeRuler(KsMainWindow &window)
     const auto zoomed = ruler->grab().toImage();
     require(histo->max - histo->min < keyboardSpan && qAbs(timeAtBin() - beforeKeyboard) <= plot.width() && zoomed != beforeZoom,
             "zoom did not respect the ruler pointer or update its time labels");
+    for (auto *surface : {ruler, static_cast<QWidget *>(graph)}) {
+        resetRange(rows[0]->ts, rows[last]->ts);
+        const auto left = histo->min;
+        const QPoint leftMargin(gutter.x(), surface == ruler ? pointer.y() : gutter.y());
+        QCursor::setPos(leftMargin);
+        waitFor([&] { return QApplication::widgetAt(leftMargin) == surface; }, "pointer did not reach the left margin");
+        for (int step = 0; step < 3; ++step) {
+            const auto prior = histo->max - histo->min;
+            QTest::keyClick(graph, Qt::Key_W);
+            require(histo->max - histo->min < prior && histo->min == left,
+                    "zooming in over the left margin did not keep the beginning of the trace");
+        }
+        const auto prior = histo->max - histo->min;
+        QTest::keyClick(graph, Qt::Key_S);
+        require(histo->max - histo->min > prior && histo->min == left,
+                "zooming out over the left margin did not keep the beginning of the trace");
+    }
     require(window.traceMarkers()->markerAPos() == 0 && window.traceMarkers()->markerBPos() == last,
             "using the ruler moved the A/B markers");
     QCursor::setPos(window.mapToGlobal(QPoint(0, 0)));

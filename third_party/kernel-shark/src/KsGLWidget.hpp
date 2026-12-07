@@ -326,7 +326,7 @@ signals:
 private:
 	friend class KsSession;
 	bool _setPinnedTrack(int stream, int cpu, int pid, bool temporary);
-	int _zoomBinAt(const QPoint &globalPos);
+	int _zoomBinAt(const QPoint &globalPos, bool clampToPlot = false);
 	bool _cpuTracksExpanded = true;
 	int _visibleCpuCount(const KsPerStreamPlots &plots) const
 	{
