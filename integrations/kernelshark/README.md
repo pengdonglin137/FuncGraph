@@ -749,13 +749,21 @@ In the **Events** table, select a supported event and press `Enter` or click **I
 
 追加记录或调整时钟偏移后，**Back to Events** 和 **Back to event fields** 仍按原始事件返回，不使用重排前的行号。返回时恢复原来的表格位置；返回字段窗口还会恢复查找和选区。 / After appending a recording or changing a clock offset, **Back to Events** and **Back to event fields** return to the original event, not its old row number. They restore your reading position, including search and text selection in the fields window.
 
+追加记录或调整时钟偏移不会清除 **Back to view**。返回范围随跳转前所属录制流的时钟偏移变化；若未指定录制流且有多份记录，则保留原时间范围。打开另一份记录会清除返回点。 / Appending a recording or changing a clock offset keeps **Back to view** available. The saved range follows the original recording stream's clock offset, or keeps its absolute times when several streams are shown without a specific source. Replacing the recording clears the return point.
+
 调整时钟偏移后，**Selection Details** 保留当前调用或等待阶段及所选页签。时间和事件链接随记录更新，**Events** 选中项和 A/B 仍指向原始事件。 / A clock offset keeps the inspected call or wait phase and its selected details tab. Times and links reflect the reordered recording, while the Events selection and A/B stay on their original events.
+
+追加记录或调整时钟偏移会保留详情，但不会重新高亮已清除的切片。即使在索引重建时选中另一事件，重建完成后也会优先跟随新选择。 / Appending a recording or changing a clock offset keeps the details available without reviving a cleared slice highlight. Events selected during indexing take precedence over the earlier inspection when indexing finishes.
+
+索引重建期间从 **Events** 点 **Inspect**，再次重排后仍会检查原始事件，并保留 **Back to Events**。如果在检查完成前改选其他事件，旧请求不会再打开。 / **Inspect** requests made from **Events** while indexing survive another reorder and keep **Back to Events**. Selecting a different event before the inspection finishes cancels the earlier request.
 
 从 **Call Stack** 或 **Call Graph** 跳转后，即使追加记录或调整时钟偏移，**Back to previous call** 仍能逐步返回原调用、原始入口或返回事件，以及所读页签和页码。打开另一份记录会清除这条路径。 / After following a Call Stack or Call Graph link, **Back to previous call** still restores the original invocation, entry or return event, and reading tab and page after append or a clock offset. Replacing the recording clears this path.
 
 首次展开任务时分批建立索引。切回任务会恢复该任务的 CPU、深度、时间轴纵向位置、上次检查的函数或等待段，以及当时打开的详情子页。**Call Stack** 也会回到上次的页码和滚动位置，打开时才加载。不会改动水平时间范围、原始事件选中行、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看状态仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
 
 The first visit indexes a task in batches. Returning restores its CPU and depth filters, vertical timeline position, last inspected call or wait, and detail tab. **Call Stack** loads when opened and resumes at the same page and scroll position. The horizontal viewport, event selection, A/B markers, and panel visibility stay unchanged. The cache holds up to three inactive task indexes within an estimated 64 MiB; view state survives index eviction. Reloading the trace clears both.
+
+追加记录或调整时钟偏移后，切回其他任务仍可恢复其筛选和详情页，包括唤醒请求页码与原始事件链接。收起的时间轴不会因重排自动展开。 / Appending a recording or changing a clock offset preserves saved filters and detail pages for other tasks, including wake request pages and links to the original events. Reordering does not reopen a collapsed timeline.
 
 指针在轨道或标尺上移动时，竖向参考线跟随指针，标尺显示该像素列起点的时间（纳秒精度），不吸附到附近事件。拖选或移出绘图区后隐藏，不改变 A/B 标记。 The pointer guide spans the tracks, and the ruler shows the start time of the pointed-at column in nanosecond precision, without snapping to nearby events or changing A/B.
 

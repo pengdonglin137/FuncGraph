@@ -2066,6 +2066,59 @@ done
             "relocated request page linked to a different stream or request");
     qInfo("PASS paged wake requests: append and an unrelated clock offset keep the later page and exact request");
 
+    inspectWaker(denseWake);
+    auto *wakerDepth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+    require(wakerDepth && wakerDepth->findData(1) >= 0 && cpuPicker->findData(2) >= 0, "missing saved task filters");
+    cpuPicker->setCurrentIndex(cpuPicker->findData(2));
+    wakerDepth->setCurrentIndex(wakerDepth->findData(1));
+    callTabs->setCurrentWidget(timing);
+    followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
+    followWakeLink(QStringLiteral("Next requests"), QStringLiteral("trace-wake-page:1"));
+    require(timing->toPlainText().contains(QStringLiteral("Page 3")), "could not reach the page to remember for the inactive task");
+    const auto *inactiveRequest = store->rows()[82];
+    const auto *inactiveMarkerA = store->rows()[0];
+    const auto *inactiveMarkerB = store->rows()[85];
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(ssize_t(85), DualMarkerState::B);
+    expandTask(window, 0, 190);
+    window.appendDataFile(denseWake);
+    auto *inactiveClock = window.findChild<KsDataStore *>();
+    inactiveClock->setClockOffset(0, 500000000);
+    inactiveClock->setClockOffset(0, 1000000000);
+    const auto inactiveViewport = std::make_pair(wakeHisto->min, wakeHisto->max);
+    const auto inactiveSelection = viewer->originalSelectedRow();
+    expandTask(window, 0, 191);
+    require(cpuPicker->currentData().toInt() == 2 && wakerDepth->currentData().toInt() == 1,
+            "reordering while another task was active discarded the waker's saved CPU and depth");
+    require(contextTitle->text() == QStringLiteral("wake_source") && callTabs->currentWidget() == timing &&
+            timing->toPlainText().contains(QStringLiteral("Page 3")) && timing->toPlainText().contains(QStringLiteral("50.000100000")) &&
+            timing->toHtml().contains(QStringLiteral("href=\"trace-wake-wait:%1\"").arg(store->rowOf(inactiveRequest))),
+            "reordering discarded the inactive waker's call, request page or original event link");
+    require(std::make_pair(wakeHisto->min, wakeHisto->max) == inactiveViewport && viewer->originalSelectedRow() == inactiveSelection &&
+            window.traceMarkers()->markerAPos() == store->rowOf(inactiveMarkerA) && window.traceMarkers()->markerBPos() == store->rowOf(inactiveMarkerB),
+            "returning to the inactive waker changed the viewport, Events row or A/B");
+    qInfo("PASS inactive task state after append and clock offsets: CPU, depth, inspected call, request page and exact event link");
+
+    auto *timelineToggle = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-toggle"));
+    auto *selectionDetails = window.findChild<QWidget *>(QStringLiteral("funcgraph-function-details"));
+    require(timelineToggle && timelineToggle->isChecked() && selectionDetails, "missing active timeline toggle or Selection Details");
+    timelineToggle->trigger();
+    require(!timelineToggle->isChecked(), "could not collapse the task timeline");
+    inactiveClock->setClockOffset(0, 1200000000);
+    require(!timelineToggle->isChecked(), "reordering reopened a collapsed task timeline");
+    expandTask(window, 0, 191);
+    window.showTraceDetailsTab(selectionDetails);
+    waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Page 3")) &&
+                         timing->toPlainText().contains(QStringLiteral("50.200100000")); },
+            "reordering a collapsed timeline discarded the saved wake request page");
+    require(cpuPicker->currentData().toInt() == 2 && wakerDepth->currentData().toInt() == 1 &&
+            timing->toHtml().contains(QStringLiteral("href=\"trace-wake-wait:%1\"").arg(store->rowOf(inactiveRequest))),
+            "a collapsed timeline lost its saved filters or linked to an incorrect event");
+    inspectWaker(denseWake);
+    require(cpuPicker->currentData().toInt() == -1 && wakerDepth->currentIndex() == 0 && callTabs->currentWidget() != timing,
+            "opening a replacement recording kept an old task's filters or reading tab");
+    qInfo("PASS collapsed task timeline keeps saved state without reopening; replacement discards it");
+
     QByteArray chainedWakeRows = wakeLines[0] + '\n';
     chainedWakeRows += "  49.000001 | 3) second-192 | ...1. |         |  /* sched_switch: prev_comm=second prev_pid=192 prev_prio=120 prev_state=S ==> next_comm=busy next_pid=193 next_prio=120 */\n";
     chainedWakeRows += QByteArray(wakeLines[1]).replace("49.000001", "49.000002") + '\n';
@@ -2087,9 +2140,19 @@ done
     const auto *chainSecondRequest = store->rows()[secondRequest];
     window.markEntry(ssize_t(0), DualMarkerState::A);
     window.markEntry(lastSwitch, DualMarkerState::B);
-    window.selectTraceRow(firstWakeup);
-    require(viewer->originalSelectedRow() == firstWakeup && badge->text() == QStringLiteral("Woken · runnable"),
-            "expected the first wake completion to be selected before following the chain");
+    auto *returnView = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
+    require(returnView, "missing Back to view action");
+    if (returnView->isVisible())
+        returnView->trigger();
+    require(!returnView->isVisible(), "could not consume the return point from opening the first wait");
+    const auto viewport = [&] { return std::make_pair(wakeHisto->min, wakeHisto->max); };
+    const auto lastSwitchTime = chainMarkerB->ts;
+    require(graph->zoomToTimeRange(lastSwitchTime - 1000, lastSwitchTime), "could not narrow the viewport before the wake chain");
+    const auto preWakeView = viewport();
+    viewer->showInTimeline(firstWakeup);
+    require(viewport() != preWakeView && returnView->isVisible() && viewer->originalSelectedRow() == firstWakeup &&
+            badge->text() == QStringLiteral("Woken · runnable"),
+            "locating the first wake completion did not select the phase and save a return point");
     const auto chainedWaitBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
     clickWakeCall(firstRequest);
     waitFor([&] { return contextTitle->text() == QStringLiteral("wake_source") && backToWait->isVisible(); },
@@ -2145,7 +2208,161 @@ done
                 std::make_pair(chainedWaitBounds.first + chainOffset, chainedWaitBounds.second + chainOffset) &&
             window.traceMarkers()->markerAPos() == store->rowOf(chainMarkerA) && window.traceMarkers()->markerBPos() == store->rowOf(chainMarkerB),
             "nested wake navigation lost the original viewport relative to the shifted stream or moved the markers");
+    require(returnView->isVisible() && returnView->isEnabled(), "returning through the wake chain lost the pre-Locate Back to view point");
+    returnView->trigger();
+    const auto shiftedWakeView = std::make_pair(preWakeView.first + chainOffset, preWakeView.second + chainOffset);
+    if (viewport() != shiftedWakeView || returnView->isVisible())
+        qFatal("Back to view restored [%lld, %lld] instead of [%lld, %lld] (return point still visible: %d)",
+               static_cast<long long>(wakeHisto->min), static_cast<long long>(wakeHisto->max),
+               static_cast<long long>(shiftedWakeView.first), static_cast<long long>(shiftedWakeView.second), returnView->isVisible());
+    require(viewer->originalSelectedRow() == store->rowOf(chainFirstWakeup), "Back to view changed the selected wake completion");
     qInfo("PASS chained wake navigation: failed lookup keeps the earlier return; append and clock offsets preserve both return steps");
+
+    const auto viewTrace = sample(directory, "timeline return.txt",
+        "  51.000000 | 2) worker-196 | ...1. | 3.000 us |  first_call();\n"
+        "  51.100000 | 2) worker-196 | ...1. | 3.000 us |  last_call();\n");
+    window.loadDataFile(viewTrace);
+    expandTask(window, 0, 196);
+    window.showTraceDetailsTab(viewer);
+    viewer->showAllEventTimes();
+    const auto *viewFirst = store->rows()[0];
+    const auto *viewLast = store->rows()[1];
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.markEntry(ssize_t(1), DualMarkerState::B);
+    require(graph->zoomToTimeRange(viewFirst->ts, viewFirst->ts + 1000000), "could not narrow the viewport for the return test");
+    const auto viewOrigin = viewport();
+    viewer->showInTimeline(1);
+    require(viewport() != viewOrigin && returnView->isVisible(), "the off-screen Events jump did not create a view return point");
+    window.appendDataFile(viewTrace);
+    require(returnView->isVisible(), "append discarded the independent Back to view point");
+    auto *viewClock = window.findChild<KsDataStore *>();
+    viewClock->setClockOffset(1, -1000000000);
+    viewClock->setClockOffset(0, 500000000);
+    viewClock->setClockOffset(0, 1000000000);
+    require(returnView->isVisible() && returnView->isEnabled(), "clock adjustment discarded Back to view during reindexing");
+    window.showTraceDetailsTab(viewer);
+    auto *viewTable = viewer->eventTable();
+    returnView->trigger();
+    waitFor([&] { return viewport() == std::make_pair(viewOrigin.first + 1000000000, viewOrigin.second + 1000000000) &&
+                         viewTable->hasFocus(); }, "Back to view did not restore the shifted origin and Events focus");
+    require(!returnView->isVisible() && viewer->originalSelectedRow() == store->rowOf(viewLast) &&
+            window.traceMarkers()->markerAPos() == store->rowOf(viewFirst) && window.traceMarkers()->markerBPos() == store->rowOf(viewLast),
+            "Back to view changed the selected event or A/B, or retained a consumed origin");
+    viewer->showInTimeline(0);
+    require(returnView->isVisible(), "the replacement test did not establish a view return point");
+    window.loadDataFile(viewTrace);
+    require(!returnView->isVisible(), "opening a replacement recording retained the previous Back to view point");
+    qInfo("PASS Back to view after append and clock offsets: original stream range, focus, selection, markers and replacement cleanup");
+
+    expandTask(window, 0, 196);
+    window.showTraceDetailsTab(selectionDetails);
+    auto *centerSelection = window.findChild<QToolButton *>(QStringLiteral("funcgraph-center-offscreen-selection"));
+    require(centerSelection, "missing offscreen selection control");
+    const auto *clearFirst = store->rows()[0];
+    const auto *clearLast = store->rows()[1];
+    window.markEntry(ssize_t(0), DualMarkerState::A);
+    window.traceMarkers()->setState(DualMarkerState::B);
+    const auto narrowToFirst = [&] {
+        require(graph->zoomToTimeRange(clearFirst->ts, clearFirst->ts + 1000000) && viewport().second < clearLast->ts,
+                "could not keep the last call offscreen for the clear test");
+    };
+    narrowToFirst();
+    window.selectTraceRow(store->rowOf(clearLast));
+    callTabs->setCurrentWidget(timing);
+    waitFor([&] { return contextTitle->text() == QStringLiteral("last_call") && timing->isVisible() && centerSelection->isVisible(); },
+            "the offscreen call did not have an active selection");
+    window.activateWindow();
+    graph->setFocus(Qt::OtherFocusReason);
+    waitFor([&] { return graph->hasFocus(); }, "could not focus timeline before clearing the selection");
+    QTest::keyClick(graph, Qt::Key_D, Qt::ControlModifier);
+    require(viewer->originalSelectedRow() < 0 && !centerSelection->isVisible() && timing->isVisible(),
+            "Ctrl+D did not clear the selection independently of the inspected call");
+    window.appendDataFile(viewTrace);
+    waitFor([&] { return contextTitle->text() == QStringLiteral("last_call") && timing->isVisible(); },
+            "append lost the details for an unselected call");
+    narrowToFirst();
+    require(viewer->originalSelectedRow() < 0 && !centerSelection->isVisible() &&
+            window.traceMarkers()->markerAPos() == store->rowOf(clearFirst) && window.traceMarkers()->markerBPos() < 0,
+            "append revived the cleared call selection or changed the passive marker");
+
+    window.selectTraceRow(store->rowOf(clearLast));
+    waitFor([&] { return centerSelection->isVisible(); }, "an explicit selection did not restore the offscreen call control");
+    const kshark_entry *otherStreamEvent = nullptr;
+    for (ssize_t row = 0; row < store->size(); ++row)
+        if (store->rows()[row]->stream_id == 1) {
+            otherStreamEvent = store->rows()[row];
+            break;
+        }
+    require(otherStreamEvent, "missing appended event from the other stream");
+    window.selectTraceRow(store->rowOf(otherStreamEvent));
+    require(!centerSelection->isVisible(), "the older call was still selected after choosing another stream");
+    viewClock->setClockOffset(0, 1000000000);
+    waitFor([&] { return contextTitle->text() == QStringLiteral("last_call") && timing->isVisible() &&
+                         timing->toPlainText().contains(QStringLiteral("52.100000000")); },
+            "clock adjustment lost the original inspected call or tab");
+    narrowToFirst();
+    require(!centerSelection->isVisible() && viewer->originalSelectedRow() == store->rowOf(otherStreamEvent) &&
+            window.traceMarkers()->markerAPos() == store->rowOf(clearFirst) && window.traceMarkers()->markerBPos() < 0,
+            "clock adjustment revived the old highlighted call or replaced the newer event or passive marker");
+    qInfo("PASS reordering restores reading without reviving a cleared or superseded call selection");
+
+    auto *timelineFind = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    require(timelineFind && timelineFind->isEnabled(), "missing the task's ready-state control");
+    window.selectTraceRow(store->rowOf(clearLast));
+    require(contextTitle->text() == QStringLiteral("last_call") && centerSelection->isVisible(),
+            "could not establish the old selection before rebuilding");
+    viewClock->setClockOffset(0, 1100000000);
+    require(!timelineFind->isEnabled(), "the selection must arrive while the task index is rebuilding");
+    window.selectTraceRow(store->rowOf(clearFirst));
+    require(viewer->originalSelectedRow() == store->rowOf(clearFirst), "Events did not accept the newer selection during indexing");
+    viewClock->setClockOffset(0, 1200000000);
+    waitFor([&] { return timelineFind->isEnabled(); }, "the task did not finish rebuilding after consecutive offsets");
+    narrowToFirst();
+    require(contextTitle->text() == QStringLiteral("first_call") && !centerSelection->isVisible() &&
+            viewer->originalSelectedRow() == store->rowOf(clearFirst) &&
+            window.traceMarkers()->markerAPos() == store->rowOf(clearFirst) && window.traceMarkers()->markerBPos() < 0,
+            "the completed rebuild restored an older inspection instead of following the latest selected event");
+    qInfo("PASS event selection during reindexing survives consecutive clock offsets and wins over the older inspection");
+
+#ifdef KS_HAS_TRACE_DETAILS_RETURN
+    auto *pendingInspectBack = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+    require(pendingInspectBack, "missing Back to Events control for deferred inspection");
+    window.showTraceDetailsTab(viewer);
+    viewer->showAllEventTimes();
+    viewClock->setClockOffset(0, 1300000000);
+    require(!timelineFind->isEnabled(), "the inspection must be requested during indexing");
+    window.selectTraceRow(store->rowOf(clearLast));
+    require(inspectSelected->isEnabled(), "the call could not be inspected while indexing");
+    inspectSelected->click();
+    require(viewer->isVisible(), "the inspection did not stay deferred until indexing finished");
+    const auto originalRequestRow = store->rowOf(clearLast);
+    viewClock->setClockOffset(1, 2000000000);
+    require(store->rowOf(clearLast) != originalRequestRow, "the second offset did not move the requested call row");
+    waitFor([&] { return selectionDetails->isVisible() && contextTitle->text() == QStringLiteral("last_call") &&
+                         pendingInspectBack->isVisible() && pendingInspectBack->accessibleName() == QStringLiteral("Back to Events"); },
+            "reordering cancelled the deferred Inspect or lost its return to Events");
+    require(viewer->originalSelectedRow() == store->rowOf(clearLast) && window.traceMarkers()->markerAPos() == store->rowOf(clearFirst),
+            "deferred inspection did not target the original event, or moved the marker");
+    pendingInspectBack->click();
+    require(viewer->isVisible() && viewer->originalSelectedRow() == store->rowOf(clearLast) && !pendingInspectBack->isVisible(),
+            "returning from the deferred inspection restored a pre-reorder row number");
+    qInfo("PASS Inspect requested during indexing opens the original call and keeps Back to Events after a second reorder");
+
+    viewClock->setClockOffset(0, 1400000000);
+    require(!timelineFind->isEnabled(), "the cancellation must happen while indexing");
+    window.selectTraceRow(store->rowOf(clearFirst));
+    require(inspectSelected->isEnabled(), "the deferred Inspect action could not be requested for cancellation");
+    inspectSelected->click();
+    window.selectTraceRow(store->rowOf(clearLast));
+    viewClock->setClockOffset(0, 1500000000);
+    waitFor([&] { return timelineFind->isEnabled(); }, "the task did not finish rebuilding after cancelling Inspect");
+    require(viewer->isVisible() && !pendingInspectBack->isVisible(), "an older Inspect reopened details after the event changed");
+    require(viewer->originalSelectedRow() == store->rowOf(clearLast), "cancelling Inspect did not keep the latest Events row");
+    window.showTraceDetailsTab(selectionDetails);
+    waitFor([&] { return contextTitle->text() == QStringLiteral("last_call"); },
+            "the detail page did not follow the latest selected event after cancelling Inspect");
+    qInfo("PASS changing the selected event cancels a deferred Inspect, even across a reorder");
+#endif
 
     for (int index = 2; index < std::min(argc, 4); ++index) {
         window.loadDataFile(QString::fromLocal8Bit(argv[index]));

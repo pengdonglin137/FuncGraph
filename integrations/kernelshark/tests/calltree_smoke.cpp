@@ -15963,7 +15963,14 @@ void verifyLinkedCallActivation(KsMainWindow &window)
         const auto linkedFrame = timelineFrame();
         window.selectTraceRow(peerRow);
         const auto unlinkedFrame = timelineFrame();
-        require(linkedFrame != unlinkedFrame, "the test call must have a visible selection highlight");
+        require(linkedFrame.size() == unlinkedFrame.size(), "selecting an event changed the visible task track dimensions");
+        QRect highlightRegion;
+        for (int row = 0; row < linkedFrame.height(); ++row)
+            for (int column = 0; column < linkedFrame.width(); ++column)
+                if (linkedFrame.pixel(column, row) != unlinkedFrame.pixel(column, row))
+                    highlightRegion |= QRect(column, row, 1, 1);
+        require(!highlightRegion.isEmpty(), "the test call must have a visible selection highlight");
+        const auto unlinkedSlice = unlinkedFrame.copy(highlightRegion);
         for (bool selectWhileAway : {true, false}) {
             window.selectTraceRow(secondReturn);
             if (!selectWhileAway)
@@ -15974,7 +15981,9 @@ void verifyLinkedCallActivation(KsMainWindow &window)
             expandTask(window, rows[firstEntry]);
             require(view->isVisible() && view->selectedRow() == peerRow && range() == timeWindow && markerRows() == fixed,
                     "returning to a task changed the peer event, tab, viewport or markers");
-            require(timelineFrame() == unlinkedFrame, "returning to a task revived a stale highlight for an unrelated event");
+            const auto actual = timelineFrame();
+            require(actual.rect().contains(highlightRegion), "returning to a task hid the slice under test");
+            require(actual.copy(highlightRegion) == unlinkedSlice, "returning to a task revived a stale highlight for an unrelated event");
             window.showTraceDetailsTab(details);
             require(title->isVisible() && title->text() == QStringLiteral("child") && view->selectedRow() == peerRow,
                     "keeping the peer selection discarded the last inspection");

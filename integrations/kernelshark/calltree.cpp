@@ -429,6 +429,17 @@ public:
         window->offerReturnToEvent(row, destination);
     }
 
+    template <typename MapRow>
+    void remapRows(MapRow mapRow)
+    {
+        if (row >= 0)
+            row = mapRow(row);
+#ifdef KS_HAS_EVENT_RETURN_SCROLL
+        if (scroll && scroll->top >= 0)
+            scroll->top = mapRow(scroll->top);
+#endif
+    }
+
 private:
     ssize_t row = -1;
 #ifdef KS_HAS_EVENT_RETURN_SCROLL
@@ -9824,7 +9835,13 @@ class Timeline : public QObject {
     using SearchWindow = std::pair<int64_t, int64_t>;
     using ViewPosition = std::pair<SearchWindow, int>;
     struct ViewFilters { std::optional<int> cpuId, depthLimit; };
-    struct ViewReturn { ViewPosition position; ViewFilters filters; QPointer<QWidget> focus; };
+    struct ViewClock { int stream; int64_t offset; };
+    struct ViewReturn {
+        ViewPosition position;
+        ViewFilters filters;
+        QPointer<QWidget> focus;
+        std::optional<ViewClock> clock;
+    };
     struct Inspection {
         ssize_t eventRow, intervalRow;
         bool wait;
@@ -10508,11 +10525,17 @@ public:
             });
 #endif
         auto select = [this](ssize_t row) {
+            if (loading || reorderingRows)
+                return;
             viewportAnchoredLane.reset();
 #ifdef KS_HAS_TRACE_DETAILS
             pendingFollowRow.reset();
             if (row < 0)
                 pendingEvent.reset();
+#endif
+#ifdef KS_HAS_SESSION_EXTENSIONS
+            if (sessionInspection && row != sessionInspection->eventRow)
+                sessionInspection->highlighted = false;
 #endif
             if (picked && !sameInspectedPhase(row))
                 clearPicked();
@@ -10817,6 +10840,7 @@ public:
 #endif
             clearCatalog();
             clearRecentTasks();
+            clearViewOrigin();
             clearIndex();
             graph->setTaskExtension(-1, -1, 0);
         });
@@ -10865,6 +10889,7 @@ public:
 #endif
             clearCatalog();
             clearRecentTasks();
+            clearViewOrigin();
             clearIndex();
             if (loading)
                 return;
@@ -11899,12 +11924,21 @@ private:
         std::optional<ssize_t> eventsRowAtSave;
         bool inspectionHighlighted = false;
     };
+    using TaskViews = QHash<QPair<int, int>, TaskView>;
+
+#ifdef KS_HAS_TRACE_DETAILS
+    struct PendingFollow {
+        ssize_t row;
+        bool revealLane;
+    };
+#endif
 
 #ifdef KS_HAS_SESSION_EXTENSIONS
     struct SessionInspection {
         ssize_t eventRow, intervalRow;
         bool wait, showDetails;
         DetailsReading reading;
+        bool highlighted = true;
 #ifdef KS_HAS_TRACE_DETAILS
         InspectionDetour detour = {};
         std::vector<FunctionDetails::CallTrailEntry> callTrail = {};
@@ -11921,11 +11955,19 @@ private:
     struct ReorderedEvent {
         const kshark_entry *entry = nullptr;
         int64_t timestamp = 0;
+        ssize_t row = -1;
     };
 
     struct ReorderedView {
-        WorkspaceView workspace;
+        std::optional<WorkspaceView> workspace;
+        std::optional<ViewReturn> history;
+        TaskViews tasks;
         QHash<ssize_t, ReorderedEvent> events;
+        bool selectionCleared;
+#ifdef KS_HAS_TRACE_DETAILS
+        std::optional<PendingFollow> follow = {};
+        std::optional<EventInspection> request = {};
+#endif
     };
 #endif
 #endif
@@ -13471,7 +13513,7 @@ private:
     void rememberViewJump(const ViewPosition &origin, ViewFilters filters = {}, QWidget *focus = nullptr)
     {
         if (!viewOrigin && (filters.cpuId || filters.depthLimit || origin != currentViewPosition())) {
-            setViewHistory(ViewReturn{origin, filters, focus});
+            setViewHistory(ViewReturn{origin, filters, focus, viewReturnClock()});
         } else if (viewOrigin) {
             if (!viewOrigin->filters.cpuId)
                 viewOrigin->filters.cpuId = filters.cpuId;
@@ -13484,14 +13526,52 @@ private:
     void setViewHistory(std::optional<ViewReturn> history)
     {
         viewOrigin = std::move(history);
-        returnView->setEnabled(viewOrigin.has_value());
         returnView->setVisible(viewOrigin.has_value());
+        updateReturnViewAction();
+    }
+
+    void updateReturnViewAction()
+    {
+        returnView->setEnabled(viewOrigin && (indexed || (!viewOrigin->filters.cpuId && !viewOrigin->filters.depthLimit)));
         updateReturnViewHint();
     }
 
     void clearViewOrigin()
     {
         setViewHistory({});
+    }
+
+    static int64_t streamClockOffset(const kshark_data_stream &recording)
+    {
+        return recording.calib_array && recording.calib_array_size > 0 ? recording.calib_array[0] : 0;
+    }
+
+    std::optional<ViewClock> viewReturnClock() const
+    {
+        kshark_context *context = nullptr;
+        if (!kshark_instance(&context))
+            return {};
+        int source = enabled && task->currentIndex() >= 0 ? stream : -1;
+#ifdef KS_HAS_EVENT_TIME_MENU
+        if (source < 0)
+            source = window->viewPtr()->streamFilter();
+#endif
+        if (source < 0) {
+            const auto streams = KsUtils::getStreamIdList(context);
+            if (streams.size() != 1)
+                return {};
+            source = streams.front();
+        }
+        const auto *recording = kshark_get_data_stream(context, source);
+        if (!recording)
+            return {};
+        return ViewClock{source, streamClockOffset(*recording)};
+    }
+
+    static SearchWindow shiftViewRange(SearchWindow range, __int128 offset)
+    {
+        const auto delta = std::clamp(offset, __int128(INT64_MIN) - range.first, __int128(INT64_MAX) - range.second);
+        return {int64_t(range.first + delta), int64_t(range.second + delta)};
     }
 
 #ifdef KS_HAS_EVENT_TIME_MENU
@@ -13650,9 +13730,13 @@ private:
 
     void restoreView()
     {
-        if (!viewOrigin || loading || window->graphPtr()->isBusy())
+        if (!viewOrigin || !returnView->isEnabled() || loading || window->graphPtr()->isBusy())
             return;
-        const auto origin = *viewOrigin;
+        auto origin = *viewOrigin;
+        kshark_context *context = nullptr;
+        if (origin.clock && kshark_instance(&context))
+            if (const auto *recording = kshark_get_data_stream(context, origin.clock->stream))
+                origin.position.first = shiftViewRange(origin.position.first, __int128(streamClockOffset(*recording)) - origin.clock->offset);
         if (restoreViewPosition(origin.position, origin.filters)) {
             clearViewOrigin();
             const auto &focus = origin.focus;
@@ -13976,8 +14060,8 @@ private:
             rangeAnalysis->clearTask(QStringLiteral("Expand a FuncGraph task and wait for indexing, then click Analyze."));
 #endif
         invalidateHits();
-        clearViewOrigin();
         indexed = false;
+        updateReturnViewAction();
         coverageButtonAction->setVisible(false);
         indexStatusAction->setVisible(true);
         refreshEventInspector();
@@ -14061,7 +14145,7 @@ private:
         if (row < 0 || row >= data->size())
             return nullptr;
         const auto *entry = data->rows()[row];
-        return entry->stream_id == streamId ? entry : nullptr;
+        return streamId < 0 || entry->stream_id == streamId ? entry : nullptr;
     }
 
     QJsonArray sessionAnchor(ssize_t row, int streamId) const
@@ -14111,7 +14195,8 @@ private:
         auto inspection = sessionTask ? sessionInspection : std::nullopt;
         if (indexed && view.inspection)
             inspection = SessionInspection{view.inspection->eventRow, view.inspection->intervalRow,
-                                           view.inspection->wait, details->isVisibleTo(window), view.reading};
+                                           view.inspection->wait, details->isVisibleTo(window), view.reading,
+                                           view.inspectionHighlighted};
         view.inspection.reset();
         return WorkspaceView{key, view, inspection};
     }
@@ -14132,23 +14217,54 @@ private:
         reorderingRows = true;
         reorderedView.reset();
         auto workspace = captureWorkspace();
-        if (!workspace)
+        if (!workspace && !viewOrigin && taskViews.isEmpty() && !selectionCleared)
             return;
-        auto &saved = reorderedView.emplace(ReorderedView{std::move(*workspace), {}});
-        auto &inspection = saved.workspace.inspection;
-        if (!inspection)
-            return;
+        auto &saved = reorderedView.emplace(ReorderedView{std::move(workspace), viewOrigin, std::move(taskViews), {}, selectionCleared});
+        if (saved.workspace && saved.workspace->inspection)
+            saved.tasks.remove(saved.workspace->key);
         const auto keep = [this, &saved](ssize_t row, int streamId) {
             if (const auto *entry = workspaceEntry(row, streamId))
                 saved.events.insert(row, {entry, entry->ts});
         };
+#ifdef KS_HAS_TRACE_DETAILS
+        if (saved.workspace && pendingFollowRow) {
+            saved.follow = pendingFollowRow;
+            keep(saved.follow->row, saved.workspace->key.first);
+        }
+        if (saved.workspace && pendingEvent && pendingEvent->fromEvents) {
+            auto &request = saved.request.emplace(*pendingEvent);
+            const int streamId = saved.workspace->key.first;
+            keep(request.row, streamId);
+            keep(request.callEntry, streamId);
+            keep(request.eventsSelectionAtRequest, -1);
+#ifdef KS_HAS_RETURN_TO_EVENT
+            request.eventReturn.remapRows([&keep](ssize_t row) {
+                keep(row, -1);
+                return row;
+            });
+#endif
+        }
+#endif
         const auto keepReading = [&keep](const DetailsReading &reading, int streamId) {
             for (const auto row : reading.wakeRequests.pageStarts)
                 keep(row, streamId);
             if (reading.wakeRequests.followed)
                 keep(reading.wakeRequests.followed->first, streamId);
         };
-        const int streamId = saved.workspace.key.first;
+        for (auto task = saved.tasks.cbegin(); task != saved.tasks.cend(); ++task) {
+            if (!task->inspection)
+                continue;
+            const int streamId = task.key().first;
+            keep(task->inspection->eventRow, streamId);
+            keep(task->inspection->intervalRow, streamId);
+            keepReading(task->reading, streamId);
+            if (task->eventsRowAtSave)
+                keep(*task->eventsRowAtSave, -1);
+        }
+        if (!saved.workspace || !saved.workspace->inspection)
+            return;
+        auto &inspection = saved.workspace->inspection;
+        const int streamId = saved.workspace->key.first;
 #ifdef KS_HAS_TRACE_DETAILS
         if (indexed) {
             inspection->reading = details->readingPosition(inspection->wait);
@@ -14179,28 +14295,86 @@ private:
         auto saved = std::exchange(reorderedView, {});
         if (!saved)
             return;
-        auto &workspace = saved->workspace;
+        selectionCleared = saved->selectionCleared;
+        if (saved->history)
+            setViewHistory(std::move(saved->history));
+        const auto *data = window->traceDataStore();
+        for (auto &event : saved->events)
+            event.row = data->rowOf(event.entry);
+        const auto relocate = [&saved](ssize_t row) { return saved->events.value(row).row; };
+#ifdef KS_HAS_TRACE_DETAILS
+        if (saved->follow) {
+            const auto row = relocate(saved->follow->row);
+            if (row >= 0)
+                pendingFollowRow = PendingFollow{row, saved->follow->revealLane};
+        }
+        if (saved->request) {
+            auto &request = *saved->request;
+            const auto row = relocate(request.row);
+            const auto entry = relocate(request.callEntry);
+            const auto selection = relocate(request.eventsSelectionAtRequest);
+            if (row >= 0 && (request.callEntry < 0 || entry >= 0) &&
+                (request.eventsSelectionAtRequest < 0 || selection >= 0)) {
+                request.row = row;
+                request.callEntry = entry;
+                request.eventsSelectionAtRequest = selection;
+#ifdef KS_HAS_RETURN_TO_EVENT
+                request.eventReturn.remapRows(relocate);
+#endif
+                pendingEvent = std::move(request);
+            }
+        }
+#endif
+        const auto relocateReading = [&relocate](DetailsReading &reading) {
+            auto &requests = reading.wakeRequests;
+            auto &pages = requests.pageStarts;
+            for (auto page = pages.begin(); page != pages.end(); ++page) {
+                *page = relocate(*page);
+                if (*page < 0) {
+                    pages.erase(page, pages.end());
+                    break;
+                }
+            }
+            if (requests.followed) {
+                requests.followed->first = relocate(requests.followed->first);
+                if (requests.followed->first < 0) {
+                    requests.followed.reset();
+                    requests.originTabs.reset();
+                }
+            }
+        };
+        const auto relocateInspection = [data, &saved](const Inspection &inspection) -> std::optional<Inspection> {
+            const auto event = saved->events.value(inspection.eventRow);
+            const auto interval = saved->events.value(inspection.intervalRow).row;
+            if (event.row < 0 || interval < 0)
+                return {};
+            const auto offset = __int128(data->rows()[event.row]->ts) - event.timestamp;
+            return Inspection{event.row, interval, inspection.wait, shiftViewRange(inspection.range, offset)};
+        };
+        for (auto &view : saved->tasks) {
+            if (!view.inspection)
+                continue;
+            view.inspection = relocateInspection(*view.inspection);
+            if (!view.inspection) {
+                view.reading = {};
+                view.eventsRowAtSave.reset();
+                view.inspectionHighlighted = false;
+                continue;
+            }
+            relocateReading(view.reading);
+            if (view.eventsRowAtSave && *view.eventsRowAtSave >= 0) {
+                const auto row = relocate(*view.eventsRowAtSave);
+                view.eventsRowAtSave = row >= 0 ? std::optional(row) : std::nullopt;
+            }
+        }
+        taskViews = std::move(saved->tasks);
+        if (!saved->workspace)
+            return;
+        auto &workspace = *saved->workspace;
+        const auto cached = taskViews.constFind(workspace.key);
+        if (cached != taskViews.cend())
+            workspace.task = *cached;
         if (workspace.inspection) {
-            const auto *data = window->traceDataStore();
-            const auto relocate = [data, &saved](ssize_t row) { return data->rowOf(saved->events.value(row).entry); };
-            const auto relocateReading = [&relocate](DetailsReading &reading) {
-                auto &requests = reading.wakeRequests;
-                auto &pages = requests.pageStarts;
-                for (auto page = pages.begin(); page != pages.end(); ++page) {
-                    *page = relocate(*page);
-                    if (*page < 0) {
-                        pages.erase(page, pages.end());
-                        break;
-                    }
-                }
-                if (requests.followed) {
-                    requests.followed->first = relocate(requests.followed->first);
-                    if (requests.followed->first < 0) {
-                        requests.followed.reset();
-                        requests.originTabs.reset();
-                    }
-                }
-            };
             auto &inspection = *workspace.inspection;
             const auto event = relocate(inspection.eventRow), interval = relocate(inspection.intervalRow);
             if (event >= 0 && interval >= 0) {
@@ -14219,22 +14393,15 @@ private:
                 }
                 std::vector<InspectionReturn> origins;
                 for (auto origin = inspection.detour; origin; origin = origin->previous) {
-                    const auto originEvent = relocate(origin->inspection.eventRow);
-                    const auto originInterval = relocate(origin->inspection.intervalRow);
-                    if (originEvent < 0 || originInterval < 0)
+                    const auto restored = relocateInspection(origin->inspection);
+                    if (!restored)
                         break;
                     const auto timestamp = saved->events.value(origin->inspection.eventRow).timestamp;
-                    const auto offset = __int128(data->rows()[originEvent]->ts) - timestamp;
-                    const auto shift = [offset](SearchWindow range) -> SearchWindow {
-                        const auto delta = std::clamp(offset, __int128(INT64_MIN) - range.first, __int128(INT64_MAX) - range.second);
-                        return {int64_t(range.first + delta), int64_t(range.second + delta)};
-                    };
+                    const auto offset = __int128(data->rows()[restored->eventRow]->ts) - timestamp;
                     auto &relocated = origins.emplace_back(*origin);
                     relocated.previous.reset();
-                    relocated.inspection = {originEvent, originInterval, origin->inspection.wait, shift(origin->inspection.range)};
-                    relocated.view.first = shift(origin->view.first);
-                    if (relocated.viewHistory)
-                        relocated.viewHistory->position.first = shift(relocated.viewHistory->position.first);
+                    relocated.inspection = *restored;
+                    relocated.view.first = shiftViewRange(origin->view.first, offset);
                     relocateReading(relocated.reading);
                 }
                 inspection.detour.reset();
@@ -14364,12 +14531,13 @@ private:
             if (!wait || !wait->containsEvent(event))
                 return;
             const auto [first, last] = waitPhaseRows(*wait, isWokenPhase(*wait, event));
-            restoreInspection({event, interval, true, {rows[first]->ts, rows[last]->ts}}, inspection->reading);
+            restoreInspection({event, interval, true, {rows[first]->ts, rows[last]->ts}}, inspection->reading, inspection->highlighted);
         } else {
             const auto *call = callAt(calls, interval);
             if (!call || call->exit < 0)
                 return;
-            restoreInspection({event, interval, false, {rows[interval]->ts, callEndTime(*call, rows)}}, inspection->reading);
+            restoreInspection({event, interval, false, {rows[interval]->ts, callEndTime(*call, rows)}}, inspection->reading,
+                              inspection->highlighted);
         }
 #ifdef KS_HAS_TRACE_DETAILS
         for (auto step = inspection->callTrail.rbegin(); step != inspection->callTrail.rend(); ++step) {
@@ -14582,7 +14750,15 @@ private:
         auto recent = takeRecentTask(key);
         rememberTaskView();
         rememberTask();
+        if (stream >= 0 && pid >= 0 && key != qMakePair(stream, pid))
+            clearViewOrigin();
+#if defined(KS_HAS_TRACE_DETAILS) && defined(KS_HAS_SESSION_EXTENSIONS)
+        const auto followAfterRebuild = sessionTask == key ? pendingFollowRow : std::nullopt;
+#endif
         clearIndex(!indexed);
+#if defined(KS_HAS_TRACE_DETAILS) && defined(KS_HAS_SESSION_EXTENSIONS)
+        pendingFollowRow = followAfterRebuild;
+#endif
         stream = key.first;
         pid = key.second;
         notifyCallTreeContext();
@@ -14963,6 +15139,7 @@ private:
         setTimelineStatus(text, empty ? TimelineNotice::Empty : TimelineNotice::Hidden, true);
         status->setToolTip(coverageText);
         indexed = true;
+        updateReturnViewAction();
         refreshEventInspector();
 #ifdef KS_HAS_TRACE_DETAILS
         showInlineFrames->setEnabled(!lanes.empty());
@@ -14998,7 +15175,7 @@ private:
 #ifdef KS_HAS_TRACE_DETAILS
         const bool keepReading = sameEventsRow && lastInspection;
 #ifdef KS_HAS_SESSION_EXTENSIONS
-        if (!restoringSession)
+        if (!restoringSession || pendingFollowRow)
 #endif
             if (!keepReading)
                 followCurrentEvent();
@@ -20343,10 +20520,6 @@ private:
     bool focusChosenTaskWhenReady = false;
 #ifdef KS_HAS_TRACE_DETAILS
     std::optional<EventInspection> pendingEvent;
-    struct PendingFollow {
-        ssize_t row;
-        bool revealLane;
-    };
     std::optional<PendingFollow> pendingFollowRow;
 #endif
 #ifdef KS_HAS_EVENT_MENU_EXTENSION
@@ -20387,7 +20560,7 @@ private:
     QMap<int, bool> indexCpus;
     size_t indexStringBytes = 0, recentTaskBytes = 0;
     std::deque<RecentTask> recentTasks;
-    QHash<QPair<int, int>, TaskView> taskViews;
+    TaskViews taskViews;
 #ifdef KS_HAS_SESSION_EXTENSIONS
     std::optional<QPair<int, int>> sessionTask;
     std::optional<SessionInspection> sessionInspection;
