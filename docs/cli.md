@@ -27,7 +27,7 @@ Here `TRACE` is a recording, `VMLINUX` is its matching debug image, and `MODULES
 | `--uftrace DIR` | Read a uftrace recording directory. Pass an exported JSONL as a regular file instead. |
 | `--uftrace-bin PATH` | Override the automatically selected patched uftrace executable. |
 | `-p NAME` / `--preset NAME` | Use a saved preset. By default the wrapper checks `FG_PRESET`, then `[fgreport] preset` in the configuration. |
-| `-P` / `--no-preset` | Skip wrapper preset selection; you can still [pass options by hand](../README.md#pass-options-without-a-preset). To have the converter ignore config files, pass `-- --no-config` too. |
+| `-P` / `--no-preset` | Skip wrapper preset selection; you can still pass converter options after `--`. To have the converter ignore config files, pass `-- --no-config` too. |
 | `-o PATH` / `--output PATH` | Write to this HTML file or report directory. By default, derive the `.html` or `.report` name from the first input, or use `stdin` as the stem for stdin. |
 | `--open` | Try to open the generated report in a browser. In directory mode this starts `fgview`; stop it with `Ctrl+C`. Omit to generate only. |
 | `--report-mode MODE` | `single`, `single-windowed`, `sidecar` or `auto`; see [funcgraph](#funcgraph). Without an override, the default is offline HTML. |

@@ -18,13 +18,12 @@ import tempfile
 import threading
 import unicodedata
 import unittest
-from unittest.mock import patch
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
 import helpers
-from fglib import capture, cli, raw, timeline, viewer
+from fglib import cli, raw, timeline, viewer
 from raw_fixture import container
 from test_capture_examples import quick_start_blocks, shell_blocks
 from test_timeline import invariant_errors
@@ -895,18 +894,64 @@ fgreport() { printf 'unexpected PATH launcher\n'; }
     def test_bilingual_readme_recipes_stay_identical(self):
         self.assertEqual(shell_blocks(READMES[0]), shell_blocks(READMES[1]))
 
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'cp', 'mktemp')),
+                         'needs Bash, cp and mktemp')
+    def test_readme_quick_start_records_then_generates_html(self):
+        recipe, = (block for block in shell_blocks(READMES[1])
+                   if block.startswith('type fgcapture fgreport'))
+        converter = shlex.join([sys.executable, str(ROOT / 'fgreport')])
+        shims = f'''\
+sudo() {{
+    [ "$#" = 6 ] && [ "$1" = "$RECORDER" ] && [ "$2" = -o ] && [ "$4" = -- ] &&
+        [ "$5" = cat ] && [ "$6" = /etc/hostname ] || return 99
+    [ "$CAPTURE_STATUS" = 0 ] || return "$CAPTURE_STATUS"
+    cp -- "$TRACE_FIXTURE" "$3"
+}}
+fgreport() {{
+    printf 'converter invoked\\n'
+    {converter} "$@"
+}}
+'''
+        with tempfile.TemporaryDirectory(prefix='fg quick start ') as directory:
+            root = Path(directory)
+            sample = ROOT / 'samples/sample_io.txt'
+            broken_config = root / 'config.ini'
+            broken_config.write_text('broken config before any section\n', encoding='utf-8')
+            for status in (0, 12):
+                with self.subTest(status=status):
+                    work = root / str(status)
+                    work.mkdir()
+                    result = subprocess.run(
+                        ['bash', '-c', shims + recipe], cwd=work,
+                        env=dict(os.environ, PATH=str(ROOT) + os.pathsep + os.environ.get('PATH', ''),
+                                 RECORDER=str(ROOT / 'fgcapture'), TRACE_FIXTURE=str(sample),
+                                 CAPTURE_STATUS=str(status), FG_CONFIG=str(broken_config),
+                                 FG_PRESET='unrelated-kernel'),
+                        text=True, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    self.assertEqual('converter invoked' in result.stdout, status == 0)
+                    run, = work.glob('funcgraph-capture.*')
+                    report = run / 'trace.html'
+                    self.assertEqual(report.is_file(), status == 0)
+                    if status == 0:
+                        self.assertEqual((run / 'trace.txt').read_bytes(), sample.read_bytes())
+                        self.assertIn(f'Generated interactive visualization: {report}', result.stdout)
+                        model = helpers.json_script(report.read_text(encoding='utf-8'), 'tlData')
+                        self.assertGreater(model['n'], 0)
+
     @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'cp', 'mktemp', 'tee')),
                          'needs Bash, cp, mktemp and tee')
-    def test_quick_start_keeps_the_capture_and_only_opens_a_new_report_on_success(self):
+    def test_logged_capture_keeps_the_trace_and_only_reports_success_when_written(self):
         marker = 'funcgraph-capture.XXXXXX'
-        recipes = [[block.strip() for block in shell_blocks(readme) if marker in block] for readme in READMES]
+        recipes = [[block.strip() for block in shell_blocks(guide) if marker in block and 'capture.log' in block]
+                   for guide in CAPTURE_GUIDES]
         self.assertEqual(*recipes)
         recipe, = recipes[0]
         site = (ROOT / 'site/index.html').read_text(encoding='utf-8')
         published, = [unescape(block).strip() for block in re.findall(r'<pre>(.*?)</pre>', site, re.S)
                       if marker in block]
         self.assertEqual(published, recipe)
-        converter = shlex.join([sys.executable, str(ROOT / 'funcgraph.py')])
+        converter = shlex.join([sys.executable, str(ROOT / 'fgreport')])
         shims = f'''\
 sudo() {{
     [ "$#" = 6 ] && [ "$1" = "$RECORDER" ] && [ "$2" = -o ] && [ "$4" = -- ] &&
@@ -916,7 +961,7 @@ sudo() {{
     printf 'capture diagnostic\\n' >&2
     return "$CAPTURE_STATUS"
 }}
-funcgraph() {{
+fgreport() {{
     printf 'converter invoked\\n'
     [ "$REPORT_STATUS" = 0 ] || return "$REPORT_STATUS"
     {converter} "$@"
@@ -926,7 +971,7 @@ funcgraph() {{
             root = Path(directory)
             sample = ROOT / 'samples/sample_io.txt'
             bash = shutil.which('bash')
-            for available, missing in (('fgcapture', 'funcgraph'), ('funcgraph', 'fgcapture')):
+            for available, missing in (('fgcapture', 'fgreport'), ('fgreport', 'fgcapture')):
                 with self.subTest(missing=missing):
                     isolated_path = root / available
                     isolated_path.mkdir()
@@ -977,9 +1022,9 @@ funcgraph() {{
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'cp', 'grep', 'mktemp')),
                          'needs Bash, cp, grep and mktemp')
-    def test_readme_first_run_uses_the_local_sample_or_a_successful_download(self):
+    def test_sample_walkthrough_uses_the_local_sample_or_a_successful_download(self):
         recipes = [[block for block in shell_blocks(guide) if 'funcgraph-sample.XXXXXX' in block]
-                   for guide in READMES]
+                   for guide in GUIDES]
         self.assertEqual(*recipes)
         recipe, = recipes[0]
         converter = shlex.join([sys.executable, str(ROOT / 'funcgraph.py')])
@@ -1037,18 +1082,22 @@ funcgraph() {{ printf 'converter invoked\\n'; {converter} "$@"; }}
                     names = [model['strings'][index] for index in model['cols']['name']]
                     self.assertEqual(names.count('__x64_sys_sendto'), 1)
 
-    def test_readme_existing_file_recipes(self):
-        match_recipe = re.compile(r'^\|[^|]*\| `(funcgraph [^`]* --output trace\.html [^`]+)`', re.M)
-        chinese, english = [match_recipe.findall(document.read_text(encoding='utf-8')) for document in READMES]
-        self.assertEqual(chinese, english)
-        self.assertEqual(len(english), 4)
+    def test_documented_existing_file_recipes(self):
+        text_recipes = [[block for block in shell_blocks(readme) if block.startswith('FG_CONFIG=')]
+                        for readme in READMES]
+        self.assertEqual(*text_recipes)
+        text_recipe, = text_recipes[0]
+        assignment, launcher, *text_arguments = shlex.split(text_recipe)
+        self.assertEqual((assignment, launcher), ('FG_CONFIG=/dev/null', 'fgreport'))
         site = (ROOT / 'site/index.html').read_text(encoding='utf-8').split('id="existing-file"', 1)[1]
         site_commands = re.findall(r'<pre><code>(funcgraph .*?)</code></pre>', site.split('</section>', 1)[0])
-        self.assertIn(english[1], [block.strip() for block in shell_blocks(RAW_GUIDES[1])])
-        directory_command, jsonl_command = quick_start_blocks('uftrace.md', 'Open a recording you already have')
-        self.assertEqual(english[2].replace('trace.html', 'capture.html'), directory_command.strip())
-        self.assertEqual(english[3].replace('trace.html', 'capture.html'), jsonl_command.strip())
-        self.assertEqual(list(map(unescape, site_commands)), [english[0], jsonl_command.strip()] * 2)
+        raw_command, = (block.strip() for block in shell_blocks(RAW_GUIDES[1])
+                        if '--input-format raw --output trace.html "trace.dat"' in block)
+        _, jsonl_command = quick_start_blocks('uftrace.md', 'Open a recording you already have')
+        site_text, site_jsonl, chinese_text, chinese_jsonl = map(unescape, site_commands)
+        self.assertEqual(site_text, chinese_text)
+        self.assertEqual(site_jsonl, chinese_jsonl)
+        self.assertEqual(site_jsonl, jsonl_command.strip())
         with tempfile.TemporaryDirectory(prefix='fg-existing-file-') as directory:
             root = Path(directory)
             configuration = root / 'config.ini'
@@ -1057,25 +1106,28 @@ funcgraph() {{ printf 'converter invoked\\n'; {converter} "$@"; }}
             environment = dict(os.environ, FG_CONFIG=str(configuration), FG_PRESET='unrelated-kernel')
             fixtures = {'trace.txt': ('sample_io.txt', '__x64_sys_recvfrom'),
                         'capture.jsonl': ('sample_mixed.jsonl', 'dispatch_datagram')}
-            recipes = [shlex.split(command)[1:] for command in english]
+            jsonl_arguments = ['trace.html' if argument == 'capture.html' else argument
+                               for argument in shlex.split(jsonl_command)[1:]]
 
-            def run(arguments):
-                return subprocess.run([sys.executable, str(ROOT / 'funcgraph.py'), *arguments], cwd=root,
-                                      env=environment, text=True, capture_output=True, timeout=30)
+            def run(arguments, script='funcgraph.py', **overrides):
+                return subprocess.run([sys.executable, str(ROOT / script), *arguments], cwd=root,
+                                      env=dict(environment, **overrides), text=True, capture_output=True, timeout=30)
 
             for name, (sample, expected_call) in fixtures.items():
                 with self.subTest(input=name):
-                    recipe, = [arguments for arguments in recipes if name in arguments]
                     shutil.copyfile(ROOT / 'samples' / sample, root / name)
                     report = root / 'trace.html'
-                    result = run(recipe)
+                    if name == 'trace.txt':
+                        result = run(text_arguments, 'fgreport', FG_CONFIG='/dev/null')
+                    else:
+                        result = run(jsonl_arguments)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn('Generated interactive visualization: trace.html', result.stdout.splitlines())
                     model = helpers.json_script(report.read_text(encoding='utf-8'), 'tlData')
                     report.unlink()
                     self.assertIn(expected_call, [model['strings'][index] for index in model['cols']['name']])
 
-            raw_recipe, = [arguments for arguments in recipes if 'trace.dat' in arguments]
+            raw_recipe = shlex.split(raw_command)[1:]
             (root / 'trace.txt').rename(root / 'trace.dat')
             result = run(raw_recipe)
             self.assertNotEqual(result.returncode, 0)
@@ -1087,11 +1139,11 @@ funcgraph() {{ printf 'converter invoked\\n'; {converter} "$@"; }}
             trace = recordings / 'trace.txt'
             (root / 'trace.dat').rename(trace)
             original = trace.read_bytes()
-            text_recipe, = [arguments for arguments in recipes if 'trace.txt' in arguments]
+            site_text_arguments = shlex.split(site_text)[1:]
 
             def convert_to(destination):
                 paths = {'trace.txt': str(trace.relative_to(root)), 'trace.html': destination}
-                return run([paths.get(argument, argument) for argument in text_recipe])
+                return run([paths.get(argument, argument) for argument in site_text_arguments])
 
             directory = root / 'existing report directory'
             directory.mkdir()
@@ -1113,10 +1165,10 @@ funcgraph() {{ printf 'converter invoked\\n'; {converter} "$@"; }}
             self.assertEqual(trace.read_bytes(), original)
             self.assertEqual(configuration.read_text(encoding='utf-8'), broken)
 
-    def test_readme_header_check_distinguishes_recordings_with_the_same_suffix(self):
+    def test_documented_header_check_distinguishes_recordings_with_the_same_suffix(self):
         sections = [text.split(heading, 1)[1].split('\n### ', 1)[0] for text, heading in (
-            (READMES[0].read_text(encoding='utf-8'), '\n### 识别来源不明的记录\n'),
-            (READMES[1].read_text(encoding='utf-8'), '\n### Identify an unfamiliar recording\n'),
+            (RAW_GUIDES[0].read_text(encoding='utf-8'), '\n### 识别来源不明的记录\n'),
+            (RAW_GUIDES[1].read_text(encoding='utf-8'), '\n### Identify an unfamiliar recording\n'),
         )]
         recipes = [re.search(r'^  ```bash\n  (od .*?)\n  ```', section, re.M).group(1) for section in sections]
         self.assertEqual(recipes[0], recipes[1])
@@ -1198,7 +1250,7 @@ funcgraph() {{ printf 'converter invoked\\n'; {converter} "$@"; }}
     @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'tar', 'gzip')), 'needs Bash, tar and gzip')
     def test_desktop_install_recipe_does_not_overlay_a_previous_bundle(self):
         recipes = [[block for block in shell_blocks(guide) if block.startswith('install_dir=desktop-preview\n')]
-                   for guide in READMES + DESKTOP_GUIDES]
+                   for guide in DESKTOP_GUIDES]
         self.assertTrue(all(blocks == recipes[0] for blocks in recipes))
         recipe, = recipes[0]
         bundle_name = 'FuncGraph-Desktop-Preview'
@@ -2507,65 +2559,41 @@ glxinfo() {
                             flags.update(OPTION.findall(spelling))
                     self.assertEqual(flags, expected)
 
-    def test_readme_report_and_capture_commands_match_actual_parsers(self):
-        for document in READMES:
-            configuration = tempfile.TemporaryDirectory(prefix='fg-readme-config-')
-            self.addCleanup(configuration.cleanup)
-            environment = dict(os.environ, FG_CONFIG=str(Path(configuration.name) / 'config.ini'), FG_PRESET='')
-            counts = dict.fromkeys(('fgreport', 'funcgraph', 'init', 'default', 'kernel', 'raw', 'user', 'mixed'), 0)
-            for block in shell_blocks(document):
-                for line in block.replace('\\\n', '').splitlines():
-                    with self.subTest(document=document.name, command=line):
-                        if line.lstrip().startswith('funcgraph '):
-                            parsed = cli.build_parser().parse_args(shlex.split(line)[1:])
-                            self.assertTrue(parsed.timeline and parsed.filter)
-                            self.assertTrue(parsed.output)
-                            counts['funcgraph'] += 1
-                        if line.startswith('fgreport ') and not line.startswith('fgreport --help'):
-                            arguments = shlex.split(line)[1:]
-                            is_init = arguments[0] == 'init'
-                            if not is_init and '-n' not in arguments and '--dry-run' not in arguments:
-                                arguments.insert(0, '-n')
-                            result = subprocess.run([sys.executable, str(ROOT / 'fgreport'), *arguments],
-                                                    cwd=ROOT, env=environment, text=True, capture_output=True, timeout=20)
-                            self.assertEqual(result.returncode, 0, result.stderr)
-                            if is_init:
-                                counts['init'] += 1
-                                continue
-                            prefix, _, invocation = result.stderr.splitlines()[0].partition(': ')
-                            self.assertEqual(prefix, 'fgreport')
-                            parsed = cli.build_parser().parse_args(shlex.split(invocation)[1:])
-                            self.assertTrue(parsed.timeline and parsed.enable_fold and parsed.filter)
-                            self.assertTrue(parsed.output)
-                            counts['fgreport'] += 1
-                        launcher = line.lstrip().split(' 2>&1 | tee ', 1)[0].removesuffix(' &&')
-                        match = re.match(r'^(fgcapture|sudo "\$recorder"|sudo "\$\(command -v fgcapture\)") (.*)$', launcher)
-                        if match:
-                            arguments = shlex.split(match[2])
-                            if arguments[0] == '--raw':
-                                parsed = capture.raw_parser().parse_args(arguments[1:])
-                                self.assertEqual(parsed.d, '2')
-                                self.assertTrue(parsed.output.endswith('sched.dat'))
-                                self.assertFalse(parsed.function_graph or parsed.command)
-                                self.assertTrue(match[1].startswith('sudo '))
-                                counts['raw'] += 1
-                                continue
-                            parsed = capture.parser().parse_args(arguments)
-                            self.assertEqual(parsed.command[0], '--')
-                            self.assertTrue(parsed.output)
-                            mode = next((mode for mode in ('kernel', 'user', 'mixed') if getattr(parsed, mode)), 'default')
-                            self.assertEqual(match[1].startswith('sudo '), mode != 'user')
-                            if mode == 'kernel':
-                                self.assertTrue(parsed.sched)
-                            if mode in ('default', 'kernel'):
-                                with patch.object(capture, 'kernel_command', return_value=0) as kernel_command:
-                                    self.assertEqual(capture.main(arguments), 0)
-                                    kernel_command.assert_called_once_with(arguments)
-                            counts[mode] += 1
-            self.assertEqual(counts, {'fgreport': 12, 'funcgraph': 2, 'init': 1,
-                                      'default': 1, 'kernel': 1, 'raw': 1, 'user': 1, 'mixed': 1})
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'cp', 'mktemp')),
+                         'needs Bash, cp and mktemp')
+    def test_readme_standalone_capture_needs_no_installed_funcgraph(self):
+        recipes = [[block for block in shell_blocks(readme) if './fgcapture.sh' in block]
+                   for readme in READMES]
+        self.assertEqual(*recipes)
+        recipe, = recipes[0]
+        sudo_shim = '''\
+sudo() {
+    [ "$#" = 7 ] && [ "$1" = bash ] && [ "$2" = ./fgcapture.sh ] && [ "$3" = -o ] &&
+        [ "$5" = -- ] && [ "$6" = cat ] && [ "$7" = /etc/hostname ] || return 99
+    [ "$CAPTURE_STATUS" = 0 ] || return "$CAPTURE_STATUS"
+    bash ./fgcapture.sh --help > /dev/null && cp -- "$TRACE_FIXTURE" "$4"
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='fg standalone capture ') as directory:
+            root = Path(directory)
+            (root / 'fgcapture.sh').symlink_to(ROOT / 'fgcapture.sh')
+            sample = ROOT / 'samples/sample_io.txt'
+            for status in (0, 12):
+                with self.subTest(status=status):
+                    result = subprocess.run(
+                        ['bash', '-c', sudo_shim + recipe], cwd=root,
+                        env=dict(os.environ, PATH=os.defpath, CAPTURE_STATUS=str(status), TRACE_FIXTURE=str(sample)),
+                        text=True, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    if status:
+                        self.assertNotIn('Trace: ', result.stdout)
+                        self.assertEqual(len(list(root.glob('funcgraph-capture.*/trace.txt'))), 1)
+                    else:
+                        recording, = root.glob('funcgraph-capture.*/trace.txt')
+                        self.assertIn(f'Trace: {recording}', result.stdout)
+                        self.assertEqual(recording.read_bytes(), sample.read_bytes())
 
-    def test_readme_offline_replay_keeps_mixed_arguments_callers_and_sources(self):
+    def test_focused_offline_replay_keeps_mixed_arguments_callers_and_sources(self):
         with tempfile.TemporaryDirectory(prefix='fg-readme-') as directory:
             root = Path(directory) / 'checkout with spaces'
             samples = root / 'samples'
@@ -2575,12 +2603,13 @@ glxinfo() {
             configuration = root / 'unrelated.ini'
             configuration.write_text('[default]\nvmlinux = /missing/kernel\n', encoding='utf-8')
             environment = dict(os.environ, FG_CONFIG=str(configuration), FG_PRESET='unrelated-kernel')
-            launcher = shlex.quote(sys.executable) + ' ' + shlex.quote(str(ROOT / 'fgreport'))
-            recipes = [line.replace('fgreport', launcher, 1) for block in shell_blocks(READMES[1])
-                       for line in block.replace('\\\n', '').splitlines()
-                       if line.startswith(('mkdir ', 'fgreport ')) and 'build/examples' in line]
-            self.assertEqual(len(recipes), 5)
-            result = subprocess.run(['bash', '-eu', '-c', '\n'.join(recipes)], cwd=root,
+            generate = quick_start_blocks('examples.md', 'Offline replay')[0]
+            focus, = quick_start_blocks('examples.md', 'Save a report for one task', level=3)
+            converter = shlex.join([sys.executable, str(ROOT / 'funcgraph.py')])
+            launcher = shlex.join([sys.executable, str(ROOT / 'fgreport')])
+            commands = (f'funcgraph() {{ {converter} "$@"; }}\n'
+                        f'fgreport() {{ {launcher} "$@"; }}\n' + generate + '\n' + focus)
+            result = subprocess.run(['bash', '-eu', '-c', commands], cwd=root,
                                     env=environment, text=True, capture_output=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             reports = root / 'build/examples'
@@ -2628,8 +2657,9 @@ glxinfo() {
             environment = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ.get('PATH', ''),
                                FG_CONFIG=str(config), FG_PRESET='unrelated-kernel')
             pack, unpack = [block for block in shell_blocks(GUIDES[1]) if 'mixed.report.tar.gz' in block]
+            focus, = quick_start_blocks(GUIDES[1].name, 'Save a report for one task', level=3)
             blocks = (block for heading in ('Offline replay', 'Large reports and the local viewer')
-                      for block in quick_start_blocks(GUIDES[1].name, heading) if block not in (pack, unpack))
+                      for block in quick_start_blocks(GUIDES[1].name, heading) if block not in (pack, unpack, focus))
             lines = (re.sub(r' &&$', '', line.strip()) for block in blocks
                      for line in block.replace('\\\n', '').splitlines())
             recipes = list(dict.fromkeys(line for line in lines if line == 'mkdir -p build/examples' or (

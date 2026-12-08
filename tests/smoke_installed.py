@@ -353,13 +353,14 @@ class InstalledPackageTest(unittest.TestCase):
                          str(ROOT / 'tests' / 'data' / 'pi4_sched.txt'))
         self.assertIn('id="tlData"', output.read_text(encoding='utf-8'))
 
-    def test_readme_sample_report_with_installed_wheel(self):
-        readmes = [(ROOT / filename).read_text(encoding='utf-8') for filename in ('README.md', 'README.cn.md')]
+    def test_documented_sample_report_with_installed_wheel(self):
+        guides = [(ROOT / filename).read_text(encoding='utf-8')
+                  for filename in ('docs/examples.md', 'docs/examples.cn.md')]
         download_url = 'https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt'
         recipes = []
-        for readme in readmes:
-            self.assertIn(f']({download_url})', readme)
-            recipe, = (block for block in re.findall(r'^```bash\n(.*?)^```', readme, re.M | re.S)
+        for guide in guides:
+            self.assertIn(f']({download_url})', guide)
+            recipe, = (block for block in re.findall(r'^```bash\n(.*?)^```', guide, re.M | re.S)
                        if 'funcgraph-sample.XXXXXX' in block)
             self.assertIn(download_url, recipe)
             recipes.append(recipe)

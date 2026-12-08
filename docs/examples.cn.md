@@ -529,6 +529,31 @@ fgreport -P -o recv-only.html samples/sample_io.txt -- --no-config --graph '^__x
 
 看到 `hidden by the current filter` 时，先清除或修改共享筛选，不必重新生成报告。如果清除后仍找不到[所需数据](guide.cn.md#判断数据在哪一步缺失)，再核对报告生成选项和原始记录。
 
+## 用样例验证安装
+
+激活虚拟环境后，用 Bash 运行下面的命令。不必检出仓库：当前目录已有 [sample_io.txt 原始文本](https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt) 时直接用其副本，否则用 `curl` 下载。每次在新目录保存样例和报告，不覆盖旧文件：
+
+```bash
+(
+  set -e
+  work=$(mktemp -d "$PWD/funcgraph-sample.XXXXXX")
+  if [ -f sample_io.txt ]; then
+    cp -- sample_io.txt "$work/sample_io.txt"
+  else
+    curl -fL -o "$work/sample_io.txt" https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt
+  fi
+  cd -- "$work"
+  if ! grep -Fxq '# tracer: function_graph' sample_io.txt; then
+    printf '%s\n' 'Expected the raw function_graph sample, not a web page.' >&2
+    exit 1
+  fi
+  funcgraph --no-config --timeline --filter --report-mode single --output sample-report.html sample_io.txt
+  printf 'Report: %s\n' "$work/sample-report.html"
+)
+```
+
+只在命令成功后用浏览器打开最后 `Report:` 行指定的文件。在 **Timeline → Find function** 输入 `^__x64_sys_sendto$` 并按回车，应有一次匹配。不需要内核镜像或采集权限，命令也不读取本机配置。如果提示不是样例文本，请从原始文本链接重新下载，避免用 GitHub 文件预览网页代替。
+
 ## 离线复现
 
 用发布页上的 FuncGraph 源码包（`funcgraph-VERSION.tar.gz`）或仓库副本。两者都包含示例
@@ -560,6 +585,15 @@ funcgraph --no-config samples/sample_mixed.jsonl --timeline --enable-fold --filt
 这里的 `--user-src samples` **只适用于已有公开 JSONL**，其路径是 `demo_mixed.c`。
 按[编译与采集案例](capture.cn.md#最短流程)新抓的记录通常保存 `samples/demo_mixed.c`，
 应在仓库根目录传 `--user-src "$PWD"`。以记录中的路径为准；源码根不会重写路径。
+
+### 单独保存一个任务的报告
+
+在 `kernel.html` 的 **Text → Filter → cpu** 选择 CPU 6，可以找到 `demo_io`（PID 613）。另存一份报告，只保留这个任务的 `read` 调用树。第一条命令预览转换，第二条才写入文件：
+
+```bash
+fgreport -P -n -o build/examples/task.html samples/sample_io.txt -- --no-config --pid 613 --graph '^__x64_sys_read$'
+fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --pid 613 --graph '^__x64_sys_read$'
+```
 
 ### 用 fgreport 缩短命令与添加对比
 

@@ -2,9 +2,11 @@
 
 [简体中文](capture.cn.md) · [Install](../README.md#install) · [Command-line reference](cli.md#fgcapture)
 
-`fgcapture` keeps the kernel-only text recorder and adds user-only and mixed
-recording through the same entry point. `fgcapture.sh --user` / `--mixed`
-also delegate to it when the Python package is installed.
+`fgcapture` is the installed entry point for kernel text, raw, user-only and mixed
+recording. To record kernel text on a machine without FuncGraph, use the
+[standalone `fgcapture.sh` example](../README.md#no-funcgraph-on-the-target-fgcapturesh).
+The Bash script uses standard Linux tools such as `flock`; it does not need Python
+in kernel-text mode. Its `--user` and `--mixed` options delegate to the Python recorder.
 
 Already have a trace? [Open it without recording again](../README.md#already-have-a-trace-generate-a-report-directly).
 No trace yet? [Replay the included samples without capture privileges](examples.md#offline-replay).
@@ -251,7 +253,7 @@ Activate the virtual environment where FuncGraph is installed and run this in Ba
 
 Keep `kernel.txt` to regenerate the report on another machine. It is ftrace text, not a KernelShark `.dat` or an uftrace directory for `--uftrace`.
 
-To resolve types and source, use the matching image and source tree; see the [source and type options](../README.md#source-and-type-information).
+To resolve types and source, use the matching image and source tree; see the [source and type options](guide.en.md#check-source-and-types).
 
 ## Trace threads in a running process
 
@@ -392,6 +394,27 @@ automatically acquire this wrapper's state protection. See the
 [uftrace guide](uftrace.md) for the complete export/visualization contract.
 
 ## Preserve, share and troubleshoot
+
+### Record with a capture log
+
+This version of the [README quick start](../README.md#quick-start) saves the recorder's output as well as the trace. Run it in Bash on an idle Linux test machine after activating your virtual environment. The workload after `--` runs as root.
+
+```bash
+(
+  set -eo pipefail
+  if ! recorder=$(command -v fgcapture) || ! command -v fgreport >/dev/null; then
+    printf '%s\n' 'fgcapture or fgreport not found. Install FuncGraph and activate its virtual environment.' >&2
+    exit 127
+  fi
+  work=$(mktemp -d "$PWD/funcgraph-capture.XXXXXX")
+  printf 'Capture directory: %s\n' "$work"
+  sudo "$recorder" -o "$work/kernel.txt" -- cat /etc/hostname 2>&1 | tee "$work/capture.log"
+  FG_CONFIG=/dev/null fgreport -P --report-mode single -o "$work/kernel.html" "$work/kernel.txt" -- --no-config
+  printf 'Report: %s\n' "$work/kernel.html"
+)
+```
+
+Even if a report was generated, check `capture.log` for a nonzero workload exit or lost-event warnings. If only conversion failed, keep `kernel.txt` and retry that step.
 
 The `.data` suffix is only a naming convention: both `capture` and `mixed.data`
 are valid. Select input handling by recording mode, not just the extension.

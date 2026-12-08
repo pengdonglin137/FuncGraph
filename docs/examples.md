@@ -533,6 +533,31 @@ Open the [kernel-only sample](https://pengdonglin137.github.io/FuncGraph/sample.
 
 When you see `hidden by the current filter`, clear or edit the shared filter before regenerating the report. If the [data still appears to be missing](guide.en.md#find-where-the-data-is-missing), check how the report was generated and what the original trace contains.
 
+## Try the installed wheel with a sample
+
+Activate the virtual environment, then run this in Bash. No checkout is needed. It copies [the raw `sample_io.txt` file](https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt) if it is already in your current directory, or downloads it with `curl` otherwise. Each run keeps the sample and report in a new directory without replacing older files:
+
+```bash
+(
+  set -e
+  work=$(mktemp -d "$PWD/funcgraph-sample.XXXXXX")
+  if [ -f sample_io.txt ]; then
+    cp -- sample_io.txt "$work/sample_io.txt"
+  else
+    curl -fL -o "$work/sample_io.txt" https://raw.githubusercontent.com/pengdonglin137/FuncGraph/master/samples/sample_io.txt
+  fi
+  cd -- "$work"
+  if ! grep -Fxq '# tracer: function_graph' sample_io.txt; then
+    printf '%s\n' 'Expected the raw function_graph sample, not a web page.' >&2
+    exit 1
+  fi
+  funcgraph --no-config --timeline --filter --report-mode single --output sample-report.html sample_io.txt
+  printf 'Report: %s\n' "$work/sample-report.html"
+)
+```
+
+Only after the command succeeds, open the file named on the final `Report:` line. In **Timeline → Find function**, enter `^__x64_sys_sendto$` and press Enter: you should find one matching call. No kernel image, capture permissions, or local FuncGraph configuration is needed. If the check rejects the sample, download it again from the raw link, not the GitHub file preview page.
+
 ## Offline replay
 
 Use the FuncGraph source archive (`funcgraph-VERSION.tar.gz` from Releases) or a
@@ -569,6 +594,15 @@ Here `--user-src samples` is specific to the **existing public JSONL**, which st
 `demo_mixed.c`. Fresh recordings from the [build/capture case](capture.md#quick-start)
 usually store `samples/demo_mixed.c`, requiring `--user-src "$PWD"` from the checkout
 root. Use the recorded path; choosing a source root does not rewrite paths.
+
+### Save a report for one task
+
+In `kernel.html`, select CPU 6 in **Text → Filter → cpu** to find `demo_io` (PID 613). Save a second report with just that task's `read` call trees. The first command previews the conversion; the second writes the file:
+
+```bash
+fgreport -P -n -o build/examples/task.html samples/sample_io.txt -- --no-config --pid 613 --graph '^__x64_sys_read$'
+fgreport -P -o build/examples/task.html samples/sample_io.txt -- --no-config --pid 613 --graph '^__x64_sys_read$'
+```
 
 ### Shorter commands and comparison with fgreport
 

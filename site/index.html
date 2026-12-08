@@ -128,8 +128,8 @@
         <p>不是所有 <code>.jsonl</code> 都是 FuncGraph 导出。若命令提示文件头或结束标记有误，请<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/uftrace.cn.md#导入失败时">核对格式或索取完整副本</a>。</p>
       </div>
     </div>
-    <p lang="en">Not sure what produced your file? <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.md#identify-an-unfamiliar-recording">Check the recording header</a> instead of guessing from the extension.</p>
-    <p lang="zh">不知道文件是用什么录的？<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/README.cn.md#识别来源不明的记录">检查记录的文件头</a>，不要只看后缀。</p>
+    <p lang="en">Not sure what produced your file? <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.md#identify-an-unfamiliar-recording">Check the recording header</a> instead of guessing from the extension.</p>
+    <p lang="zh">不知道文件是用什么录的？<a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/raw-input.cn.md#识别来源不明的记录">检查记录的文件头</a>，不要只看后缀。</p>
   </section>
 
   <section id="downloads" tabindex="-1" aria-labelledby="downloads-title">
@@ -310,14 +310,14 @@
   <p lang="zh">在 tracefs 空闲的 Linux 目标机上用 Bash 执行。每次将记录、采集日志和报告保存在新目录。</p>
 <pre>(
   set -eo pipefail
-  if ! recorder=$(command -v fgcapture) || ! command -v funcgraph &gt;/dev/null; then
-    printf '%s\n' 'fgcapture or funcgraph not found. Install FuncGraph and activate its virtual environment.' &gt;&amp;2
+  if ! recorder=$(command -v fgcapture) || ! command -v fgreport &gt;/dev/null; then
+    printf '%s\n' 'fgcapture or fgreport not found. Install FuncGraph and activate its virtual environment.' &gt;&amp;2
     exit 127
   fi
   work=$(mktemp -d "$PWD/funcgraph-capture.XXXXXX")
   printf 'Capture directory: %s\n' "$work"
   sudo "$recorder" -o "$work/kernel.txt" -- cat /etc/hostname 2&gt;&amp;1 | tee "$work/capture.log"
-  funcgraph --no-config --timeline --enable-fold --filter --output "$work/kernel.html" "$work/kernel.txt"
+  FG_CONFIG=/dev/null fgreport -P --report-mode single -o "$work/kernel.html" "$work/kernel.txt" -- --no-config
   printf 'Report: %s\n' "$work/kernel.html"
 )</pre>
   <p lang="en">Open the file named on the final <code>Report:</code> line. On a headless target, copy it to a computer with a browser. If a command is missing, <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/guide.en.md#check-which-command-is-running">check the install and command path</a>. If the run printed a capture directory but no report, keep <code>capture.log</code> if present and <a href="https://github.com/pengdonglin137/FuncGraph/blob/master/docs/capture.md#check-what-was-saved-after-a-capture-error">check what was saved before recording again</a>.</p>

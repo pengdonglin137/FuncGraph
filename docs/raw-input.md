@@ -1,6 +1,6 @@
 # Binary raw input
 
-[简体中文](raw-input.cn.md) · [Identify other recording formats](../README.md#identify-an-unfamiliar-recording) · [Open an existing HTML report](viewer.md#usage)
+[简体中文](raw-input.cn.md) · [Identify other recording formats](#identify-an-unfamiliar-recording) · [Open an existing HTML report](viewer.md#usage)
 
 FuncGraph accepts **trace-cmd `trace.dat` containers**, detected by their magic bytes, not their filename. The container carries the event layouts, endianness, word size, clock and symbol metadata needed to decode a capture. A bare `trace_pipe_raw` page stream is **not** supported: renaming it to `.dat` does not supply this metadata. `trace-cmd report -R` field text, perf.data and Perfetto protobufs are not function_graph inputs either.
 
@@ -36,13 +36,27 @@ If the sender should have provided the original trace-cmd container but you can'
 fgreport -P -o recording-raw.html recording.dat -- --no-config --input-format raw
 ```
 
-If you see `raw input must be a trace-cmd trace.dat container`, [identify the file format](../README.md#identify-an-unfamiliar-recording) first:
+If you see `raw input must be a trace-cmd trace.dat container`, [identify the file format](#identify-an-unfamiliar-recording) first:
 
 - For a field dump from `trace-cmd report -R`, ask the sender for the original container. Renaming it or dropping the check can't recover the container metadata.
-- For valid ftrace `function_graph` text or FuncGraph uftrace JSONL, use the [matching import command](../README.md#already-have-a-trace-generate-a-report-directly) without `--input-format raw`.
+- For valid ftrace `function_graph` text or FuncGraph uftrace JSONL, use the import command for [text](../README.md#already-have-a-trace-generate-a-report-directly) or [JSONL](uftrace.md#open-a-recording-you-already-have) instead.
 - For a compressed file with the wrong suffix, [check the decompressed header](#check-a-compressed-recordings-header). This option does not force decompression.
 
 The option requires a container for the primary input, not a particular set of events. It does not constrain the `--compare` baseline. If the error is `no function_graph or scheduling events or KVM events in selected buffer`, the format check passed; [find the right buffer](#select-a-recording-buffer). After conversion, [check that it contains the events you need](#check-what-a-converted-buffer-contains).
+
+### Identify an unfamiliar recording
+
+Run `file -- "recording.dat"` with the actual filename to check for compression. For compressed files, [check the inner header](#check-a-compressed-recordings-header). A gzip-compressed trace-cmd recording without a `.gz` suffix can be [converted without renaming it](#convert-a-file-with-the-wrong-suffix-without-renaming-it).
+
+- **Trace-cmd container:** if `file` just says `data`, read the first ten bytes without printing binary to the terminal:
+
+  ```bash
+  od -An -tx1 -N 10 -- "recording.dat"
+  ```
+
+  `17 08 44 74 72 61 63 69 6e 67` identifies a trace-cmd header. It does not show whether the recording is complete or includes the events you need.
+- **ftrace text:** if the original header is present, look for `# tracer: function_graph`. [`trace-cmd report -R` field dumps](#require-a-binary-recording) are not this format. See [text conversion](../README.md#already-have-a-trace-generate-a-report-directly).
+- **FuncGraph uftrace JSONL:** the first record should contain `"type":"metadata"` and schema `funcgraph.uftrace.v1`. If you have `task.txt` and per-task `.dat` files instead, [import the full uftrace directory](uftrace.md#open-a-recording-you-already-have), not an individual `.dat`.
 
 ### Select a recording buffer
 

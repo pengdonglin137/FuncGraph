@@ -2,8 +2,9 @@
 
 [English](capture.md) · [安装](../README.cn.md#安装) · [命令行参考](cli.cn.md#fgcapture)
 
-`fgcapture` 保留原来的纯内核文本采集，并通过同一个入口提供仅用户态和混合采集。
-`fgcapture.sh` 保持兼容，也接受 `--user` / `--mixed`（需要安装 Python 包）。
+安装后的 `fgcapture` 支持内核文本、二进制、仅用户态和混合采集。目标机没装 FuncGraph 时，可以用
+[独立脚本 `fgcapture.sh`](../README.cn.md#目标机没装-funcgraph用-fgcapturesh)录内核文本；它需要 Bash 和 `flock` 等 Linux 命令，不需要 Python。
+脚本收到 `--user` 或 `--mixed` 时则会转交 Python 版采集器。
 不再需要为常规混合采集手工拼接 uftrace 的时钟、调用点、参数、调度和生命周期选项。
 
 手里已有记录？[直接打开，不用再采集](../README.cn.md#已有记录直接生成报告)。
@@ -229,7 +230,7 @@ BTF 只在存在匹配类型及已记录参数时修正内核参数，不恢复�
 
 `kernel.txt` 是可在分析机重放的 ftrace 文本，不是 KernelShark 的 `.dat`，也不是传给 `--uftrace` 的目录。
 
-要解析内核类型及源码，使用与采集匹配的内核镜像和源码树，见[源码与类型选项](../README.cn.md#源码与类型信息)。
+要解析内核类型及源码，使用与采集匹配的内核镜像和源码树，见[源码与类型选项](guide.cn.md#核对源码和类型)。
 
 ## 跟踪正在运行的进程的线程
 
@@ -358,6 +359,27 @@ sudo "$(command -v fgcapture)" --mixed -g '__x64_sys_sendto,__x64_sys_recvfrom' 
 详见 [uftrace 导出与可视化契约](uftrace.cn.md)。
 
 ## 保存、共享与排查
+
+### 录制并保留采集日志
+
+这个版本的 [README 快速开始](../README.cn.md#快速开始)会同时保存记录和采集日志。在空闲的 Linux 测试机上激活虚拟环境，再用 Bash 运行。`--` 后的被测命令会以 root 运行。
+
+```bash
+(
+  set -eo pipefail
+  if ! recorder=$(command -v fgcapture) || ! command -v fgreport >/dev/null; then
+    printf '%s\n' 'fgcapture or fgreport not found. Install FuncGraph and activate its virtual environment.' >&2
+    exit 127
+  fi
+  work=$(mktemp -d "$PWD/funcgraph-capture.XXXXXX")
+  printf 'Capture directory: %s\n' "$work"
+  sudo "$recorder" -o "$work/kernel.txt" -- cat /etc/hostname 2>&1 | tee "$work/capture.log"
+  FG_CONFIG=/dev/null fgreport -P --report-mode single -o "$work/kernel.html" "$work/kernel.txt" -- --no-config
+  printf 'Report: %s\n' "$work/kernel.html"
+)
+```
+
+即使生成了报告，也要检查 `capture.log`，确认被测命令是否非零退出或是否出现丢事件警告。如果只有转换失败，保留 `kernel.txt`，只重试转换即可。
 
 目录名的 `.data` 只是约定；`capture` 和 `mixed.data` 都可以。区分输入格式时以采集
 模式和命令为准，不要仅凭扩展名判断。

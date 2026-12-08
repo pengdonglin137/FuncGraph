@@ -1,6 +1,6 @@
 # 二进制 raw 输入
 
-[English](raw-input.md) · [识别其他记录格式](../README.cn.md#识别来源不明的记录) · [打开已有 HTML 报告](viewer.cn.md#使用)
+[English](raw-input.md) · [识别其他记录格式](#识别来源不明的记录) · [打开已有 HTML 报告](viewer.cn.md#使用)
 
 FuncGraph 现支持 **trace-cmd 的 `trace.dat` 容器**，按文件魔数而非扩展名识别。容器包含解码所需的事件格式、字节序、字长、时钟和符号元数据。**不支持独立的 `trace_pipe_raw` 裸页流**：改名为 `.dat` 不会补齐这些信息。`trace-cmd report -R` 的逐事件字段文本、perf.data 和 Perfetto protobuf 也不是 function_graph 文本输入。
 
@@ -36,13 +36,27 @@ Ubuntu 22.04 上如果旧版桌面包的转换器报 `GLIBC_… not found`，不
 fgreport -P -o recording-raw.html recording.dat -- --no-config --input-format raw
 ```
 
-如果看到 `raw input must be a trace-cmd trace.dat container`，先[识别文件格式](../README.cn.md#识别来源不明的记录)：
+如果看到 `raw input must be a trace-cmd trace.dat container`，先[识别文件格式](#识别来源不明的记录)：
 
 - 收到的是 `trace-cmd report -R` 导出的逐事件文本，就向采集方索取原始容器。改名或去掉检查都不能补回容器里的元数据。
-- 收到的是合法的 ftrace `function_graph` 文本或 FuncGraph uftrace JSONL，就用[对应的导入命令](../README.cn.md#已有记录直接生成报告)，不要加 `--input-format raw`。
+- 收到的是合法的 ftrace `function_graph` 文本或 FuncGraph uftrace JSONL，就用[文本](../README.cn.md#已有记录直接生成报告)或 [JSONL](uftrace.cn.md#打开已有记录)的导入命令，不要加 `--input-format raw`。
 - 文件确实经过压缩却缺少正确后缀，就[核对解压后的文件头](#检查压缩记录的文件头)，而不是用这个选项强制解压。
 
 此选项只要求主输入是容器，不约束 `--compare` 的基线。若报 `no function_graph or scheduling events or KVM events in selected buffer`，格式检查已通过，应[选择正确的缓冲区](#选择记录缓冲区)。即使转换成功，也要[核对其中是否有需要的事件](#核对选中的缓冲区解出了什么)。
+
+### 识别来源不明的记录
+
+用 `file -- "recording.dat"` 检查实际文件是否经过压缩。如果是，[检查解压后的文件头](#检查压缩记录的文件头)。gzip 压缩的 trace-cmd 记录即使没有 `.gz` 后缀，也可以[不改原件直接转换](#后缀不对时保留原件并转换)。
+
+- **trace-cmd 容器：** 如果 `file` 只显示 `data`，可读前 10 个字节，不用把二进制内容直接打印到终端：
+
+  ```bash
+  od -An -tx1 -N 10 -- "recording.dat"
+  ```
+
+  `17 08 44 74 72 61 63 69 6e 67` 是 trace-cmd 文件头，但不能据此判断记录是否完整或包含所需事件。
+- **ftrace 文本：** 如果保留了原始文件头，查找 `# tracer: function_graph`。[`trace-cmd report -R` 的逐事件字段](#要求输入必须是二进制容器)不是这种格式。参见[文本转换](../README.cn.md#已有记录直接生成报告)。
+- **FuncGraph uftrace JSONL：** 第一条记录应包含 `"type":"metadata"` 和 `funcgraph.uftrace.v1` schema。如果手里是 `task.txt` 和各任务 `.dat` 文件，请[导入整个 uftrace 目录](uftrace.cn.md#打开已有记录)，不要单独选某个 `.dat`。
 
 ### 选择记录缓冲区
 
