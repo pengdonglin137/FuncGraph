@@ -11693,7 +11693,19 @@ public:
                  traceTimestamp(first), traceTimestamp(last));
         using EventOrder = Analysis::EventOrder;
         auto scanFrom = [rows, candidates = std::move(candidates), streamId, tep = events.tep, isText = events.text, cpuFilter]
-                (int64_t firstRow, EventOrder order) {
+                (int64_t firstRow, EventOrder order, const std::vector<Analysis::EventRowRange> &limits) {
+            std::vector<RowRange> bounded;
+            for (const auto &candidate : candidates) {
+                for (const auto &limit : limits) {
+                    if (limit.first >= candidate.end)
+                        break;
+                    const auto first = std::max<int64_t>(candidate.begin, limit.first);
+                    const auto last = std::min<int64_t>(candidate.end - 1, limit.last);
+                    if (first <= last)
+                        bounded.push_back({ssize_t(first), ssize_t(last + 1)});
+                }
+            }
+            const auto &ranges = limits.empty() ? candidates : bounded;
             struct EventType {
                 QString name, subsystem;
             };
@@ -11744,9 +11756,9 @@ public:
                     QStringLiteral("Counts recorded events only; Events tab filters do not apply."), state->lost};
             }};
             if (order == EventOrder::LatestFirst) {
-                auto range = std::upper_bound(candidates.begin(), candidates.end(), firstRow,
+                auto range = std::upper_bound(ranges.begin(), ranges.end(), firstRow,
                     [](int64_t row, const RowRange &candidate) { return row < candidate.begin; });
-                while (range != candidates.begin()) {
+                while (range != ranges.begin()) {
                     --range;
                     const auto last = std::min(range->end - 1, ssize_t(firstRow));
                     scan.sources.push_back({size_t(last - range->begin + 1), [sample, last](size_t index) {
@@ -11754,9 +11766,9 @@ public:
                     }});
                 }
             } else {
-                auto range = std::upper_bound(candidates.begin(), candidates.end(), firstRow,
+                auto range = std::upper_bound(ranges.begin(), ranges.end(), firstRow,
                     [](int64_t row, const RowRange &candidate) { return row < candidate.end; });
-                for (; range != candidates.end(); ++range) {
+                for (; range != ranges.end(); ++range) {
                     const auto begin = std::max(range->begin, ssize_t(firstRow));
                     scan.sources.push_back({size_t(range->end - begin), [sample, begin](size_t index) {
                         return sample(begin + ssize_t(index));
@@ -11765,8 +11777,10 @@ public:
             }
             return scan;
         };
-        return Analysis::Query{first, last, label, false, [scanFrom] { return scanFrom(0, EventOrder::EarliestFirst); },
-                               cpuFilter, std::move(scanFrom)};
+        Analysis::Query query{first, last, label, false, [scanFrom] { return scanFrom(0, EventOrder::EarliestFirst, {}); },
+            cpuFilter, [scanFrom](int64_t row, EventOrder order) { return scanFrom(row, order, {}); }};
+        query.makeOrderedEventScanInRows = std::move(scanFrom);
+        return query;
     }
 
     std::optional<fg::RangeAnalysis::Query> prepareCpuActivity(kshark_entry *const *rows, ssize_t size,

@@ -1498,9 +1498,13 @@ struct QueryKey {
     }
 };
 
+enum class PageMove { First, Next, Previous, Restore };
+
 struct GroupView {
     QString filter, selected;
     std::optional<QString> pageStart;
+    std::optional<int> visibleSelectedRow;
+    std::optional<PageMove> turn;
     RangeAnalysis::Category category;
     int column = 2, selectedColumn = 0, scroll = 0;
     int durationChoice = 0;
@@ -2120,6 +2124,9 @@ struct RangeAnalysis::State {
                     const auto &position = sides[side]->reading.position;
                     saved.anchors[side] = {anchor(position.row), anchor(position.anchor),
                         anchor(position.rankBoundary ? position.rankBoundary->row : -1)};
+                    if (const auto &turn = position.turn)
+                        std::transform(turn->edges.cbegin(), turn->edges.cend(), saved.anchors[side].turn.begin(),
+                                       [&anchor](const Instance &sample) { return anchor(sample.row); });
                 }
             }
             saved.countedOffset = offset(eventCpuStream);
@@ -2211,6 +2218,14 @@ struct RangeAnalysis::State {
                     if (selected->row < 0 || !shiftInstance(*selected, shift))
                         selected.reset();
                 }
+                if (auto &turn = position.turn) {
+                    for (size_t edge = 0; edge < turn->edges.size(); ++edge) {
+                        auto &sample = turn->edges[edge];
+                        sample.row = row(saved.anchors[side].turn[edge]);
+                        if (!shiftInstance(sample, shift))
+                            sample.row = -1;
+                    }
+                }
                 if (const auto window = std::exchange(reading.window, {}); window && current && saved.countedOffset) {
                     const auto [first, last] = *window;
                     if (first + shift >= INT64_MIN && last + shift <= INT64_MAX)
@@ -2228,18 +2243,8 @@ struct RangeAnalysis::State {
                 }
                 const auto *request = side ? baselineRequest : currentRequest;
                 reading.pageSearch.reset();
-                if (request && position.row >= 0 && reading.window != Interval{request->start, request->end}) {
-                    if (request->makeOrderedEventScanFrom) {
-                        reading.pageSearch.emplace(InstancePageSearch{position.row, {true, reading.reading.order == 1}});
-                    } else if (auto selected = position.selectedSample; selected && mode != Metric::Events) {
-                        const auto first = std::max(request->start, selected->start);
-                        const auto last = std::min(request->end, selected->end);
-                        if (last > first || (last == first && selected->start == selected->end)) {
-                            selected->duration = quint64(last) - quint64(first);
-                            reading.pageSearch.emplace(InstancePageSearch{position.row, {reading.reading.order == 1}, selected});
-                        }
-                    }
-                }
+                if (request && reading.window != Interval{request->start, request->end})
+                    prepareInstancePageSearch(reading, *request, mode);
             }
         }
     }
@@ -2534,8 +2539,13 @@ struct RangeAnalysis::State {
             const auto *item = table->item(table->currentRow(), 0);
             view.selected = item && item->isSelected() ? recordedName(item) : QString();
             view.selectedColumn = view.selected.isEmpty() ? 0 : table->currentColumn();
+            view.visibleSelectedRow.reset();
+            if (!view.selected.isEmpty() && table->viewport()->rect().intersects(table->visualItemRect(item)))
+                view.visibleSelectedRow = item->row();
             view.scroll = table->verticalScrollBar()->value();
             view.pageStart = !ranking || ranking->move != PageMove::First ? groupPageStart() : std::nullopt;
+            view.turn = ranking && (ranking->move == PageMove::Next || ranking->move == PageMove::Previous) ?
+                std::optional{ranking->move} : std::nullopt;
         }
         return view;
     }
@@ -3051,8 +3061,6 @@ struct RangeAnalysis::State {
         rangesChanged(ranges);
     }
 
-    enum class PageMove { First, Next, Previous, Restore, RestoreSelection };
-
     struct GroupWindow {
         std::vector<RankedGroup> entries;
         qsizetype offset, total, matches;
@@ -3071,22 +3079,21 @@ struct RangeAnalysis::State {
         qsizetype total = 0, matches = 0;
         bool initial, compare;
         ComparisonFormat format;
-        std::optional<int> scroll;
+        std::optional<int> scroll, visibleSelectedRow;
         PageMove move = PageMove::First;
+        std::optional<PageMove> turn;
         std::optional<RankedGroup> boundary;
         qsizetype eligible = 0;
         quint64 minimumLongest = 0;
         bool exactName = false;
         int selectedColumn = 0;
-        bool restoringSelection = false;
-        std::optional<RankedGroup> selectedMatch;
         std::vector<RankedGroup> predecessors;
     };
 
     std::optional<QString> groupPageStart() const
     {
         const auto *first = table->item(0, 0);
-        return groupOffset > 0 && first ? std::optional(recordedName(first)) : std::nullopt;
+        return first ? std::optional(recordedName(first)) : std::nullopt;
     }
 
     void updateGroupPager(qsizetype offset, qsizetype matches)
@@ -3155,34 +3162,37 @@ struct RangeAnalysis::State {
         }
         if (resultMetric != Metric::Events)
             ranking->minimumLongest = groupDuration->currentData().toULongLong();
+        ranking->format = comparisonFormat();
         if (saved) {
             ranking->selected = saved->selected;
             ranking->selectedColumn = compare ? saved->selectedColumn : 0;
+            ranking->visibleSelectedRow = saved->visibleSelectedRow;
             ranking->scroll = saved->scroll;
-            ranking->restoringSelection = !saved->selected.isEmpty();
-            if (saved->pageStart) {
-                move = PageMove::Restore;
-                boundary = saved->pageStart;
+            ranking->turn = saved->turn;
+            std::array anchors{&saved->selected, saved->pageStart ? &*saved->pageStart : nullptr};
+            if (saved->turn)
+                std::swap(anchors[0], anchors[1]);
+            for (const auto *name : anchors) {
+                if (name && !name->isEmpty() && (ranking->boundary = matchingRankBoundary(*name, *ranking))) {
+                    move = PageMove::Restore;
+                    break;
+                }
             }
         }
-        ranking->format = comparisonFormat();
         if (move == PageMove::Next || move == PageMove::Previous) {
             ranking->selected.clear();
             ranking->scroll = 0;
             if (showCachedGroupPage(move))
                 return;
         }
-        if (boundary) {
-            const auto current = groups.constFind(*boundary);
-            const auto base = compare ? baseline->groups.constFind(*boundary) : GroupIterator{};
-            if (current != groups.cend())
-                ranking->boundary = rankEntry(current, false, *ranking);
-            else if (compare && base != baseline->groups.cend())
-                ranking->boundary = rankEntry(base, true, *ranking);
-            if (ranking->boundary)
-                ranking->move = move;
+        if (boundary)
+            ranking->boundary = matchingRankBoundary(*boundary, *ranking);
+        if (ranking->boundary) {
+            ranking->move = move;
+            if (move == PageMove::Restore)
+                ranking->predecessors.reserve(groupPredecessorLimit(*ranking));
         }
-        ranking->top.reserve(groupRankLimit(ranking->move));
+        ranking->top.reserve(groupRankLimit(*ranking));
         if (initial) {
             category->setEnabled(false);
             groupDuration->setEnabled(false);
@@ -3194,9 +3204,16 @@ struct RangeAnalysis::State {
         rankTimer.schedule(delay);
     }
 
-    static int groupRankLimit(PageMove move)
+    static int groupRankLimit(const Ranking &work)
     {
-        return move == PageMove::Next || move == PageMove::Previous ? nearbyGroupLimit : shownLimit;
+        if (work.move == PageMove::Next || work.move == PageMove::Previous)
+            return nearbyGroupLimit;
+        return work.move == PageMove::Restore && work.turn == PageMove::Next ? 2 * shownLimit : shownLimit;
+    }
+
+    static int groupPredecessorLimit(const Ranking &work)
+    {
+        return work.turn == PageMove::Previous ? 2 * shownLimit - 1 : shownLimit - 1;
     }
 
     bool showCachedGroupPage(PageMove move)
@@ -3273,6 +3290,32 @@ struct RangeAnalysis::State {
         return candidate;
     }
 
+    std::optional<RankedGroup> matchingRankEntry(GroupIterator entry, bool baseOnly, const Ranking &work) const
+    {
+        if (work.category.index() != 0 && work.category != entry.value().category)
+            return {};
+        if (work.exactName ? entry.key() != work.needle :
+            !work.needle.isEmpty() && !entry.key().contains(work.needle, Qt::CaseInsensitive))
+            return {};
+        const auto candidate = rankEntry(entry, baseOnly, work);
+        if (work.minimumLongest && qualifyingGroup(candidate, work.minimumLongest) == nullptr)
+            return {};
+        return candidate;
+    }
+
+    std::optional<RankedGroup> matchingRankBoundary(const QString &name, const Ranking &work) const
+    {
+        const auto current = groups.constFind(name);
+        if (current != groups.cend())
+            return matchingRankEntry(current, false, work);
+        if (work.compare) {
+            const auto base = baseline->groups.constFind(name);
+            if (base != baseline->groups.cend())
+                return matchingRankEntry(base, true, work);
+        }
+        return {};
+    }
+
     template<class Order>
     static void retainRankedGroup(std::vector<RankedGroup> &heap, const RankedGroup &candidate, size_t limit, const Order &before)
     {
@@ -3290,8 +3333,9 @@ struct RangeAnalysis::State {
     {
         auto &work = *ranking;
         const bool reverse = work.move == PageMove::Previous;
-        const bool aroundSelection = work.move == PageMove::RestoreSelection;
-        const int limit = groupRankLimit(work.move);
+        const bool restore = work.move == PageMove::Restore;
+        const int limit = groupRankLimit(work);
+        const int predecessorLimit = groupPredecessorLimit(work);
         const auto before = [this, reverse](const RankedGroup &left, const RankedGroup &right) {
             return reverse ? ranksAhead(right, left) : ranksAhead(left, right);
         };
@@ -3310,56 +3354,49 @@ struct RangeAnalysis::State {
                 if (baseOnly && groups.contains(entry.key()))
                     continue;
                 ++work.total;
-                if (work.category.index() != 0 && work.category != entry.value().category)
-                    continue;
-                if (work.exactName ? entry.key() != work.needle :
-                    !work.needle.isEmpty() && !entry.key().contains(work.needle, Qt::CaseInsensitive))
-                    continue;
-                const auto candidate = rankEntry(entry, baseOnly, work);
-                if (work.minimumLongest && qualifyingGroup(candidate, work.minimumLongest) == nullptr)
+                const auto candidate = matchingRankEntry(entry, baseOnly, work);
+                if (!candidate)
                     continue;
                 ++work.matches;
-                if (work.restoringSelection && *candidate.name == work.selected)
-                    work.selectedMatch = candidate;
-                const bool inclusive = work.move == PageMove::Restore || aroundSelection;
-                if (work.boundary && !before(*work.boundary, candidate) && !(inclusive && *candidate.name == *work.boundary->name)) {
-                    if (aroundSelection)
-                        retainRankedGroup(work.predecessors, candidate, shownLimit - 1, nearerPredecessor);
+                if (work.boundary && !before(*work.boundary, *candidate) && !(restore && candidate->name == work.boundary->name)) {
+                    if (restore)
+                        retainRankedGroup(work.predecessors, *candidate, predecessorLimit, nearerPredecessor);
                     continue;
                 }
                 ++work.eligible;
-                retainRankedGroup(work.top, candidate, limit, before);
+                retainRankedGroup(work.top, *candidate, limit, before);
             }
             if (hasNext() && budget.hasExpired(5)) {
                 rankTimer.schedule(1);
                 return;
             }
         }
-        if (work.selectedMatch && std::none_of(work.top.cbegin(), work.top.cend(), [&work](const RankedGroup &entry) {
-                return *entry.name == work.selected;
-            })) {
-            work.move = PageMove::RestoreSelection;
-            work.boundary = std::exchange(work.selectedMatch, {});
-            work.restoringSelection = false;
-            work.next = groups.cbegin();
-            work.baseNext = work.compare ? baseline->groups.cbegin() : GroupIterator{};
-            work.total = work.matches = work.eligible = 0;
-            work.top.clear();
-            work.predecessors.reserve(shownLimit - 1);
-            rankTimer.schedule(0);
-            return;
-        }
         std::sort_heap(work.top.begin(), work.top.end(), before);
         if (reverse)
             std::reverse(work.top.begin(), work.top.end());
         qsizetype start = reverse ? work.eligible - qsizetype(work.top.size()) : work.matches - work.eligible;
-        if (aroundSelection) {
-            const auto prefix = start % shownLimit;
-            std::sort_heap(work.predecessors.begin(), work.predecessors.end(), nearerPredecessor);
-            work.predecessors.resize(prefix);
-            work.top.insert(work.top.begin(), work.predecessors.rbegin(), work.predecessors.rend());
+        if (restore) {
+            auto page = start - start % shownLimit;
+            if (work.turn == PageMove::Next && page + shownLimit < work.matches) {
+                page += shownLimit;
+            } else if (work.turn == PageMove::Previous && page > 0) {
+                page -= shownLimit;
+            } else {
+                work.turn.reset();
+            }
+            if (work.turn) {
+                work.selected.clear();
+                work.scroll = 0;
+            }
+            if (page < start) {
+                std::sort_heap(work.predecessors.begin(), work.predecessors.end(), nearerPredecessor);
+                work.predecessors.resize(start - page);
+                work.top.insert(work.top.begin(), work.predecessors.rbegin(), work.predecessors.rend());
+            } else if (page > start) {
+                work.top.erase(work.top.begin(), work.top.begin() + (page - start));
+            }
             work.top.resize(std::min<size_t>(shownLimit, work.top.size()));
-            start -= prefix;
+            start = page;
         }
         const auto stored = int(work.top.size());
         const int shown = std::min(stored, shownLimit);
@@ -3479,6 +3516,7 @@ struct RangeAnalysis::State {
         const auto &work = *ranking;
         int selected = 0;
         int selectedColumn = 0;
+        bool revealSelection = false;
         const QSignalBlocker blocker(table);
         table->setUpdatesEnabled(false);
         table->beginPage(resultMetric, work.compare, work.format.normalized);
@@ -3490,6 +3528,7 @@ struct RangeAnalysis::State {
             if (name == work.selected) {
                 selected = index;
                 selectedColumn = work.selectedColumn;
+                revealSelection = work.visibleSelectedRow && *work.visibleSelectedRow != index;
             }
             const auto &label = group.label(name);
             auto *item = new QTableWidgetItem(label);
@@ -3539,6 +3578,8 @@ struct RangeAnalysis::State {
             table->setCurrentCell(selected, selectedColumn, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
         if (scroll)
             table->verticalScrollBar()->setValue(*scroll);
+        if (revealSelection)
+            table->scrollToItem(table->item(selected, 0), QAbstractItemView::EnsureVisible);
         updateGroupPager(offset, matches);
         updateGroupActions();
         if (auto reading = std::exchange(eventViewToRestore, {}); reading && reading->instances)
@@ -3652,8 +3693,12 @@ struct RangeAnalysis::State {
         });
         QObject::connect(instanceOrder, qOverload<int>(&QComboBox::currentIndexChanged), instancePage, [this] {
             if (pages->currentWidget() == instancePage) {
+                if (resultMetric == Metric::Events) {
+                    changeEventInstanceOrder();
+                    return;
+                }
                 const InstancePosition previous{currentInstancePosition().row};
-                if (resultMetric == Metric::Events || instancePosition.offset)
+                if (instancePosition.offset)
                     startInstances(previous);
                 else if (!instanceCursor)
                     publishInstances(previous);
@@ -3664,8 +3709,10 @@ struct RangeAnalysis::State {
                 switchInstanceSide();
         });
         QObject::connect(instances, &QTableWidget::itemSelectionChanged, instancePage, [this] {
-            instanceLocate->setEnabled(!instanceCursor && !instances->selectedItems().isEmpty());
+            instancePosition.selectedByUser = !instances->selectedItems().isEmpty();
+            instanceLocate->setEnabled(!instanceCursor && instancePosition.selectedByUser);
         });
+        QObject::connect(instances, &QTableWidget::cellClicked, instancePage, [this] { instancePosition.selectedByUser = true; });
         QObject::connect(instances, &QTableWidget::cellActivated, instancePage, [this] { locateInstance(instanceLocate->primaryDestination()); });
     }
 
@@ -3674,6 +3721,11 @@ struct RangeAnalysis::State {
         const auto *page = pages->currentWidget();
         backAction->setEnabled(page == instancePage || visibleBinPanel() || (page == groupPage && drillingOverview()));
     }
+
+    struct InstancePageTurn {
+        std::array<Instance, 2> edges;
+        bool backwards;
+    };
 
     struct InstancePosition {
         int64_t row = -1;
@@ -3684,6 +3736,8 @@ struct RangeAnalysis::State {
         std::optional<Instance> rankBoundary;
         bool includeBoundary = false;
         std::optional<Instance> selectedSample = {};
+        std::optional<InstancePageTurn> turn = {};
+        bool selectedByUser = false;
     };
 
     struct InstanceReading {
@@ -3695,12 +3749,55 @@ struct RangeAnalysis::State {
     struct InstancePageSearch {
         void add(const Instance &sample)
         {
+            ++total;
             if (sample.row == selected && (!target || (target->start == sample.start && target->end == sample.end))) {
-                found = true;
+                found = sample;
             } else if (target ? order(sample, *target) : order.descending ? sample.row > selected : sample.row < selected) {
                 ++preceding;
-                InstanceLists::retain(nearest, sample, {order.byStart, order.descending, true}, shownLimit - 1);
+                const int limit = backwards == true ? 2 * shownLimit - 1 : backwards ? shownLimit : shownLimit - 1;
+                InstanceLists::retain(nearest, sample, {order.byStart, order.descending, true}, limit);
+            } else if (backwards == false) {
+                InstanceLists::retain(following, sample, order, shownLimit + 1);
             }
+        }
+
+        static std::optional<Instance> atRank(std::vector<Instance> &items, quint64 index, InstanceOrder order)
+        {
+            if (index >= items.size())
+                return {};
+            const auto edge = items.begin() + index;
+            std::nth_element(items.begin(), edge, items.end(), order);
+            return *edge;
+        }
+
+        std::pair<InstancePosition, bool> turnedPosition()
+        {
+            if (!total || (target && !found))
+                return {};
+            const auto rank = std::min(preceding, total - 1);
+            auto offset = rank - rank % shownLimit;
+            const auto origin = offset;
+            if (*backwards && offset >= shownLimit)
+                offset -= shownLimit;
+            else if (!*backwards && offset + shownLimit < total)
+                offset += shownLimit;
+            if (!offset)
+                return {{}, origin != offset};
+            auto boundary = found;
+            if (offset < preceding)
+                boundary = atRank(nearest, preceding - offset - 1, {order.byStart, order.descending, true});
+            else if (!found || offset > preceding)
+                boundary = atRank(following, offset - preceding - bool(found), order);
+            if (!boundary)
+                return {};
+            InstancePosition result;
+            result.offset = offset;
+            result.includeBoundary = true;
+            if (target)
+                result.rankBoundary = boundary;
+            else
+                result.anchor = boundary->row;
+            return {result, origin != offset};
         }
 
         InstancePosition position()
@@ -3724,7 +3821,7 @@ struct RangeAnalysis::State {
                 } else {
                     position.anchor = selected;
                 }
-                position.includeBoundary = target.has_value();
+                position.includeBoundary = true;
             }
             return position;
         }
@@ -3732,9 +3829,10 @@ struct RangeAnalysis::State {
         int64_t selected;
         InstanceOrder order;
         std::optional<Instance> target = {};
-        quint64 preceding = 0;
-        bool found = false;
-        std::vector<Instance> nearest = {};
+        std::optional<bool> backwards = {};
+        quint64 total = 0, preceding = 0;
+        std::optional<Instance> found = {};
+        std::vector<Instance> nearest = {}, following = {};
     };
 
     struct BinView {
@@ -3753,6 +3851,37 @@ struct RangeAnalysis::State {
         std::optional<InstancePageSearch> pageSearch = {};
         std::optional<BinView> binView = {};
     };
+
+    static void prepareInstancePageSearch(EventSideReading &side, const Query &request, Metric mode)
+    {
+        const auto &position = side.reading.position;
+        const bool events = mode == Metric::Events;
+        if (events && !request.makeOrderedEventScanFrom)
+            return;
+        const InstanceOrder order{events || side.reading.order == 1, events && side.reading.order == 1};
+        const auto search = [&](int64_t row, std::optional<Instance> sample, std::optional<bool> backwards = {}) {
+            if (row < 0)
+                return false;
+            if (!events) {
+                if (!sample)
+                    return false;
+                const auto first = std::max(request.start, sample->start);
+                const auto last = std::min(request.end, sample->end);
+                if (last < first || (last == first && sample->start != sample->end))
+                    return false;
+                sample->duration = quint64(last) - quint64(first);
+            }
+            side.pageSearch.emplace(InstancePageSearch{row, order, events ? std::nullopt : sample, backwards});
+            return true;
+        };
+        if (position.turn && side.reading.bin < 0) {
+            for (const auto &edge : position.turn->edges)
+                if (search(edge.row, edge, position.turn->backwards))
+                    return;
+        } else {
+            search(position.row, position.selectedSample);
+        }
+    }
 
     struct EventInstanceView {
         QString group;
@@ -3816,7 +3945,21 @@ struct RangeAnalysis::State {
         auto &reading = side.reading;
         const Interval interval{request.start, request.end};
         if (side.window != interval) {
-            reading.position = side.pageSearch ? side.pageSearch->position() : InstancePosition{reading.position.row};
+            const auto &previous = reading.position;
+            InstancePosition position;
+            if (side.pageSearch && side.pageSearch->backwards) {
+                auto [destination, moved] = side.pageSearch->turnedPosition();
+                position = std::move(destination);
+                if (moved)
+                    position.turn = previous.turn;
+                position.row = previous.row;
+                position.selectedSample = previous.selectedSample;
+                position.scroll = previous.scroll;
+            } else {
+                position = side.pageSearch ? side.pageSearch->position() : InstancePosition{previous.row};
+            }
+            position.selectedByUser = previous.selectedByUser;
+            reading.position = position;
             reading.bin = -1;
             side.binView.reset();
         }
@@ -3874,6 +4017,7 @@ struct RangeAnalysis::State {
     void openEventInstanceReading(InstancePosition position, int bin)
     {
         if (distributionButton->isChecked() && bin >= 0) {
+            pendingEventOrderOrigin.reset();
             instanceTimer.cancel();
             instanceCursor.reset();
             eventBinReading = position;
@@ -3929,6 +4073,7 @@ struct RangeAnalysis::State {
     void closeInstances()
     {
         eventBinReading.reset();
+        pendingEventOrderOrigin.reset();
         deferredEventInstances.reset();
         closedInstanceScroll.reset();
         discardBinOverviews();
@@ -4501,6 +4646,74 @@ struct RangeAnalysis::State {
 
     bool canPageInstances() const { return resultMetric != Metric::Events || orderedEvents(); }
 
+    std::vector<RangeAnalysis::EventRowRange> orderedEventRows(const TimeBin *bin) const
+    {
+        if (bin)
+            return bin->first >= 0 ? std::vector<RangeAnalysis::EventRowRange>{{bin->first, bin->last}} :
+                std::vector<RangeAnalysis::EventRowRange>{};
+        const auto *distribution = instanceSnapshot().instances->distribution(instanceGroup);
+        if (!distribution || !distribution->isEvents() || distribution->seen != instanceCount() || distribution->outside)
+            return {};
+        std::vector<RangeAnalysis::EventRowRange> ranges;
+        ranges.reserve(distribution->bins.size());
+        for (const auto &bucket : distribution->bins) {
+            if (bucket.first < 0)
+                continue;
+            if (!ranges.empty() && bucket.first < ranges.back().first)
+                return {};
+            if (!ranges.empty() && bucket.first - 1 <= ranges.back().last) {
+                ranges.back().last = std::max(ranges.back().last, bucket.last);
+            } else {
+                ranges.push_back({bucket.first, bucket.last});
+            }
+        }
+        return ranges;
+    }
+
+    void changeEventInstanceOrder()
+    {
+        if (const auto origin = std::exchange(pendingEventOrderOrigin, {})) {
+            startInstances(*origin);
+            return;
+        }
+        const auto origin = currentInstancePosition();
+        const bool pageReady = instances->isEnabled();
+        startInstances(reversedEventPosition(origin));
+        if (instanceCursor && pageReady)
+            pendingEventOrderOrigin = origin;
+    }
+
+    InstancePosition reversedEventPosition(const InstancePosition &visible) const
+    {
+        InstancePosition position{visible.row};
+        position.selectedByUser = visible.selectedByUser;
+        if (!snapshot || !instances->isEnabled() || !visible.selectedByUser || visible.row < 0 || !orderedEvents())
+            return position;
+        const auto count = instanceCount();
+        const auto selectedRank = visible.offset + instances->currentRow();
+        if (selectedRank >= count)
+            return position;
+        const auto reversedRank = count - 1 - selectedRank;
+        const auto offset = reversedRank - reversedRank % shownLimit;
+        if (!offset)
+            return position;
+        const auto visibleEnd = visible.offset + instances->rowCount();
+        const auto first = count - 1 - offset;
+        const auto last = count - offset - std::min<quint64>(shownLimit, count - offset);
+        const bool backwards = first >= visibleEnd;
+        const auto edge = backwards ? last : first;
+        if (edge < visible.offset || edge >= visibleEnd)
+            return position;
+        const auto *item = instances->item(int(edge - visible.offset), 0);
+        if (!item)
+            return position;
+        position.anchor = item->data(rowRole).toLongLong();
+        position.offset = offset;
+        position.includeBoundary = true;
+        position.backwards = backwards;
+        return position;
+    }
+
     InstanceOrder instancePageOrder() const
     {
         return {resultMetric == Metric::Events || instanceOrder->currentIndex() == 1, latestInstances(),
@@ -4539,14 +4752,16 @@ struct RangeAnalysis::State {
         const auto offset = instancePosition.offset;
         if ((backwards && !offset) || (!backwards && offset + samples->size() >= instanceCount()))
             return;
-        InstancePosition target;
-        target.scroll = 0;
+        const auto origin = currentInstancePosition();
+        InstancePosition target{origin.row, origin.scroll};
+        target.selectedSample = origin.selectedSample;
+        target.selectedByUser = origin.selectedByUser;
+        target.turn = InstancePageTurn{{samples->front(), samples->back()}, backwards};
         target.offset = backwards ? offset - shownLimit : offset + shownLimit;
         if (target.offset) {
             const auto &boundary = backwards ? samples->front() : samples->back();
             if (resultMetric == Metric::Events) {
-                const int step = latestInstances() != backwards ? -1 : 1;
-                target.anchor = boundary.row + step;
+                target.anchor = boundary.row;
             } else {
                 target.rankBoundary = boundary;
             }
@@ -4559,6 +4774,7 @@ struct RangeAnalysis::State {
 
     void startInstances(InstancePosition previous, bool allowStartScan = true, bool paging = false)
     {
+        pendingEventOrderOrigin.reset();
         if (std::exchange(eventBinReading, {}))
             restoreDistributionBin = -1;
         instanceTimer.cancel();
@@ -4596,9 +4812,14 @@ struct RangeAnalysis::State {
         const auto firstRow = bin ? bin->first : group->row;
         const auto lastRow = bin ? bin->last : group->lastEventRow;
         scopedInstanceScan = !ordered && bin && allowStartScan && query.makeStartScan;
-        const auto start = previous.offset ? previous.anchor : latest ? lastRow : firstRow;
-        auto scan = ordered ? query.makeOrderedEventScanFrom(start,
-            latest != previous.backwards ? EventOrder::LatestFirst : EventOrder::EarliestFirst) :
+        const bool scanLatest = latest != previous.backwards;
+        const int seekStep = ordered && !previous.includeBoundary ? (scanLatest ? -1 : 1) : 0;
+        const auto start = previous.offset ? previous.anchor + seekStep : latest ? lastRow : firstRow;
+        const auto direction = scanLatest ? EventOrder::LatestFirst : EventOrder::EarliestFirst;
+        const auto rows = ordered && query.makeOrderedEventScanInRows ? orderedEventRows(bin) :
+            std::vector<RangeAnalysis::EventRowRange>{};
+        auto scan = !rows.empty() ? query.makeOrderedEventScanInRows(start, direction, rows) :
+            ordered ? query.makeOrderedEventScanFrom(start, direction) :
             scopedInstanceScan ? query.makeStartScan(bin->interval, group->category) : query.makeScan();
         instanceCursor.emplace(ScanCursor{std::move(scan)});
         if (!previous.offset)
@@ -4674,16 +4895,18 @@ struct RangeAnalysis::State {
 
     void publishInstances(InstancePosition previous)
     {
+        pendingEventOrderOrigin.reset();
         const QSignalBlocker blocker(instances);
         instances->setUpdatesEnabled(false);
         const auto *samples = instanceSamples();
+        instancePosition.turn.reset();
         if (instancePosition.offset && samples && !samples->empty()) {
             if (resultMetric == Metric::Events) {
                 instancePosition.anchor = samples->front().row;
             } else {
                 instancePosition.rankBoundary = samples->front();
-                instancePosition.includeBoundary = true;
             }
+            instancePosition.includeBoundary = true;
             instancePosition.backwards = false;
         }
         instances->setRowCount(samples ? int(samples->size()) : 0);
@@ -4694,7 +4917,7 @@ struct RangeAnalysis::State {
             const QSignalBlocker modelBatch(model);
             for (int row = 0; row < instances->rowCount(); ++row) {
                 const auto &sample = (*samples)[row];
-                if (sample.row == previous.row)
+                if (!previous.turn && sample.row == previous.row)
                     selected = row;
                 auto *timestamp = new QTableWidgetItem(timestampText(sample.start));
                 timestamp->setData(rowRole, qlonglong(sample.row));
@@ -4728,8 +4951,14 @@ struct RangeAnalysis::State {
             instances->selectRow(selected);
         else
             instances->clearSelection();
-        if (previous.scroll >= 0)
+        instancePosition.selectedByUser = !previous.turn && previous.selectedByUser && instances->rowCount() &&
+            (*samples)[selected].row == previous.row;
+        if (previous.turn)
+            instances->verticalScrollBar()->setValue(0);
+        else if (previous.scroll >= 0)
             instances->verticalScrollBar()->setValue(previous.scroll);
+        else if (eventMode && instancePosition.selectedByUser && selected > 0)
+            instances->scrollToItem(instances->item(selected, 0));
         instances->setEnabled(true);
         instances->setUpdatesEnabled(true);
         instanceLocate->setEnabled(instances->rowCount() > 0);
@@ -4825,7 +5054,10 @@ struct RangeAnalysis::State {
         std::optional<Selection> request;
         std::optional<int64_t> requestOffset, selectionOffset;
         std::optional<EventView> view = {};
-        struct Anchors { const kshark_entry *selected = nullptr, *pageStart = nullptr, *rankBoundary = nullptr; };
+        struct Anchors {
+            const kshark_entry *selected = nullptr, *pageStart = nullptr, *rankBoundary = nullptr;
+            std::array<const kshark_entry *, 2> turn{};
+        };
         std::array<Anchors, 2> anchors = {};
         std::optional<int64_t> countedOffset = {};
         std::optional<Selection> baseline = {};
@@ -4872,6 +5104,7 @@ struct RangeAnalysis::State {
     quint64 instanceTarget = 0, instanceMatches = 0;
     bool scopedInstanceScan = false;
     InstancePosition instancePosition;
+    std::optional<InstancePosition> pendingEventOrderOrigin;
     std::array<InstanceReading, 2> readings;
     size_t readingSide = 0;
     bool eventInstanceOrder = false;

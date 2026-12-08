@@ -26,6 +26,7 @@ public:
     enum class WaitPhase { Blocked, Preempted, Runnable, Woken };
     using Category = std::variant<std::monostate, int, WaitPhase, QString>;
     using Interval = std::pair<int64_t, int64_t>;
+    struct EventRowRange { int64_t first, last; };
     struct TaskScope {
         int stream, pid, cpu, depth;
     };
@@ -76,6 +77,7 @@ public:
         std::optional<int> clockStream = {};
         bool wholeTask = false;
         bool resumeCpu = false;
+        std::function<Scan(int64_t, EventOrder, const std::vector<EventRowRange> &)> makeOrderedEventScanInRows = {};
     };
     using Prepare = std::function<std::optional<Query>(Metric, Scope, std::optional<Selection>, int, QString &)>;
     using Locate = std::function<void(Metric, int64_t, Interval, Destination, std::optional<Selection>)>;

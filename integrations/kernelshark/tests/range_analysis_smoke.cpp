@@ -1385,6 +1385,243 @@ void verifyOrderedEventInstances()
     qInfo("PASS bin analysis revisit: exact pause and resume, retained group reading position, and bounded invalidation");
 }
 
+void verifyPendingOrderedEventPages()
+{
+    using Analysis = fg::RangeAnalysis;
+    using Metric = Analysis::Metric;
+    using Order = Analysis::EventOrder;
+    constexpr int64_t eventCount = 920, rowCount = eventCount + 2;
+    constexpr Analysis::Interval range{0, rowCount};
+    std::array<int, rowCount> identities{};
+    const auto indexedRows = [](bool reordered) {
+        std::vector<int64_t> rows;
+        for (int64_t event = 0; event < eventCount; ++event) {
+            if (event == (reordered ? 600 : 300))
+                rows.push_back(eventCount + reordered);
+            rows.push_back(event);
+        }
+        rows.push_back(eventCount + !reordered);
+        return rows;
+    };
+    auto rows = indexedRows(false);
+    const auto entryAt = [&](int64_t row) -> const kshark_entry * {
+        return row >= 0 && row < rowCount ? reinterpret_cast<const kshark_entry *>(&identities[rows[row]]) : nullptr;
+    };
+    const auto reboundRow = [&](const kshark_entry *entry) -> int64_t {
+        for (int64_t row = 0; row < rowCount; ++row)
+            if (entryAt(row) == entry)
+                return row;
+        return -1;
+    };
+    const auto clock = [](int stream) -> std::optional<int64_t> { return stream == 0 ? std::optional<int64_t>{0} : std::nullopt; };
+    int reads = 0;
+    const auto scan = [&](int64_t start, Order order) {
+        const auto backwards = order == Order::LatestFirst;
+        return Analysis::Scan{{{size_t(backwards ? start + 1 : rowCount - start), [&, start, backwards](size_t index) {
+            ++reads;
+            const auto row = backwards ? start - int64_t(index) : start + int64_t(index);
+            if (rows[row] >= eventCount)
+                return Analysis::Sample{};
+            const auto time = rows[row] / 2;
+            return Analysis::Sample{QStringLiteral("sched:sched_switch"), time, time, row};
+        }}}};
+    };
+    Analysis panel(nullptr, [&](auto, auto, auto, int, QString &) -> std::optional<Analysis::Query> {
+        return Analysis::Query{range.first, range.second, QStringLiteral("Reordered event pages"), false,
+            [&] { return scan(0, Order::EarliestFirst); }, -1, scan};
+    }, [](auto, auto, auto, auto, auto) {}, [](auto) {});
+    panel.setEventCpus(0, {0});
+    panel.resize(900, 600);
+    panel.show();
+    const auto button = [&](const QString &name) { return panel.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-") + name); };
+    auto *browse = button(QStringLiteral("browse")), *next = button(QStringLiteral("next-instances")),
+         *previous = button(QStringLiteral("previous-instances"));
+    auto *instances = panel.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+    auto *page = panel.findChild<QLabel *>(QStringLiteral("funcgraph-analysis-instance-page-status"));
+    auto *order = panel.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-instance-order"));
+    require(browse && next && previous && instances && page && order, "missing reordered event page controls");
+    const auto originalId = [&](int row) {
+        const auto original = instances->item(row, 0)->data(Qt::UserRole + 1).toLongLong();
+        require(original >= 0 && original < rowCount, "instance has an invalid source row");
+        return rows[original];
+    };
+    const auto verifyPage = [&](int first, const char *failure, bool latest = false) {
+        const auto label = QStringLiteral("%1–%2 of %3").arg(first + 1).arg(first + 300).arg(eventCount);
+        waitFor([&] { return instances->isVisible() && instances->isEnabled() && instances->rowCount() == 300 && page->text() == label; }, failure);
+        for (int row = 0; row < 300; ++row)
+            require(originalId(row) == (latest ? eventCount - 1 - first - row : first + row),
+                    "reordering duplicated, skipped or reversed an event on the pending page");
+    };
+    const auto reorder = [&](bool moved) {
+        require(!instances->isEnabled(), "the event page had already published before reordering");
+        require(panel.prepareReorder(clock, entryAt), "the pending event page could not be captured");
+        rows = indexedRows(moved);
+        panel.restoreReorder(clock, reboundRow);
+    };
+    panel.analyzeViewport(Metric::Events);
+    waitFor([&] { return browse->isEnabled(); }, "the reordered event fixture did not finish counting");
+    browse->click();
+    verifyPage(0, "the first page did not settle");
+    next->click();
+    reorder(true);
+    verifyPage(300, "reordering lost a forward turn after an unrelated row moved");
+    next->click();
+    verifyPage(600, "the forward turn broke subsequent paging");
+
+    require(panel.prepareReorder(clock, entryAt), "could not capture the third event page");
+    panel.restoreReorder(clock, reboundRow);
+    verifyPage(600, "reindexing did not restore the third event page");
+    previous->click();
+    reorder(false);
+    verifyPage(300, "reordering lost a reverse turn after an unrelated row moved");
+    qInfo("PASS event page turns during reordering: exact forward and reverse boundaries across moved foreign rows");
+
+    auto *scroll = instances->verticalScrollBar();
+    instances->selectRow(50);
+    scroll->setValue(42);
+    const auto readingScroll = scroll->value();
+    const auto beforeCancel = reads;
+    order->setCurrentText(QStringLiteral("Latest first"));
+    require(!instances->isEnabled(), "the uncached order switch did not leave a pending page");
+    order->setCurrentText(QStringLiteral("Earliest first"));
+    require(instances->isEnabled() && page->text() == QStringLiteral("301–600 of 920") &&
+            originalId(instances->currentRow()) == 350 && scroll->value() == readingScroll,
+            "cancelling an order switch did not immediately restore its original page, event and scroll");
+    QTest::qWait(20);
+    require(reads == beforeCancel && page->text() == QStringLiteral("301–600 of 920"),
+            "the cancelled order switch read records or replaced the restored page");
+
+    for (const int selected : {10, 50}) {
+        instances->selectRow(selected);
+        const auto identity = originalId(selected);
+        const auto offset = (eventCount - 1 - identity) / 300 * 300;
+        const auto before = reads;
+        order->setCurrentText(QStringLiteral("Latest first"));
+        verifyPage(offset, "switching to latest-first did not follow the selected event", true);
+        require(originalId(instances->currentRow()) == identity &&
+                instances->viewport()->rect().intersects(instances->visualItemRect(instances->item(instances->currentRow(), 0))) &&
+                reads > before && reads - before <= 302,
+                "latest-first lost the event, left it offscreen or read past one page");
+        const auto cached = reads;
+        order->setCurrentText(QStringLiteral("Earliest first"));
+        verifyPage(300, "switching back did not restore the page containing the selected event");
+        require(originalId(instances->currentRow()) == identity && reads == cached,
+                "switching back lost the exact event or rescanned the cached page");
+    }
+    previous->click();
+    verifyPage(0, "could not return to the first chronological page");
+    require(instances->currentRow() == 0, "a page turn unexpectedly carried the previous selection");
+    QTest::mouseClick(instances->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      instances->visualItemRect(instances->item(0, 0)).center());
+    const auto beforeLast = reads;
+    order->setCurrentText(QStringLiteral("Latest first"));
+    waitFor([&] { return instances->isEnabled() && instances->rowCount() == 20 &&
+        page->text() == QStringLiteral("901–920 of 920"); }, "clicking the already highlighted row did not anchor the partial last page");
+    for (int row = 0; row < 20; ++row)
+        require(originalId(row) == 19 - row, "the partial last page lost or reordered a matching record");
+    require(instances->currentRow() == 19 && reads == beforeLast + 20,
+            "the partial last page lost the selected row or read extra records");
+    qInfo("PASS instance order: selected event stays visible across page boundaries, ties and cached order switches");
+}
+
+void verifyPendingPageAfterRangeChange(fg::RangeAnalysis::Metric metric)
+{
+    using Analysis = fg::RangeAnalysis;
+    using Metric = Analysis::Metric;
+    using Order = Analysis::EventOrder;
+    constexpr int64_t count = 940;
+    const bool events = metric == Metric::Events;
+    int64_t clockOffset = 0;
+    std::array<int, count> identities{};
+    const auto anchor = [&](int64_t row) -> const kshark_entry * {
+        return row >= 0 && row < count ? reinterpret_cast<const kshark_entry *>(&identities[row]) : nullptr;
+    };
+    const auto reboundRow = [&](const kshark_entry *entry) -> int64_t {
+        for (int64_t row = 0; row < count; ++row)
+            if (anchor(row) == entry)
+                return row;
+        return -1;
+    };
+    const auto clock = [&](int stream) -> std::optional<int64_t> { return stream == 0 ? std::optional{clockOffset} : std::nullopt; };
+    const auto scan = [&](int64_t from, Order order) {
+        const bool reverse = order == Order::LatestFirst;
+        return Analysis::Scan{{{size_t(reverse ? from + 1 : count - from), [&, from, reverse, shift = clockOffset](size_t index) {
+            const auto row = reverse ? from - int64_t(index) : from + int64_t(index);
+            const auto start = row * 10 + shift;
+            return Analysis::Sample{events ? QStringLiteral("sched:sched_switch") : QStringLiteral("root"), start, start + !events, row};
+        }}}};
+    };
+    Analysis panel(nullptr, [&](auto, auto, auto, int, QString &) -> std::optional<Analysis::Query> {
+        Analysis::Query query{0, count * 10, QStringLiteral("Fixed-range page fixture"), false, [&] { return scan(0, Order::EarliestFirst); }};
+        if (events)
+            query.makeOrderedEventScanFrom = scan;
+        return query;
+    }, [](auto, auto, auto, auto, auto) {}, [](auto) {});
+    panel.setEventCpus(0, {0});
+    panel.resize(900, 600);
+    panel.show();
+    const auto button = [&](const QString &name) { return panel.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-") + name); };
+    auto *browse = button(QStringLiteral("browse")), *next = button(QStringLiteral("next-instances")),
+         *previous = button(QStringLiteral("previous-instances"));
+    auto *instances = panel.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+    auto *page = panel.findChild<QLabel *>(QStringLiteral("funcgraph-analysis-instance-page-status"));
+    require(browse && next && previous && instances && page, "missing fixed-range paging controls");
+    const auto verifyPage = [&](int offset, int first, int total, const char *failure) {
+        const auto label = QStringLiteral("%1–%2 of %3").arg(offset + 1).arg(offset + 300).arg(total);
+        waitFor([&] { return instances->isVisible() && instances->isEnabled() && instances->rowCount() == 300 && page->text() == label; }, failure);
+        for (int row = 0; row < 300; ++row)
+            require(instances->item(row, 0)->data(Qt::UserRole + 1).toLongLong() == first + row,
+                    "the recalculated page did not contain consecutive original records");
+    };
+    const auto calibrate = [&](int64_t shift) {
+        require(panel.prepareReorder(clock, anchor), "could not capture the pending fixed-range page");
+        clockOffset = shift;
+        panel.restoreReorder(clock, reboundRow);
+    };
+    panel.analyzeViewport(metric);
+    waitFor([&] { return browse->isEnabled(); }, "the fixed-range analysis did not finish");
+    browse->click();
+    verifyPage(0, 0, count, "the first fixed-range page did not settle");
+    next->click();
+    require(!instances->isEnabled(), "the fixed-range page published before calibration could interrupt it");
+    calibrate(20);
+    calibrate(-100);
+    verifyPage(300, 310, count - 10, "changing the analyzed membership lost the pending next-page request");
+    if (events) {
+        next->click();
+        verifyPage(600, 610, count - 10, "could not open the third fixed-range event page");
+        calibrate(-100);
+        verifyPage(600, 610, count - 10, "same-range reindex did not recover the third page");
+        previous->click();
+        require(!instances->isEnabled(), "the previous page published before calibration could interrupt it");
+        calibrate(-80);
+        verifyPage(300, 308, count - 8, "the reverse request did not follow the updated event ranks");
+
+        next->click();
+        verifyPage(600, 608, count - 8, "could not return to the third event page");
+        instances->selectRow(40);
+        auto *scroll = instances->verticalScrollBar();
+        scroll->setValue(30);
+        const auto readingScroll = scroll->value();
+        next->click();
+        require(!instances->isEnabled(), "the last page published before calibration could remove it");
+        calibrate(410);
+        verifyPage(600, 600, 900, "removing the pending destination did not restore the source page");
+        require(instances->currentRow() == 48 && scroll->value() == readingScroll,
+                "removing the pending destination lost the selected event or scroll position");
+        require(!next->isEnabled(), "the removed page remained available after recalibration");
+
+        calibrate(-80);
+        verifyPage(600, 608, count - 8, "could not restore the third page before testing its new rank");
+        next->click();
+        require(!instances->isEnabled(), "the last page published before calibration could move the source page");
+        calibrate(3410);
+        verifyPage(300, 300, 600, "a pending turn beyond the new range did not stay on its last full page");
+        require(!next->isEnabled(), "the removed page remained available after recalibration");
+    }
+    qInfo("PASS pending instance page after range change (metric %d): consecutive calibration and recounted ranks", int(metric));
+}
+
 void verifyBoundedEventDistributions()
 {
     using Analysis = fg::RangeAnalysis;
@@ -1442,6 +1679,84 @@ void verifyBoundedEventDistributions()
     require(bars->isVisible() && reads.scans == complete.scans && reads.samples == complete.samples,
             "reopening a recovered distribution reread the range");
     qInfo("PASS bounded event distributions: cached exact bins, cancellable overflow and cached revisit");
+}
+
+void verifySparseOrderedEventDrilldown()
+{
+    using Analysis = fg::RangeAnalysis;
+    using Metric = Analysis::Metric;
+    using Order = Analysis::EventOrder;
+    constexpr int64_t earlyCount = 450, lateCount = 170, lateStart = 32000;
+    constexpr int64_t rowCount = lateStart + lateCount, matches = earlyCount + lateCount;
+    const auto target = QStringLiteral("sched:sched_switch");
+    const auto sample = [&](int64_t row) {
+        return Analysis::Sample{row < earlyCount || row >= lateStart ? target : QStringLiteral("events:other"), row, row, row};
+    };
+    int reads = 0;
+    const auto scan = [&](int64_t anchor, Order order, std::vector<Analysis::EventRowRange> ranges) {
+        Analysis::Scan result;
+        if (ranges.empty())
+            ranges.push_back({0, rowCount - 1});
+        const bool reverse = order == Order::LatestFirst;
+        if (reverse)
+            std::reverse(ranges.begin(), ranges.end());
+        for (auto range : ranges) {
+            if (reverse)
+                range.last = std::min(range.last, anchor);
+            else
+                range.first = std::max(range.first, anchor);
+            if (range.first <= range.last) {
+                result.sources.push_back({size_t(range.last - range.first + 1), [&, range, reverse](size_t index) {
+                    ++reads;
+                    return sample(reverse ? range.last - int64_t(index) : range.first + int64_t(index));
+                }});
+            }
+        }
+        return result;
+    };
+    Analysis panel(nullptr, [&](auto, auto, auto, int, QString &) -> std::optional<Analysis::Query> {
+        Analysis::Query query{0, rowCount - 1, QStringLiteral("Sparse events"), false,
+            [&] { return scan(0, Order::EarliestFirst, {}); }, -1,
+            [&](int64_t anchor, Order order) { return scan(anchor, order, {}); }};
+        query.makeOrderedEventScanInRows = scan;
+        return query;
+    }, {}, {});
+    panel.resize(900, 600);
+    panel.show();
+    const auto button = [&](const char *name) { return panel.findChild<QPushButton *>(QLatin1String(name)); };
+    auto *browse = button("funcgraph-analysis-browse"), *next = button("funcgraph-analysis-next-instances");
+    auto *groups = panel.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-results"));
+    auto *instances = panel.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+    auto *order = panel.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-instance-order"));
+    auto *status = panel.findChild<QLabel *>(QStringLiteral("funcgraph-analysis-instance-page-status"));
+    require(browse && next && groups && instances && order && status, "missing sparse event controls");
+    panel.analyzeViewport(Metric::Events);
+    waitFor([&] { return groups->isEnabled() && groups->rowCount() == 2; }, "sparse event counts did not finish");
+    const auto group = groups->findItems(target, Qt::MatchExactly);
+    require(group.size() == 1, "could not locate the counted sparse group");
+    groups->selectRow(group.front()->row());
+    browse->click();
+    const auto verifyPage = [&](int first, bool reverse) {
+        const auto label = QStringLiteral("%1–%2 of %3").arg(first + 1).arg(first + 300).arg(matches);
+        waitFor([&] { return instances->isEnabled() && instances->rowCount() == 300 && status->text() == label; },
+                "the sparse event page did not finish");
+        for (int index = 0; index < 300; ++index) {
+            const auto rank = reverse ? matches - 1 - first - index : first + index;
+            const auto expected = rank < earlyCount ? rank : lateStart + rank - earlyCount;
+            require(instances->item(index, 0)->data(Qt::UserRole + 1).toLongLong() == expected,
+                    "the sparse event page lost an original record or changed its order");
+        }
+    };
+    verifyPage(0, false);
+    const auto beforeForward = reads;
+    next->click();
+    verifyPage(300, false);
+    require(reads == beforeForward + 300, "forward drill-down scanned the empty gap between populated bins");
+    const auto beforeReverse = reads;
+    order->setCurrentText(QStringLiteral("Latest first"));
+    verifyPage(0, true);
+    require(reads == beforeReverse + 300, "reverse drill-down scanned the empty gap between populated bins");
+    qInfo("PASS sparse event drill-down: exact pages in both orders with 300 reads each across a 31550-row gap");
 }
 
 void verifyIntervalInstancePages(fg::RangeAnalysis::Metric metric)
@@ -2125,7 +2440,7 @@ void verifyOverviewGroupPositionAfterReorder()
         return Analysis::Query{bounds.first, bounds.second, QStringLiteral("Large overview fixture"), false, [&, mode] {
             const auto count = mode == Metric::Calls ? groupCount : size_t{1};
             return Analysis::Scan{{{count, [&, mode, shift = clockOffset](size_t index) {
-                const int64_t ts = (index == missingGroup ? 60 : 200) + shift;
+                const int64_t ts = (index == missingGroup ? 60 : index == 42 ? 100 : index == 43 ? 120 : index == selectedGroup ? 140 : 200) + shift;
                 return Analysis::Sample{mode == Metric::Calls ? name(index) : QStringLiteral("ftrace:funcgraph_entry"),
                     ts, ts + (mode == Metric::Calls ? 10 : 0), int64_t(index)};
             }}}};
@@ -2166,10 +2481,13 @@ void verifyOverviewGroupPositionAfterReorder()
     require(originalInstance(), "the original call did not have its exact instance selected");
 
     const auto offset = [&](int stream) -> std::optional<int64_t> { return stream == 0 ? std::optional{clockOffset} : std::nullopt; };
-    require(panel.prepareReorder(offset, [=](int64_t row) { return row == selectedRow ? selectedEntry : nullptr; }),
-            "the paged overview did not capture its reading state");
-    clockOffset = -40;
-    panel.restoreReorder(offset, [=](const kshark_entry *entry) { return entry == selectedEntry ? selectedRow : -1; });
+    const auto recalibrate = [&](int64_t shift) {
+        require(panel.prepareReorder(offset, [=](int64_t row) { return row == selectedRow ? selectedEntry : nullptr; }),
+                "the paged overview did not capture its reading state");
+        clockOffset = shift;
+        panel.restoreReorder(offset, [=](const kshark_entry *entry) { return entry == selectedEntry ? selectedRow : -1; });
+    };
+    recalibrate(-40);
     waitFor(originalInstance, "the group page lost its selected instance after the original page boundary disappeared");
     locate->click();
     require(locatedRow == selectedRow, "the restored call linked to the wrong original record");
@@ -2181,7 +2499,53 @@ void verifyOverviewGroupPositionAfterReorder()
     next->click();
     waitFor([&] { return atPage(QStringLiteral("301–600 of 4499")); }, "could not revisit the rebuilt page");
     require(table->item(0, 0)->text() == name(missingGroup + 1), "revisiting the rebuilt page skipped a group");
-    qInfo("PASS oversized overview reorder: selected group and original instance after its page boundary disappeared");
+
+    table->selectRow(164);
+    browse->click();
+    waitFor([&] { return instances->isVisible() && locate->isEnabled(); }, "could not reopen the selected call before shifting the page boundary");
+    instances->selectRow(0);
+    recalibrate(-60);
+    waitFor(originalInstance, "the group page lost its selected instance after an earlier group disappeared");
+    back->click();
+    require(atPage(QStringLiteral("301–600 of 4498")) && table->currentRow() == 163 && table->item(0, 0)->text() == name(missingGroup + 2),
+            "the surviving page boundary did not align to the new ranking");
+
+    table->selectRow(0);
+    table->scrollToTop();
+    recalibrate(-80);
+    waitFor([&] { return atPage(QStringLiteral("1–300 of 4497")); }, "selection did not follow its group to the previous page");
+    require(table->currentRow() == 299 && table->item(299, 0)->text() == name(missingGroup + 2) &&
+            table->viewport()->rect().intersects(table->visualItemRect(table->item(299, 0))),
+            "a group that moved across pages was not selected and visible");
+
+    next->click();
+    waitFor([&] { return atPage(QStringLiteral("301–600 of 4497")); }, "could not return to the second page after the selection moved");
+    table->selectRow(162);
+    require(table->item(162, 0)->text() == name(selectedGroup), "the test did not reselect the original group");
+    browse->click();
+    waitFor([&] { return instances->isVisible() && locate->isEnabled(); }, "could not reopen the group that will leave the range");
+    instances->selectRow(0);
+    recalibrate(-100);
+    waitFor([&] { return atPage(QStringLiteral("301–600 of 4496")); }, "a missing selection did not fall back to its surviving page");
+    require(!instances->isVisible() && table->item(0, 0)->text() == name(missingGroup + 3),
+            "the missing selection reopened a different group's instances or changed pages");
+    qInfo("PASS oversized overview reorder: exact instance, fixed page boundaries, cross-page selection and missing-group fallback");
+
+    next->click();
+    require(!table->isEnabled(), "the test did not interrupt a pending group page turn");
+    recalibrate(-80);
+    recalibrate(-100);
+    waitFor([&] { return atPage(QStringLiteral("601–900 of 4496")); }, "consecutive calibrations lost a pending next-page request");
+    require(table->currentRow() == 0 && table->item(0, 0)->text() == name(604),
+            "an interrupted next-page request skipped a group or restored the old selection");
+
+    previous->click();
+    require(!table->isEnabled(), "the test did not interrupt a pending previous-page turn");
+    recalibrate(-80);
+    waitFor([&] { return atPage(QStringLiteral("301–600 of 4497")); }, "calibration lost the pending previous-page request");
+    require(table->currentRow() == 0 && table->item(299, 0)->text() == name(602),
+            "an interrupted previous-page request skipped a group or restored the old selection");
+    qInfo("PASS overview paging during calibration: pending next/previous page and continuous result ranks");
 }
 
 }
@@ -2367,7 +2731,11 @@ int main(int argc, char **argv)
     verifyTaskQueryReadingPosition();
     verifyCompactCallGroups();
     verifyOrderedEventInstances();
+    verifyPendingOrderedEventPages();
+    verifyPendingPageAfterRangeChange(Metric::Events);
+    verifyPendingPageAfterRangeChange(Metric::Calls);
     verifyBoundedEventDistributions();
+    verifySparseOrderedEventDrilldown();
     for (const auto metric : {Metric::Calls, Metric::Waits, Metric::CpuActivity}) {
         verifyIntervalStartDistribution(metric);
         verifyIntervalInstancePages(metric);

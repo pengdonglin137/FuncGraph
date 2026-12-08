@@ -1220,7 +1220,11 @@ The timeline keeps zooming past **1 ns/px**, down to a **1 ns window**. Double-c
 
 追加录制或调整时钟偏移后，总览会按原区间和筛选重算四项指标。全局区间保持原时间，绑定区间只跟随自己的录制流。重算后返回原来的总览或分组；仍匹配的实例继续链接到原始事件。重算不会切换当前详情页签，打开替代录制则清除旧总览。
 
-分组结果超过 300 条时，表格底部的 **Previous page / Next page** 可以浏览全部结果，并显示当前名次和匹配总数。翻看相邻页会复用近期的排序结果，不重读 trace，也不移动时间轴或 A/B 标记。排序和筛选作用于全部分组并从第一页开始。区间对比同样支持分页，包括仅在其中一侧出现的分组。
+分组结果超过 300 条时，表格底部的 **Previous page / Next page** 可以浏览全部结果，并显示当前名次和匹配总数。翻看相邻页会复用近期的排序结果，不重读 trace，也不移动时间轴或 A/B 标记。排序和筛选作用于全部分组并从第一页开始。区间对比同样支持分页，包括仅在其中一侧出现的分组。追加录制或校时后，仍匹配的选中组会按新名次回到所在页；若它不再匹配，则优先返回原页首分组所在页，不会打开其他组的实例。
+
+如果校时打断了正在处理的翻页请求，分析完成后会从原页首分组的新位置继续翻页；若已没有对应的相邻页，则保留恢复后的当前页。
+
+在事件实例列表中，如果分析范围相对于被统计录制流的时钟保持不变，重新索引会用实际的边界事件继续尚未完成的翻页；其他录制流的记录移入或移出该边界附近不会造成漏页或跳过事件。如果校时改变了**整个区间**的匹配结果，翻页会按新结果重新定位原页；若对应方向不再有相邻页，则停在恢复后的页，保留滚动位置，以及仍在该页的选中实例。此规则也适用于调用、等待和 CPU 运行段的实例列表。
 
 **Function calls** 表与时间轴一样省略已知编译器后缀，但同名变体仍分开统计。悬停或复制表格可查看原始符号；在 **Filter** 输入 `=完整符号`（例如 `=worker.isra.0`），可区分大小写、只看该变体。
 
@@ -1234,6 +1238,10 @@ The timeline keeps zooming past **1 ns/px**, down to a **1 ns window**. Double-c
 - **Off-CPU waits** 按等待阶段或阻塞位置汇总，可区分“阻塞至唤醒”和“唤醒后等 CPU”。记录未提供位置时显示 **unknown location**。CPU 筛选按切出 CPU；调整调用深度不影响等待分析。
 - **CPU activity** 查看当前记录流内各 CPU 在该区间运行了哪些任务，按 CPU 和 PID 汇总运行段数、调度时长及最长运行段，单列 **Idle**。分析栏默认用 **Timeline CPU**；也可选 **All recorded CPUs** 或具体 CPU，点 **Analyze**，不用改时间轴。右击 **Woken**、**Runnable** 或 **Preempted** 切片，选 **Analyze resume CPU**，直接看该任务恢复运行的 CPU 在等待期间运行了谁；这个快捷入口不改普通范围的 CPU 选择。恢复 CPU 不一定是任务整个等待期间所在的队列，结果也不是阻塞原因。统计只使用同 CPU 上可配对的 `sched_switch`，丢失、不匹配或没有边界的时段不作推算。用 **Whole stream** 可分析该记录流，不混入其他已打开的流。
 - **Trace events** 按 `子系统:事件名` 统计选中区间内的原始记录。比如想知道卡顿期间哪个事件最密集，框选区间后选 **Trace events → Analyze**；也可以点 **Analyze range ▾ → Analyze event types** 汇总当前可见区间。**All CPUs** 下拉框只列出当前记录流中实际有记录的 CPU；不受时间轴或 Events 页筛选影响，也不会修改它们。两端时间戳均包含；若区间内报告丢失，结果会提示计数不完整。用 **First in Events** 查看该组首条原始记录；进入 **Instances…** 后可按 **Earliest first** 或 **Latest first** 浏览，每页 300 条，包含时间戳、CPU 和 PID。在分布图选中时间桶时，只翻阅桶内记录。
+
+  主动选中事件后切换时间顺序，会跳到该事件在新顺序中的页并保持选中；如果只有默认高亮，则从新顺序的第一页开始。如果在新页加载完成前切回原顺序，会立即恢复原页、选中项和滚动位置，不必重读记录。
+
+  已有完整分布统计时，翻页会跳过不含该事件的桶间记录；没有可用统计时仍按原始记录扫描，不影响结果或丢事件提示。
 - 在事件分析页切换 CPU 会按同一时间段更新，并清除旧 CPU 的基线；改时间轴上的 CPU 或深度则保留独立的事件分析结果、基线和当前实例。切回最近分析过的同一记录流、CPU 和时间段时，直接复用完整结果；要重新取当前视口或 A/B，才点 **Analyze**。
 - 在窄窗里，如果摘要和对比控件并排会占用更多高度，控件会换到下一行。完整时间戳和数据丢失提示仍直接显示，不用悬停查看。
 - 想找出事件在哪一段突然变密，进入 **Instances… → Distribution**。悬停柱子可看起止时间和计数；点击柱子或用下拉框选一段，实例列表只显示该段，主时间轴标尺用橙色标出可见部分。选中时间段不会自动缩放；要看这段前后的调度或函数切片，点 **Zoom to bin**，再用 **Back to view** 恢复原时间窗。全程不改 A/B；再点同一根柱子或选 **Entire range** 可取消分段筛选。图表按需计算，已知丢失会标为 **partial data**。
@@ -1279,7 +1287,11 @@ Reopening a recent call or wait analysis in the same task reuses the completed g
 
 After appending a recording or changing a clock offset, call, Off-CPU wait, CPU activity, and event results refresh once the same task is reindexed. The current range and pinned baseline each keep their clock source and captured analysis filters. Resume-CPU analysis keeps the original wait phase and recorded resume CPU. Instances that still match remain linked to the original records. Switching tasks or replacing the recording clears the old analysis.
 
-When more than 300 groups match, use **Previous page / Next page** below the table to browse the full ranking, including groups found on only one side of a comparison. Nearby pages reuse recent rankings without rereading the trace or moving the timeline or A/B markers. Sorting and filtering apply to all groups and return to page one.
+When more than 300 groups match, use **Previous page / Next page** below the table to browse the full ranking, including groups found on only one side of a comparison. Nearby pages reuse recent rankings without rereading the trace or moving the timeline or A/B markers. Sorting and filtering apply to all groups and return to page one. After an append or clock change, the selected group follows its new rank. If it no longer matches, the table returns to the page containing the previous first group when possible, without opening another group's instances.
+
+If a clock change interrupts a page turn, the table continues from the page containing the previous first group in the new ranking. If there is no adjacent page in that direction, it stays on the restored page.
+
+In the event instance list, reindexing resumes a pending page turn from the actual boundary event when the analyzed range is unchanged relative to the counted recording's clock. Nearby records from other streams can move without causing skipped events. If a clock change alters matches in the **Entire range** list, a pending turn starts from the original page's position in the new ranking. If the neighboring page no longer exists, the restored page keeps its scroll position and any selected instance still on that page. This also applies to call, wait, and CPU run instances.
 
 The **Function calls** table hides known compiler suffixes just like the timeline, but still counts each recorded variant separately. Hover or copy a row for the full symbol. In **Filter**, enter `=FULL_NAME` (for example, `=worker.isra.0`) for an exact, case-sensitive match.
 
@@ -1298,6 +1310,10 @@ While viewing groups, use the metric dropdown to switch directly to another fini
 If you then open a raw event from the results, press `Alt+←` twice: first to return to the same Analysis group or instance list, then to return to the inspected wait phase. Switching top-level tabs manually clears the return path.
 
 **Trace events** counts recorded events by `system:name` on the selected stream, including both range endpoints. **Analyze range ▾ → Analyze event types** runs it for the visible window. The **All CPUs** dropdown offers only CPUs with records in that stream, regardless of the timeline or Events tab filters, and does not change those filters. Loss markers in the range trigger a partial-count warning. Use **First in Events** to read the group's first raw record, or open **Instances…** and choose **Earliest first** or **Latest first** to browse 300 events per page, with timestamp, CPU and PID. Selecting a distribution bin limits paging to the bin's recorded events.
+
+If you select an event before reversing the order, it stays selected on its new page. If you haven't selected a row yourself, reversing starts on the first page in the new order. Switching back before the new page finishes loading immediately restores the original page, selection, and scroll position without rereading records.
+
+When a complete distribution is available, paging skips records between bins that contain matching events. Without it, paging scans the original records as before. Neither mode changes the results or recorded-loss warnings.
 
 事件计数时会保留最多 8 个类型的精确分布；**Instances… → Distribution** 对已有分布不再重扫记录。超过容量的类型仍按需统计，因此图上的计数和原始事件跳转不受影响。 / Event counts retain exact distributions for up to eight types. **Instances… → Distribution** reuses them without a trace rescan. Other types are counted on demand, with the same bin counts and raw-event navigation.
 
