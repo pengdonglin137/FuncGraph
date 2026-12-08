@@ -18852,6 +18852,7 @@ void verifyEventCountsFromEvents(KsMainWindow &window, const QString &path)
     verifySource(primary, path);
     require(source->count() == 1 && !source->isEnabled(), "empty streams were offered or a single source showed an active switcher");
     const auto settled = [&] { return run->text() == QStringLiteral("Analyze") && groups->isEnabled(); };
+    const auto baselinePinned = [&] { return settled() && status->text().contains(QStringLiteral("Baseline pinned:")); };
     const auto verifyCounts = [&] {
         waitFor(settled, "standalone counts did not finish");
         require(groups->isVisible() && groups->rowCount() == 2 && groups->item(0, 0)->text() == QStringLiteral("sched:sched_switch") &&
@@ -19049,8 +19050,36 @@ void verifyEventCountsFromEvents(KsMainWindow &window, const QString &path)
     QTemporaryDir appended;
     const auto appendedPath = appended.filePath(QStringLiteral("separate-recording.dat"));
     require(appended.isValid() && QFile::copy(path, appendedPath), "could not prepare a separately named recording");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    countEvents(wake);
+    verifyCounts();
+    auto *browseRange = window.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse-range"));
+    require(browseRange, "missing browse range action");
+    const auto globalRangeStatus = status->text();
+    pin->click();
+    waitFor(baselinePinned, "could not pin counts before append");
+#endif
     window.appendDataFile(appendedPath);
     waitFor([&] { return data->size() == 2 * size; }, "could not append matching scheduler stream");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    require(groups->isVisible() && source->isVisible(), "append exited standalone counts");
+    verifyCounts();
+    require(status->text().startsWith(globalRangeStatus) && scope->currentText() == QStringLiteral("Between A/B") &&
+            source->currentData().toInt() == primary && baselinePinned(),
+            "append changed the count range, source or dropped the pinned baseline");
+    data->setClockOffset(primary, 1000000);
+    waitFor(settled, "global range recount did not finish");
+    require(groups->isVisible() && groups->rowCount() == 0 && baselinePinned() && scope->currentText() == QStringLiteral("Between A/B"),
+            "recalibration changed the captured global range to the shifted A/B markers");
+    data->setClockOffset(primary, 0);
+    verifyCounts();
+    require(status->text().startsWith(globalRangeStatus) && baselinePinned(), "the restored count lost the exact global range or baseline");
+    pin->click();
+    verifyCounts();
+    QTest::keyClick(groups, Qt::Key_Left, Qt::AltModifier);
+    require(view->isVisible() && view->originalSelectedRow() == rowAt(225, 1, primary),
+            "return from refreshed counts did not remap the original Events selection");
+#endif
     int secondary = primary;
     for (ssize_t row = 0; row < data->size() && secondary == primary; ++row)
         secondary = data->rows()[row]->stream_id;
@@ -19133,15 +19162,85 @@ void verifyEventCountsFromEvents(KsMainWindow &window, const QString &path)
     require(visibleRange() == comparisonRange && view->originalSelectedRow() == comparisonSelection &&
             !timeline->isChecked() && markers->markerAPos() < 0 && markers->markerBPos() < 0,
             "whole-stream comparison changed the viewport, selection or markers");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    auto *side = window.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-instance-side"));
+    auto *rates = window.findChild<QCheckBox *>(QStringLiteral("funcgraph-analysis-compare-rates"));
+    require(side && rates, "missing comparison reading controls");
+    groups->setCurrentCell(switches.first()->row(), 1);
+    browse->click();
+    require(side->isVisible() && side->currentData().toBool(), "could not open the baseline event list");
+    chart->click();
+    waitFor([&] { return bins->count() > 1; }, "could not open the baseline distribution");
+    rates->setChecked(true);
+    bins->setCurrentIndex(1);
+    waitFor([&] { return instances->rowCount() == 1 && locate->isEnabled(); }, "could not open the first baseline bin");
+    const auto baselineBin = bins->currentData();
+    side->setCurrentIndex(side->findData(false));
+    waitFor([&] { return bins->count() > 2 && locate->isEnabled(); }, "could not open the current distribution");
+    bins->setCurrentIndex(bins->count() - 1);
+    waitFor([&] { return instances->rowCount() == 1 && locate->isEnabled(); }, "could not open the last current bin");
+    const auto currentBin = bins->currentData();
+    side->setCurrentIndex(side->findData(true));
+    waitFor([&] { return bins->currentData() == baselineBin && locate->isEnabled(); }, "could not return to the baseline bin");
+    data->setClockOffset(primary, -clockOffset);
+    waitFor([&] { return instances->isVisible() && bins->currentData() == baselineBin && locate->isEnabled(); },
+            "unrelated calibration changed the active baseline bin");
+    side->setCurrentIndex(side->findData(false));
+    waitFor([&] { return locate->isEnabled(); }, "could not return to the current distribution after calibration");
+    require(bins->currentData() == currentBin && instances->rowCount() == 1,
+            "unrelated calibration changed the inactive current bin");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->originalSelectedRow() == rowAt(250, 1, secondary, clockOffset),
+            "the restored inactive bin opened the wrong event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    side->setCurrentIndex(side->findData(true));
+    waitFor([&] { return bins->currentData() == baselineBin && locate->isEnabled(); }, "could not reopen the baseline bin");
+    data->setClockOffset(primary, 0);
+    waitFor([&] { return instances->isVisible() && bins->currentData() == baselineBin && locate->isEnabled(); },
+            "restoring the other clock changed the baseline bin");
+    data->setClockOffset(secondary, 2 * clockOffset);
+    waitFor(settled, "clocked baseline and global current range did not refresh");
+    require(instances->isVisible() && side->currentData().toBool(), "recalibration closed the baseline event list");
+    waitFor([&] { return rates->isChecked() && bins->currentData() == baselineBin &&
+        instances->rowCount() == 1 && locate->isEnabled(); }, "could not restore the baseline's original distribution bin");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->originalSelectedRow() == rowAt(190, 1, secondary, 2 * clockOffset),
+            "the restored baseline bin linked to the wrong original event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    require(instances->isVisible() && side->currentData().toBool() && bins->currentData() == baselineBin,
+            "returning from Events did not preserve the baseline bin");
+    back->click();
+    require(groups->currentColumn() == 1, "leaving the restored list did not select the baseline cell");
+    const auto clockedSwitches = groups->findItems(QStringLiteral("sched:sched_switch"), Qt::MatchExactly);
+    require(units->isEnabled() && units->currentText() == QStringLiteral("Per elapsed time") && clockedSwitches.size() == 1 &&
+            qAbs(groups->item(clockedSwitches.first()->row(), 1)->data(Qt::UserRole).toDouble() - rate) < 1e-6 &&
+            groups->item(clockedSwitches.first()->row(), 2)->text() == QStringLiteral("—"),
+            "the baseline did not follow its recording clock or the global current range moved with it");
+    groups->setCurrentCell(clockedSwitches.first()->row(), 1);
+    QTest::mouseClick(groupLocate, Qt::LeftButton, Qt::NoModifier, QPoint(8, groupLocate->height() / 2));
+    require(view->isVisible() && view->originalSelectedRow() == rowAt(190, 1, secondary, 2 * clockOffset),
+            "the restored baseline linked to an old row instead of its original event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    data->setClockOffset(secondary, clockOffset);
+    waitFor(settled, "could not refresh the original comparison");
+    require(groups->isVisible() && groups->currentColumn() == 1 && units->isEnabled() && !groups->isColumnHidden(3),
+            "returning to the original range lost the comparison or selected baseline cell");
+    qInfo("PASS event baseline recount: preserved rate, bin, selected side, independent clocks and exact baseline event");
+#endif
     units->setCurrentText(QStringLiteral("Totals"));
     waitFor(settled, "whole-stream totals did not settle");
     pin->click();
     verifyCounts();
     require(pin->isEnabled(), "standalone count cannot be pinned");
     pin->click();
-    const auto baselinePinned = [&] { return settled() && status->text().contains(QStringLiteral("Baseline pinned:")); };
     waitFor(baselinePinned, "standalone baseline did not settle");
     scope->setCurrentText(QStringLiteral("Whole stream"));
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    data->setClockOffset(primary, -clockOffset);
+    waitFor(baselinePinned, "calibration discarded the baseline when no current query was selected");
+    data->setClockOffset(primary, 0);
+    waitFor(baselinePinned, "restoring the other clock discarded the baseline");
+#endif
     resizeTimelineWidth(window, 500);
     const auto beforeSwitch = visibleRange();
     const auto rowBeforeSwitch = view->originalSelectedRow();
@@ -19187,7 +19286,6 @@ void verifyEventCountsFromEvents(KsMainWindow &window, const QString &path)
     timeMenu->hide();
     countRange->trigger();
     verifyCounts();
-    auto *browseRange = window.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse-range"));
     require(browseRange && browseRange->isVisible(), "the count result did not offer to browse its range");
     browseRange->click();
     const auto returnedRange = view->capturedTimeFilter();
@@ -19209,10 +19307,214 @@ void verifyEventCountsFromEvents(KsMainWindow &window, const QString &path)
             view->readingPosition().selected == selectedGroupEvent && eventsProxy->rowCount() == 2,
             "calibrating the result's source discarded the matching events or changed the selected record");
     qInfo("PASS clock-bound count round trip: whole range, matching group, selection and independent stream offsets");
+
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    verifyCounts();
+    verifySource(secondary, appendedPath);
+    require(scope->currentText() == QStringLiteral("Events time range"), "recalibration changed the count scope");
+    data->setClockOffset(primary, 2 * clockOffset);
+    verifyCounts();
+    clickComboItem(source, source->findData(primary));
+    verifyCounts();
+    verifySource(primary, path);
+    const auto alignedStatus = status->text();
+    data->setClockOffset(primary, 3 * clockOffset);
+    waitFor(settled, "counted-stream recalibration did not finish");
+    require(groups->isVisible() && groups->rowCount() == 0 && cpu->currentData().toInt() == 1,
+            "a different counted stream incorrectly moved the clock-bound range with its events");
+    data->setClockOffset(secondary, 3 * clockOffset);
+    verifyCounts();
+    require(status->text() != alignedStatus, "the restored count did not shift to its range clock");
+    browseRange->click();
+    const auto recountedRange = view->capturedTimeFilter();
+    require(recountedRange && recountedRange->range == qMakePair(sourceBounds.first + 2 * clockOffset, sourceBounds.second + 2 * clockOffset) &&
+            recountedRange->clock == KsTraceViewer::CapturedTime::Clock{secondary, 3 * clockOffset},
+            "recounting another stream lost the independent range clock or shifted it twice");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    verifyCounts();
+    run->click();
+    verifyCounts();
+    data->setClockOffset(secondary, 4 * clockOffset);
+    require(run->text() == QStringLiteral("Cancel"), "expected a pending scan of the selected range");
+    data->setClockOffset(primary, 4 * clockOffset);
+    verifyCounts();
+    qInfo("PASS standalone counts after row reorder: append, pending scans, independent range clock, CPU and return");
+
+    auto *filter = window.findChild<QLineEdit *>(QStringLiteral("funcgraph-analysis-filter"));
+    auto *order = window.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-instance-order"));
+    require(filter && order, "missing event group reading controls");
+    filter->setText(QStringLiteral("sched_switch"));
+    waitFor([&] { return settled() && groups->rowCount() == 1; }, "event group filter did not settle");
+    groups->horizontalHeader()->sectionClicked(0);
+    waitFor(settled, "event group sort did not settle");
+    const auto sortOrder = groups->horizontalHeader()->sortIndicatorOrder();
+    browse->click();
+    order->setCurrentText(QStringLiteral("Latest first"));
+    waitFor([&] { return instances->rowCount() == 2 && locate->isEnabled(); }, "could not open the event list before append");
+    instances->selectRow(1);
+    const auto originalRow = rowAt(190, 1, primary, 4 * clockOffset);
+    const auto *readingEvent = data->rows()[originalRow];
+    const auto extra = appended.filePath(QStringLiteral("earlier-recording.dat"));
+    require(QFile::copy(path, extra), "could not prepare an earlier recording");
+    window.appendDataFile(extra);
+    waitFor([&] { return data->size() == 3 * size && settled(); }, "could not refresh the event list after append");
+    require(instances->isVisible(), "append closed the current event list");
+    waitFor([&] { return instances->rowCount() == 2 && locate->isEnabled(); }, "could not restore the event list after append");
+    require(data->rowOf(readingEvent) != originalRow && order->currentText() == QStringLiteral("Latest first") && instances->currentRow() == 1,
+            "append changed the instance order or selected the wrong event after rows moved");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == readingEvent, "restored instance did not open the exact original event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    require(instances->isVisible(), "Events did not return to the restored instance list");
+    back->click();
+    require(groups->isVisible() && filter->text() == QStringLiteral("sched_switch") && groups->rowCount() == 1 &&
+            groups->horizontalHeader()->sortIndicatorSection() == 0 && groups->horizontalHeader()->sortIndicatorOrder() == sortOrder,
+            "append changed the group filter or sort order");
+    qInfo("PASS event count reading after append: group filters, sort, instance order and exact original event");
+    browse->click();
+    chart->click();
+    waitFor([&] { return bins->isVisible() && bins->count() == 3; }, "could not open the distribution before recalibration");
+    bins->setCurrentIndex(1);
+    waitFor([&] { return instances->rowCount() == 1 && locate->isEnabled(); }, "could not scope the event list to its first bin");
+    const auto binId = bins->currentData();
+    const auto otherStream = data->rows()[0]->stream_id;
+    require(otherStream != primary && otherStream != secondary, "expected the appended recording in the old row prefix");
+    data->setClockOffset(otherStream, 5 * clockOffset);
+    waitFor([&] { return instances->isVisible() && bins->currentData() == binId && instances->rowCount() == 1 && locate->isEnabled(); },
+            "recalibration did not restore the populated distribution bin");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == readingEvent, "restored bin linked to the wrong event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    require(instances->isVisible() && bins->currentData() == binId, "return through Events discarded the restored bin");
+    qInfo("PASS event count distribution after recalibration: populated bin, exact original event and return");
 #endif
     window.loadDataFile(path);
     waitFor([&] { return data->size() == size; }, "could not replace the recording");
     require(groups->rowCount() == 0 && source->isHidden() && !baselinePinned(), "standalone results survived replacement of their recording");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    QFile pagedTrace(appended.filePath(QStringLiteral("paged-counts.txt")));
+    QByteArray records;
+    for (int index = 0; index < 620; ++index)
+        records += "worker-42 [001] .... 5." + QByteArray::number(index).rightJustified(6, '0') + ": sched:sched_switch: worker:42 ==> other:7\n";
+    require(pagedTrace.open(QIODevice::WriteOnly) && pagedTrace.write(records) == records.size(), "could not create paged text recording");
+    pagedTrace.close();
+    window.loadDataFile(pagedTrace.fileName());
+    require(data->size() == 620, "could not load paged text recording");
+    countEvents(0);
+    scope->setCurrentText(QStringLiteral("Whole stream"));
+    run->click();
+    waitFor([&] { return settled() && browse->isEnabled(); }, "could not count the text recording");
+    auto *next = window.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-next-instances"));
+    auto *page = window.findChild<QLabel *>(QStringLiteral("funcgraph-analysis-instance-page-status"));
+    require(next && page, "missing pagination for event counts");
+    browse->click();
+    order->setCurrentText(QStringLiteral("Earliest first"));
+    waitFor([&] { return next->isEnabled(); }, "could not open the first event page");
+    next->click();
+    const auto onSecondPage = [&] { return instances->isVisible() && locate->isEnabled() &&
+        page->text().startsWith(QStringLiteral("301–600 of ")); };
+    waitFor(onSecondPage, "could not open the second event page");
+    instances->selectRow(19);
+    const auto *pagedEvent = data->rows()[319];
+    const auto beforeCalibration = pagedEvent->ts;
+    data->setClockOffset(pagedEvent->stream_id, clockOffset);
+    waitFor(onSecondPage, "recalibration lost the second page");
+    require(instances->currentRow() == 19 && pagedEvent->ts == beforeCalibration + clockOffset,
+            "recalibration did not restore the selection on the second page");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == pagedEvent, "restored second page did not link to the original event");
+    qInfo("PASS event count pagination after recalibration: second page, original selection and exact link");
+
+    const auto fixedStart = data->rows()[0]->ts;
+    const auto spacing = data->rows()[1]->ts - fixedStart;
+    const auto textStream = pagedEvent->stream_id;
+    view->filterToTimelineWindow(fixedStart, data->rows()[619]->ts);
+    timeMenu = view->eventTimeMenu();
+    timeMenu->popup(view->mapToGlobal(QPoint(12, 12)));
+    countRange = sliceMenuAction(timeMenu, QStringLiteral("Count event types in this range"));
+    require(countRange && countRange->isEnabled(), "could not count the fixed text range");
+    timeMenu->hide();
+    countRange->trigger();
+    waitFor([&] { return settled() && browse->isEnabled(); }, "could not count the fixed text range");
+    browse->click();
+    waitFor([&] { return next->isEnabled(); }, "could not open the fixed range's first page");
+    next->click();
+    waitFor(onSecondPage, "could not open the fixed range's second page");
+    instances->selectRow(119);
+    const auto *earliestSelection = data->rows()[419];
+    const auto onShortSecondPage = [&] { return instances->isVisible() && locate->isEnabled() &&
+        page->text().startsWith(QStringLiteral("301–580 of ")); };
+    data->setClockOffset(textStream, clockOffset - 40 * spacing);
+    waitFor([&] { return instances->isVisible() && locate->isEnabled(); }, "could not refresh the shortened time range");
+    require(onShortSecondPage() && instances->currentRow() == 79,
+            "shortening the fixed range did not relocate the selected earliest-first event");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == earliestSelection, "the refreshed page opened a different event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    require(instances->isVisible(), "could not return to the refreshed count instances");
+    order->setCurrentText(QStringLiteral("Latest first"));
+    waitFor([&] { return next->isEnabled() && locate->isEnabled(); }, "could not open the fixed range in reverse order");
+    next->click();
+    waitFor(onShortSecondPage, "could not open the latest-first second page");
+    instances->selectRow(0);
+    data->setClockOffset(textStream, clockOffset + 40 * spacing);
+    waitFor([&] { return instances->isVisible() && locate->isEnabled(); }, "could not refresh the latest-first counts");
+    require(page->text().startsWith(QStringLiteral("1–300 of ")) && instances->currentRow() == 260,
+            "shortening the fixed range did not move the selected latest-first event onto the first page");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == pagedEvent, "the latest-first page opened a different event");
+    qInfo("PASS event count re-ranking: earliest and latest selections after a clock shift changes the results");
+
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    back->click();
+    pin->click();
+    waitFor(baselinePinned, "could not pin the fixed paged range");
+    scope->setCurrentText(QStringLiteral("Whole stream"));
+    run->click();
+    waitFor([&] { return settled() && units->isEnabled(); }, "could not compare the fixed paged range with the whole stream");
+    groups->setCurrentCell(0, 1);
+    browse->click();
+    auto *previous = window.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-previous-instances"));
+    require(previous, "missing previous event page control");
+    side->setCurrentIndex(side->findData(false));
+    waitFor([&] { return next->isEnabled() && !previous->isEnabled(); }, "could not open the paged current results");
+    next->click();
+    waitFor(onSecondPage, "could not load the second current page");
+    next->click();
+    const auto onThirdPage = [&] { return instances->isVisible() && locate->isEnabled() &&
+        page->text().startsWith(QStringLiteral("601–620 of ")); };
+    waitFor(onThirdPage, "could not load the third current page");
+    instances->selectRow(7);
+    const auto *currentSelection = data->rows()[12];
+    side->setCurrentIndex(side->findData(true));
+    waitFor([&] { return side->currentData().toBool() && next->isEnabled() && !previous->isEnabled(); },
+            "could not open the paged baseline results");
+    next->click();
+    waitFor(onShortSecondPage, "could not load the second baseline page");
+    instances->selectRow(40);
+    const auto *baselineSelection = data->rows()[239];
+    data->setClockOffset(textStream, clockOffset - 40 * spacing);
+    waitFor([&] { return instances->isVisible() && locate->isEnabled(); }, "could not refresh the changed baseline results");
+    require(side->currentData().toBool() && onShortSecondPage() && instances->currentRow() == 80,
+            "the changed baseline did not relocate the selected event in latest-first order");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == baselineSelection, "the refreshed baseline page opened the wrong event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    side->setCurrentIndex(side->findData(false));
+    waitFor([&] { return !side->currentData().toBool() && locate->isEnabled(); }, "could not switch back to current results");
+    require(onThirdPage() && instances->currentRow() == 7, "recalibration lost the inactive current page or selection");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == currentSelection, "the refreshed current page opened the wrong event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    data->setClockOffset(textStream, clockOffset + 40 * spacing);
+    waitFor(onThirdPage, "calibration changed the active current page");
+    side->setCurrentIndex(side->findData(true));
+    waitFor([&] { return side->currentData().toBool() && locate->isEnabled(); }, "could not switch to the inactive baseline after calibration");
+    require(onShortSecondPage() && instances->currentRow() == 40, "recalibration did not relocate the inactive baseline selection");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == baselineSelection, "the relocated baseline selection opened the wrong event");
+    qInfo("PASS comparison event re-ranking: independent active and inactive pages, original events and side switches after calibration");
+#endif
     qInfo("PASS Events context counts: recording and buffer labels, narrow source switch, shifted counts and rates, preserved view, distribution and exact return");
 }
 

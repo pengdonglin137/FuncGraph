@@ -11164,7 +11164,8 @@ public:
             clearEventPointer();
             hideHover();
 #ifdef KS_HAS_TRACE_DETAILS
-            clearEventAnalysis();
+            if (!reorderingRows)
+                clearEventAnalysis();
 #endif
             clearCatalog();
             clearRecentTasks();
@@ -11213,7 +11214,8 @@ public:
 #ifdef KS_HAS_TRACE_DETAILS
             resetEventInspector();
             pendingEvent.reset();
-            clearEventAnalysis();
+            if (!reorderingRows)
+                clearEventAnalysis();
 #endif
             clearCatalog();
             clearRecentTasks();
@@ -11367,6 +11369,15 @@ public:
             return;
         eventAnalysisStream.reset();
         rangeAnalysis->setEventsOnly(false);
+    }
+
+    static std::optional<int64_t> eventRangeClockOffset(int streamId)
+    {
+        kshark_context *context = nullptr;
+        if (kshark_instance(&context))
+            if (const auto *recording = kshark_get_data_stream(context, streamId))
+                return streamClockOffset(*recording);
+        return {};
     }
 
     void updateAnalysisRanges(fg::RangeAnalysis::Ranges ranges)
@@ -14565,6 +14576,12 @@ private:
     void captureReorderedView()
     {
         reorderingRows = true;
+#ifdef KS_HAS_TRACE_DETAILS
+        if (eventAnalysisStream)
+            rangeAnalysis->prepareEventReorder(eventRangeClockOffset, [this](int64_t row) {
+                return workspaceEntry(row, *eventAnalysisStream);
+            });
+#endif
         reorderedView.reset();
         auto workspace = captureWorkspace();
         if (!workspace && !viewOrigin && taskViews.isEmpty() && !selectionCleared)
@@ -14644,8 +14661,19 @@ private:
 
     void restoreReorderedView()
     {
-        if (std::exchange(reorderingRows, false))
+        if (std::exchange(reorderingRows, false)) {
             observedMarker = activeMarkerRow(window->traceMarkers());
+#ifdef KS_HAS_TRACE_DETAILS
+            if (eventAnalysisStream) {
+                updateAnalysisSources(*eventAnalysisStream);
+                updateAnalysisCpus();
+                auto *data = window->traceDataStore();
+                rangeAnalysis->restoreEventReorder(eventRangeClockOffset, [data](const kshark_entry *entry) {
+                    return entry ? data->rowOf(entry) : -1;
+                });
+            }
+#endif
+        }
         auto saved = std::exchange(reorderedView, {});
         if (!saved)
             return;

@@ -12,6 +12,7 @@
 #include <QWidget>
 
 class QAction;
+struct kshark_entry;
 
 namespace fg {
 
@@ -79,6 +80,9 @@ public:
     using DistributionHover = std::function<void(std::optional<Interval>)>;
     using ZoomInterval = std::function<void(Interval)>;
     using BrowseInterval = std::function<void(Interval, std::optional<int>)>;
+    using ClockOffset = std::function<std::optional<int64_t>(int)>;
+    using EventAnchor = std::function<const kshark_entry *(int64_t)>;
+    using EventRow = std::function<int64_t(const kshark_entry *)>;
     using CanOpenCallTree = std::function<bool(const TaskScope &)>;
     using OpenCallTree = std::function<void(Interval, QWidget *)>;
 
@@ -90,6 +94,8 @@ public:
     void setCallTreeNavigation(CanOpenCallTree available, OpenCallTree open);
     void clearTask(const QString &message);
     void setEventsOnly(bool enabled);
+    void prepareEventReorder(const ClockOffset &offset, const EventAnchor &anchor);
+    void restoreEventReorder(const ClockOffset &offset, const EventRow &row);
     void setEventSources(const std::vector<EventSource> &sources, int selected, std::function<void(int)> select);
     void setEventCpus(int stream, const QVector<int> &cpus);
     void setActivityCpus(int stream, std::vector<int> cpus);
