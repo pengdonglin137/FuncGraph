@@ -609,6 +609,8 @@ To inspect the same interval in the function and scheduling tracks, choose **Zoo
 
 Choose **Count event types in this range** in the same menu to group recorded events by type. It uses the inclusive time range and CPU selected in Events without requiring an expanded function timeline. With multiple recordings, select one first. Counts include all recorded types and tasks on the selected recording and CPU, regardless of visibility filters. **Back to Events** returns to the previous table position.
 
+计数范围如果已关联录制流，结果中的 **Browse range in Events** 和 **Browse matching events** 都会保留这个关联。沿用同一区间切换计数使用的 CPU 或记录流时，区间的时钟来源不变。 / If the counted range is tied to a recording clock, **Browse range in Events** and **Browse matching events** keep that binding. Changing the CPU or stream being counted for the same interval does not change the interval's clock source.
+
 Right-click a FuncGraph call or wait phase and choose **Browse events in this interval**. Events opens at the first matching row without selecting it or moving the timeline, A/B, or the linked call. Click that row to select it, or press `↓` to browse the next event. The same scope keeps your reading position when reopened. **Slice range** uses the full call or clicked phase, even if clipped on screen, and applies to all streams while keeping the other filters. Refine the results by recording, CPU, or event type; **Undo scope** still restores the filters, selection, and scroll position from before drilling down. Capturing a new time range makes the current drill-down the new Undo destination. To reset all local filters, use **Clear filters** in the arrow menu; native filters stay applied. `Alt+Left` returns to the previous details tab or, if details were collapsed, restores the collapsed pane and Timeline focus. It leaves the scope in place. Use **Original events** to jump to an exact entry, return, or scheduling record.
 
 右击 FuncGraph 函数或等待阶段，选 **Browse events in this interval**。**Events** 从首条匹配记录开始显示，但不会自动选中它，也不改变时间轴、A/B 或已联动的调用。单击首行可选中，按 `↓` 则浏览下一条。重新打开同一区间会保留阅读位置。**Slice range** 使用完整调用或所点阶段的起止时间，即使切片只露出一部分；它作用于所有录制流，保留其他筛选。继续按来源、CPU 或事件类型筛选后，**Undo scope** 仍可恢复下钻前的筛选、选中项和滚动位置。手动捕获新时间范围后，**Undo scope** 会回到刚才的下钻范围。旁边箭头内的 **Clear filters** 可清除所有本地筛选，不影响原生筛选。按 `Alt+←` 可回到原详情页；若打开前详情区已收起，则恢复收起状态和时间轴焦点。这不会撤销下钻范围。只想跳到某条入口、返回或调度记录时，用 **Original events**。
@@ -1192,7 +1194,9 @@ The timeline keeps zooming past **1 ns/px**, down to a **1 ns window**. Double-c
 
 **复用同一段时间。** 在 **Analysis** 点 **Browse range in Events**，用当前分析结果的时间范围查看原始事件。在 **Events** 的时间菜单里，选 **Analyze expanded task in this range** 可将当前范围交给已展开的任务分析。两种跳转都不改变时间轴，按 `Alt+←` 返回原页。任务分析使用时间轴的 CPU／深度设置，不使用 Events 的筛选条件。
 
-想看这段时间内的调用层级？框选后选 **Open range in Call Tree**，从 **Events → 时间菜单 → Analyze expanded task in this range → Call Tree** 打开，或直接点 **Analysis** 结果旁的 **Call Tree**。调用树锁定原区间和当时展开的任务，平移、缩放和移动 A/B 都不会改范围。点 **Captured range** 可查看同一区间的原始事件，或在该任务仍展开且有调度记录时分析 Off-CPU 等待；点 **Use timeline or A/B range** 恢复调用树原来的取范围方式。调用树保留完整调用层级，不套用 Events 的类型筛选。
+从 **Call Tree**、任务的 **Analysis**、调用／等待切片或轨道时间列打开的 Events 区间，校时时会跟随原记录流。从展开的 FuncGraph 任务轨道开始框选再打开 Events，也是如此；从其他轨道或标尺框选仍使用全局时间。**Undo scope** 会恢复校时后的区间，会话保存也保留区间所属记录流。用于校时的记录流不会额外筛掉其他流的事件。
+
+想看这段时间内的调用层级？框选后选 **Open range in Call Tree**，从 **Events → 时间菜单 → Analyze expanded task in this range → Call Tree** 打开，或直接点 **Analysis** 结果旁的 **Call Tree**。调用树锁定原区间和当时展开的任务，平移、缩放、移动 A/B 或追加记录都不会改范围。调整该任务所在记录流的时钟偏移时，区间随之平移；调整其他流不影响它。打开替代记录会清除区间。点 **Captured range** 可查看同一区间的原始事件，或在该任务仍展开且有调度记录时分析 Off-CPU 等待；点 **Use timeline or A/B range** 恢复调用树原来的取范围方式。调用树保留完整调用层级，不套用 Events 的类型筛选。
 
 较长且工作量已知的扫描会显示进度；其他扫描仍显示正在分析。总览中已完成的项目可以先打开。切到其他页签时，Analysis 暂停扫描，回来从原进度继续；也可以点 **Cancel** 停止。 Long scans show progress when the amount of work is known. Open completed overview results without waiting for the remaining scans. Switching away from Analysis pauses its work; returning resumes it, or use **Cancel** to stop.
 
@@ -1249,7 +1253,9 @@ Expand the task and click **Analyze range** (shown as **Analyze** when space is 
 
 Use **Browse range in Events** to see raw events for the current Analysis result. In the opposite direction, choose **Analyze expanded task in this range** from the Events time menu. Task analysis uses the timeline's CPU and depth settings rather than Events filters. Press `Alt+Left` to return to the originating page.
 
-To see the call hierarchy for that interval, select **Open range in Call Tree** after dragging a range, use **Analyze expanded task in this range → Call Tree** from the Events time menu, or click **Call Tree** beside a completed task analysis. Panning, zooming, and moving A/B do not change the captured bounds or task. Use **Captured range** to browse the same interval in Events or analyze Off-CPU waits when that task is still expanded and has recorded waits. Choose **Use timeline or A/B range** to go back to automatic scoping. The Call Tree shows the full call hierarchy rather than applying Events type filters.
+An Events range opened from **Call Tree**, a task's **Analysis**, a call or wait slice, or a track column follows that recording stream when you change its clock offset. The same applies when a range drag starts on the expanded FuncGraph task track. Drags started elsewhere and ordinary fixed time filters use global time. **Undo scope** restores the adjusted range, and saved sessions retain the clock source. The clock source does not filter out other streams.
+
+To see the call hierarchy for that interval, select **Open range in Call Tree** after dragging a range, use **Analyze expanded task in this range → Call Tree** from the Events time menu, or click **Call Tree** beside a completed task analysis. Panning, zooming, moving A/B, and appending a recording preserve the captured bounds and task. The bounds shift with that task's recording stream when you change its clock offset, but ignore offsets on other streams. Replacing the recording clears the captured range. Use **Captured range** to browse the same interval in Events or analyze Off-CPU waits when that task is still expanded and has recorded waits. Choose **Use timeline or A/B range** to go back to automatic scoping. The Call Tree shows the full call hierarchy rather than applying Events type filters.
 
 Right-click a slice and choose **Analyze this interval** to use its full range. In **Analysis**, **Function calls** shows inclusive elapsed time, not CPU time; **Off-CPU waits** groups waits by phase or blocked location. Totals are clipped to the chosen range and use the applicable timeline CPU and depth filters captured when you ran the analysis. Changing the timeline does not edit the results; click **Analyze** again to recapture the scope. A pinned baseline stays available, but its relevant filters must match for comparison.
 
@@ -1551,7 +1557,7 @@ xvfb-run -a -s '-screen 0 1600x1000x24' "$ks/plugin/calltree-smoke" "$ks/lib/plu
 
 用 `container(repeated_child=True, child_duration=1800, child_spacing=20000)` 配合 `--range-analysis=calls` 测试函数统计；用上述 `build/sched.dat` 配合 `--range-analysis=waits` 测试 Off-CPU 统计。两者均验证 A/B 裁剪、开始时间分布、切片与拖选入口、窄窗布局、取消及准确定位原始事件。可用 `QT_SCALE_FACTOR=1.25` 复测。
 
-用 `container(args=False, repeated_child=True, child_duration=209, child_spacing=20000, sched=True)` 和 `--shared-call-tree-range` 验证同一框选区间在 Call Tree、Events 和 Off-CPU 分析之间传递。测试也检查平移或从 Events 返回时不重建相同调用树，以及恢复 A/B 范围的操作。
+用 `container(args=False, repeated_child=True, child_duration=209, child_spacing=20000, sched=True)` 和 `--shared-call-tree-range` 验证同一框选区间在 Call Tree、Events 和 Off-CPU 分析之间传递。测试也检查平移或从 Events 返回时不重建相同调用树、恢复 A/B 范围，以及追加记录保留范围、仅随原记录流校时移动、换录制文件清除范围。
 
 用 `container(analysis_ranking_groups=360)` 和 `--analysis-ranking` 验证全量排名：单次最长和调用次数最多的两个函数不在总耗时前 300，仍能通过相应列或文本筛选找到。也验证窄窗口分页、从第二页定位原始行，以及更换范围后不发布旧排名。可用 `analysis_ranking_groups=10000` 验证更大的结果集。`range-analysis-smoke` 另外覆盖区间对比的跨页排序和切换指标后恢复页码。
 

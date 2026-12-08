@@ -1627,12 +1627,12 @@ struct RangeAnalysis::State {
         QObject::connect(eventSource, qOverload<int>(&QComboBox::currentIndexChanged), owner, [this](int index) {
             if (!eventsOnly || index < 0 || !selectEventSource)
                 return;
-            const auto interval = Scope(scope->currentData().toInt()) == Scope::Task ? std::nullopt : capturedEventInterval();
+            const auto captured = Scope(scope->currentData().toInt()) == Scope::Task ? std::nullopt : capturedEventSelection();
             const auto stream = eventSource->currentData().toInt();
             eventSource->setToolTip(eventSource->itemData(index, Qt::ToolTipRole).toString());
             selectEventSource(stream);
             setEventCpus(stream, eventSource->itemData(index, Qt::UserRole + 1).value<QVector<int>>(), true);
-            run(false, interval);
+            run(false, captured);
         });
         activityCpu = new QComboBox(toolbar->scanControls);
         activityCpu->setObjectName(QStringLiteral("funcgraph-analysis-activity-cpu"));
@@ -1701,7 +1701,7 @@ struct RangeAnalysis::State {
             summary->addAction(browseRange);
             QObject::connect(browseRange, &QPushButton::clicked, owner, [this] {
                 if (const auto interval = currentInterval())
-                    this->browseInterval(*interval);
+                    this->browseInterval(*interval, currentClockStream());
             });
         }
         if (this->zoomInterval) {
@@ -1795,8 +1795,8 @@ struct RangeAnalysis::State {
             reset(QStringLiteral("Click Analyze to capture the selected time range."), true);
         });
         QObject::connect(eventCpu, qOverload<int>(&QComboBox::currentIndexChanged), owner, [this, optionsChanged] {
-            if (const auto interval = capturedEventInterval())
-                run(false, interval);
+            if (const auto captured = capturedEventSelection())
+                run(false, captured);
             else
                 optionsChanged();
         });
@@ -1969,15 +1969,15 @@ struct RangeAnalysis::State {
             browse->setToolTip(browse->toolTip() + side);
     }
 
-    std::optional<Interval> capturedEventInterval() const
+    std::optional<Selection> capturedEventSelection() const
     {
         if (overview || resultMetric != Metric::Events || Metric(metric->currentData().toInt()) != Metric::Events)
             return {};
         const auto *request = query ? &*query : snapshot ? &snapshot->request : nullptr;
-        return request ? std::optional(Interval{request->start, request->end}) : std::nullopt;
+        return request ? std::optional{Selection{{request->start, request->end}, {}, request->clockStream}} : std::nullopt;
     }
 
-    void run(bool keepBaseline = true, std::optional<Interval> capturedInterval = {})
+    void run(bool keepBaseline = true, std::optional<Selection> captured = {})
     {
         const bool drill = drillingOverview();
         if (drill)
@@ -2006,8 +2006,8 @@ struct RangeAnalysis::State {
             query = item.request;
         } else {
             const int cpu = resultMetric == Metric::CpuActivity ? activityCpuChoice() : eventCpu->currentData().toInt();
-            if (capturedInterval)
-                query = prepare(resultMetric, Scope::Selection, Selection{*capturedInterval, std::nullopt}, cpu, error);
+            if (captured)
+                query = prepare(resultMetric, Scope::Selection, captured, cpu, error);
             else
                 query = prepare(resultMetric, Scope(scope->currentData().toInt()), selection, cpu, error);
         }
@@ -2135,7 +2135,8 @@ struct RangeAnalysis::State {
         focusEventAnalysis();
     }
 
-    void analyzeSelection(Interval interval, const QString &label, std::optional<Metric> preferredMetric, std::optional<int> cpu)
+    void analyzeSelection(Interval interval, const QString &label, std::optional<Metric> preferredMetric,
+                          std::optional<int> cpu, std::optional<int> clockStream)
     {
         const QSignalBlocker scopeBlocker(scope), metricBlocker(metric);
         discardOverview();
@@ -2144,7 +2145,7 @@ struct RangeAnalysis::State {
             const QSignalBlocker cpuBlocker(eventCpu);
             eventCpu->setCurrentIndex(std::max(0, eventCpu->findData(*cpu)));
         }
-        selection = Selection{interval, useEventCpu ? std::nullopt : cpu};
+        selection = Selection{interval, useEventCpu ? std::nullopt : cpu, clockStream};
         selectedResumeCpu = followTimelineCpu;
         if (const auto index = scope->findData(int(Scope::Selection)); index >= 0)
             scope->setItemText(index, label);
@@ -2231,7 +2232,8 @@ struct RangeAnalysis::State {
             setStatus(error);
             return;
         }
-        const Selection captured{{events->start, events->end}, sourceScope == Scope::Selection && selection ? selection->cpu : std::nullopt};
+        const Selection captured{{events->start, events->end},
+            sourceScope == Scope::Selection && selection ? selection->cpu : std::nullopt, events->clockStream};
         overview.emplace();
         overview->interval = captured.interval;
         overview->previousFilter = search->text();
@@ -2668,6 +2670,20 @@ struct RangeAnalysis::State {
             return Interval{snapshot->request.start, snapshot->request.end};
         if (overview)
             return overview->interval;
+        return {};
+    }
+
+    std::optional<int> currentClockStream() const
+    {
+        if (snapshot) {
+            const auto &request = snapshot->request;
+            return request.clockStream ? request.clockStream : request.taskScope ? std::optional{request.taskScope->stream} : std::nullopt;
+        }
+        if (overview) {
+            const auto &events = overview->metrics[overviewIndex(Metric::Events)].request;
+            if (events)
+                return events->clockStream;
+        }
         return {};
     }
 
@@ -3455,8 +3471,10 @@ struct RangeAnalysis::State {
         eventBars = new TimeBars(distributionPanel, [this](bool baseline, int bin) { chooseInstanceBin(baseline, bin); },
                                  [this](bool baseline, int64_t row, Interval interval, Destination destination) {
             std::optional<Selection> selection;
-            if (destination == Destination::MatchingEvents)
-                selection = Selection{interval, sideSnapshot(baseline).request.comparisonCpu};
+            if (destination == Destination::MatchingEvents) {
+                const auto &request = sideSnapshot(baseline).request;
+                selection = Selection{interval, request.comparisonCpu, request.clockStream};
+            }
             locate(resultMetric, row, interval, destination, selection);
         });
         panel->addChart(eventBars);
@@ -3669,7 +3687,7 @@ struct RangeAnalysis::State {
             panel.reading = BinReading{bin->interval, selectedBin(), {}};
             panel.analysis->setEventCpus(eventCpuStream, eventCpus);
             panel.analysis->setActivityCpus(activityCpuStream, activityCpus);
-            panel.analysis->analyzeSelection(bin->interval, QStringLiteral("Time bin"), Metric::Overview);
+            panel.analysis->analyzeSelection(bin->interval, QStringLiteral("Time bin"), Metric::Overview, {}, instanceQuery().clockStream);
             panel.back->setFocus(Qt::OtherFocusReason);
         }
     }
@@ -4114,7 +4132,7 @@ struct RangeAnalysis::State {
         if (destination == Destination::MatchingEvents) {
             const auto &request = instanceQuery();
             const auto *bin = instanceBin();
-            selection = Selection{bin ? bin->interval : Interval{request.start, request.end}, request.comparisonCpu};
+            selection = Selection{bin ? bin->interval : Interval{request.start, request.end}, request.comparisonCpu, request.clockStream};
         }
         locate(resultMetric, sample.row, {sample.start, sample.end}, destination, selection);
     }
@@ -4127,7 +4145,7 @@ struct RangeAnalysis::State {
         std::optional<Selection> selection;
         if (destination == Destination::MatchingEvents) {
             const auto &request = sideSnapshot(target->baseline).request;
-            selection = Selection{{request.start, request.end}, request.comparisonCpu};
+            selection = Selection{{request.start, request.end}, request.comparisonCpu, request.clockStream};
         }
         locate(resultMetric, target->group->row, target->group->interval, destination, selection);
     }
@@ -4265,9 +4283,9 @@ void RangeAnalysis::setActivityCpus(int stream, std::vector<int> cpus) { state->
 void RangeAnalysis::analyzeViewport(std::optional<Metric> preferredMetric) { state->analyzeViewport(preferredMetric); }
 void RangeAnalysis::analyzeEventCpu(int cpu, Scope scope) { state->analyzeEventCpu(cpu, scope); }
 void RangeAnalysis::analyzeSelection(Interval interval, const QString &label, std::optional<Metric> preferredMetric,
-                                     std::optional<int> cpu)
+                                     std::optional<int> cpu, std::optional<int> clockStream)
 {
-    state->analyzeSelection(interval, label, preferredMetric, cpu);
+    state->analyzeSelection(interval, label, preferredMetric, cpu, clockStream);
 }
 
 } // namespace fg

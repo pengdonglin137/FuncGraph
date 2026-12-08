@@ -164,9 +164,15 @@ public:
 
 	struct CapturedTime {
 		enum class Source { Timeline, Markers, Slice, Analysis, Custom, VisibleTimeline, TrackColumn };
+		struct Clock {
+			int stream;
+			int64_t offset;
+			bool operator==(const Clock &other) const { return stream == other.stream && offset == other.offset; }
+		};
 		Source source;
 		KsFilterProxyModel::TimeRange range;
 		std::optional<KsFilterProxyModel::TaskKey> task = {};
+		std::optional<Clock> clock = {};
 	};
 	void loadData(KsDataStore *data, int cpu = -1, const QString &eventType = {},
 		      std::optional<CapturedTime> time = {}, int stream = -1,
@@ -201,7 +207,8 @@ public:
 	void restoreLocalFilters(int cpu, const QString &eventType);
 	void filterToEventType(size_t row);
 	bool filterToAnalysis(size_t row, int cpu, int64_t first, int64_t last);
-	void filterToTimelineWindow(int64_t first, int64_t last);
+	bool filterToAnalysis(size_t row, int cpu, int64_t first, int64_t last, int clockStream);
+	void filterToTimelineWindow(int64_t first, int64_t last, int clockStream = -1);
 	bool filterToTrackColumn(int64_t first, int64_t last, int stream, int cpu, int pid);
 	void followTimelineWindow();
 	void showAllEventTimes();
@@ -212,8 +219,10 @@ public:
 		return _capturedTime && _capturedTime->source == CapturedTime::Source::VisibleTimeline;
 	}
 	void filterToSlice(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task = {});
+	void filterToSlice(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task, int clockStream);
 #define KS_HAS_CALL_EVENT_INTERVAL 1
 	void filterToCallInterval(int64_t first, int64_t last);
+	void filterToCallInterval(int64_t first, int64_t last, int clockStream);
 	void restoreReadingPosition(ssize_t selected, ssize_t top, int horizontal, int clippedPixels = 0,
 				    int wideHorizontal = -1);
 	struct EventFieldsReading {

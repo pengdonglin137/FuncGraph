@@ -5885,6 +5885,10 @@ void verifyTrackColumnEvents(KsMainWindow &window)
                 saved.stream == stream + 17 && saved.cpu == trackCpu && saved.eventType == priorFilters.second &&
                 saved.time->task == (trackPid >= 0 ? std::optional{qMakePair(int(stream) + 17, trackPid)} : std::nullopt),
                 "session did not preserve the column range and remap the track filters");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+        require(saved.time->clock && saved.time->clock->stream == stream + 17 && saved.time->clock->offset == 0,
+                "session did not remap the track column's clock source");
+#endif
         undo->click();
         require(view->localFilters() == priorFilters && view->streamFilter() == priorStream &&
                 !view->capturedTimeFilter() && view->originalSelectedRow() == 3 &&
@@ -5901,6 +5905,19 @@ void verifyTrackColumnEvents(KsMainWindow &window)
     timelineScroll->setValue(timelineScroll->maximum());
     openColumn(cpu, -1, false, true);
     openColumn(-1, pid, true, true);
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    require(view->filterToTrackColumn(first, exit->ts, stream, -1, pid), "could not open a task column for clock calibration");
+    constexpr int64_t shift = 200000;
+    const auto unshifted = view->capturedTimeFilter()->range;
+    data->setClockOffset(stream, shift);
+    const auto shifted = view->capturedTimeFilter();
+    require(shifted && shifted->range == qMakePair(unshifted.first + shift, unshifted.second + shift) &&
+            shifted->task == qMakePair(int(stream), pid) && proxy->rowCount() == 2,
+            "clock calibration dropped the events in a track column or changed its task");
+    undo->click();
+    require(!view->capturedTimeFilter() && view->localFilters() == priorFilters && view->streamFilter() == priorStream,
+            "undoing the shifted track column did not restore the earlier Events filters");
+#endif
     qInfo("PASS track column: native and combo CPU/task, exact bin boundaries, retained types, session scope, focus and undo");
 }
 
@@ -16086,7 +16103,7 @@ void verifyTimelineRangeEvents(KsMainWindow &window)
 #endif
 
 #if defined(KS_HAS_TRACE_RANGE_EVENTS) && defined(KS_HAS_TRACE_DETAILS_LINK_HISTORY)
-void verifySharedCallTreeRange(KsMainWindow &window)
+void verifySharedCallTreeRange(KsMainWindow &window, [[maybe_unused]] const QString &path)
 {
     auto *graph = window.graphPtr()->glPtr();
     const auto *histo = graph->model()->histo();
@@ -16212,7 +16229,109 @@ void verifySharedCallTreeRange(KsMainWindow &window)
     waitFor([&] { return tree->isVisible() && tree->hasFocus(); }, "reopening Call Tree lost keyboard focus");
     QTest::qWait(125);
     require(rebuilds.isEmpty(), "reopening the result's Call Tree rebuilt an unchanged tree");
-    qInfo("PASS shared range: exact scope, no rebuild on pan or round trip, keyboard return and automatic range restore");
+#if defined(KS_HAS_TRACE_APPEND_NOTIFICATION) && defined(KS_HAS_ROW_REORDER_NOTIFICATION)
+    auto *store = const_cast<KsDataStore *>(data);
+    const auto primary = root->stream_id;
+    const auto *firstEntry = data->rows()[firstChild];
+    const auto *laterEntry = data->rows()[laterChild];
+    const auto originalSize = data->size();
+    QTemporaryDir recordings;
+    const auto appended = recordings.filePath(QStringLiteral("appended.dat"));
+    const auto replacement = recordings.filePath(QStringLiteral("replacement.dat"));
+    require(recordings.isValid() && QFile::copy(path, appended) && QFile::copy(path, replacement),
+            "could not prepare recordings for append and replacement");
+    const auto expectTree = [&](const char *message) {
+        waitFor([&] {
+            return tree->isVisible() && range->isVisible() && scope->isHidden() &&
+                   findEntry(tree, data->rowOf(firstEntry)) && !findEntry(tree, data->rowOf(laterEntry));
+        }, message);
+    };
+    const auto eventBounds = [&](int64_t offset) {
+        return viewer->isVisible() && viewer->capturedTimeFilter() &&
+               viewer->capturedTimeFilter()->range == qMakePair(bounds.first + offset, bounds.second + offset);
+    };
+    const auto returnFromEvents = [&] {
+        QTest::keyClick(viewer->eventTable(), Qt::Key_Left, Qt::AltModifier);
+        require(tree->isVisible() && range->hasFocus(), "the range link did not return to Call Tree after reorder");
+    };
+    const auto expectEvents = [&](int64_t offset) {
+        const auto view = viewRange();
+        const auto selected = viewer->originalSelectedRow();
+        const auto marks = qMakePair(markers->markerAPos(), markers->markerBPos());
+        openTreeMenu(QStringLiteral("Browse range in Events"));
+        require(eventBounds(offset) && viewRange() == view && selected == viewer->originalSelectedRow() &&
+                marks == qMakePair(markers->markerAPos(), markers->markerBPos()),
+                "the captured interval changed when browsing in Events, or disturbed the trace view");
+        returnFromEvents();
+    };
+    window.appendDataFile(appended);
+    require(data->size() == 2 * originalSize, "could not append the same task in a second stream");
+    expectTree("appending a recording discarded the captured Call Tree range");
+    expectEvents(0);
+    const auto other = std::find_if(data->rows(), data->rows() + data->size(),
+        [primary](const kshark_entry *entry) { return entry->stream_id != primary; });
+    require(other != data->rows() + data->size(), "appending did not create a separate stream");
+    store->setClockOffset((*other)->stream_id, -60000);
+    expectTree("adjusting another stream retargeted the captured Call Tree range");
+    expectEvents(0);
+    constexpr int64_t shift = 200000;
+    const auto unshiftedLabel = range->toolTip();
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    openTreeMenu(QStringLiteral("Browse range in Events"));
+    const auto readingAtOffset = viewer->readingPosition();
+#endif
+    store->setClockOffset(primary, shift);
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    require(eventBounds(shift), "Events stayed at the old timestamps while its Call Tree stream moved");
+    require(viewer->readingPosition().selected == readingAtOffset.selected,
+            "adjusting a Call Tree range in Events changed the selected event");
+    returnFromEvents();
+#endif
+    expectTree("the captured Call Tree range did not follow its stream clock offset");
+    require(range->toolTip() != unshiftedLabel, "the range control kept its pre-offset timestamps");
+    expectEvents(shift);
+    auto analysisOffset = shift;
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    openTreeMenu(QStringLiteral("Browse range in Events"));
+    viewer->filterToTimelineWindow(bounds.first + shift, bounds.second + shift);
+    analysisOffset = shift * 2;
+    store->setClockOffset(primary, analysisOffset);
+    require(eventBounds(shift), "a fixed Events interval moved with an unrelated clock");
+    auto *undo = viewer->findChild<QToolButton *>(QStringLiteral("trace-events-undo-scope"));
+    require(undo && undo->isVisible(), "reordering the fixed range lost Undo scope");
+    undo->click();
+    require(eventBounds(analysisOffset), "Undo scope restored an out-of-date Call Tree time range");
+    returnFromEvents();
+    expectTree("the Call Tree range was lost while viewing a fixed Events interval");
+#endif
+
+    const auto *depth = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-depth"));
+    require(depth, "missing task depth control");
+    waitFor([&] { return depth->isEnabled(); }, "the task did not finish indexing after the clock offset");
+    openTreeMenu(QStringLiteral("Analyze Off-CPU waits"));
+    waitFor([&] { return groups->isVisible() && groups->rowCount() > 0 && browse->isVisible(); },
+            "Off-CPU analysis did not find waits in the shifted range");
+    browse->click();
+    require(eventBounds(analysisOffset),
+            "Off-CPU analysis passed different bounds to Events after reordering");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    store->setClockOffset(primary, analysisOffset + shift);
+    require(eventBounds(analysisOffset + shift), "Events stayed at the old timestamps while its analyzed stream moved");
+#endif
+    window.showTraceDetailsTab(panel);
+    store->setClockOffset(primary, 0);
+    expectTree("restoring the original clock discarded the captured range");
+    require(range->toolTip() == unshiftedLabel, "the range control did not restore its original timestamps");
+    expectEvents(0);
+
+    window.loadDataFile(replacement);
+    require(data->size() == originalSize && range->isHidden() && !scope->isHidden(),
+            "opening a different recording kept the previous captured Call Tree range");
+    qInfo("PASS shared range: exact bounds, keyboard return, append, clock offsets and replacement");
+#else
+    qInfo("PASS shared range: exact bounds, no rebuild on pan or round trip, keyboard return and automatic range restore");
+#endif
+    window.close();
 }
 #endif
 
@@ -19055,6 +19174,42 @@ void verifyEventCountsFromEvents(KsMainWindow &window, const QString &path)
             "standalone event results or baseline leaked into task analysis");
     countEvents(shiftedWake);
     verifyCounts();
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    window.showTraceDetailsTab(view);
+    clickComboItem(eventsStream, eventsStream->findData(secondary));
+    view->restoreLocalFilters(1, {});
+    const auto sourceBounds = qMakePair(data->rows()[shiftedFirst]->ts, data->rows()[shiftedLast]->ts);
+    view->filterToTimelineWindow(sourceBounds.first, sourceBounds.second, secondary);
+    auto *timeMenu = view->eventTimeMenu();
+    timeMenu->popup(view->mapToGlobal(QPoint(12, 12)));
+    auto *countRange = sliceMenuAction(timeMenu, QStringLiteral("Count event types in this range"));
+    require(countRange && countRange->isVisible() && countRange->isEnabled(), "could not count the clock-bound Events range");
+    timeMenu->hide();
+    countRange->trigger();
+    verifyCounts();
+    auto *browseRange = window.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse-range"));
+    require(browseRange && browseRange->isVisible(), "the count result did not offer to browse its range");
+    browseRange->click();
+    const auto returnedRange = view->capturedTimeFilter();
+    require(view->isVisible() && returnedRange && returnedRange->range == sourceBounds &&
+            returnedRange->clock == KsTraceViewer::CapturedTime::Clock{secondary, clockOffset},
+            "browsing the count result lost the original Events clock source");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    require(groups->isVisible(), "could not return to the count result");
+    groups->setCurrentCell(0, 0);
+    chooseAnalysisDestination(groupLocate, QStringLiteral("Browse matching events"));
+    const auto clockedGroup = view->capturedTimeFilter();
+    const auto *selectedGroupEvent = view->readingPosition().selected;
+    require(clockedGroup && clockedGroup->range == sourceBounds && selectedGroupEvent && eventsProxy->rowCount() == 2,
+            "the clock-bound group did not use the exact count interval or select its earliest switch");
+    data->setClockOffset(primary, -clockOffset);
+    require(view->capturedTimeFilter()->range == sourceBounds, "calibrating another stream moved the count range");
+    data->setClockOffset(secondary, 2 * clockOffset);
+    require(view->capturedTimeFilter()->range == qMakePair(sourceBounds.first + clockOffset, sourceBounds.second + clockOffset) &&
+            view->readingPosition().selected == selectedGroupEvent && eventsProxy->rowCount() == 2,
+            "calibrating the result's source discarded the matching events or changed the selected record");
+    qInfo("PASS clock-bound count round trip: whole range, matching group, selection and independent stream offsets");
+#endif
     window.loadDataFile(path);
     waitFor([&] { return data->size() == size; }, "could not replace the recording");
     require(groups->rowCount() == 0 && source->isHidden() && !baselinePinned(), "standalone results survived replacement of their recording");
@@ -20400,8 +20555,28 @@ void verifyLinkedCallSelection(KsMainWindow &window, bool navigationOnly, [[mayb
     chooseSliceAction(allInTaskInterval, sliceMenuAction(allInTaskInterval, QStringLiteral("Browse events in this interval")));
     require(view->capturedTimeFilter() && !view->capturedTimeFilter()->task && sliceResets.size() == beforeAll + 1,
             "switching to all events with the same bounds kept the task scope");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    auto *sliceStore = const_cast<KsDataStore *>(data);
+    constexpr int64_t sliceShift = 200000;
+    sliceStore->setClockOffset(taskScope->task->first, sliceShift);
+    const auto shiftedSlice = qMakePair(taskScope->range.first + sliceShift, taskScope->range.second + sliceShift);
+    require(view->capturedTimeFilter()->range == shiftedSlice && view->localFilters() == filters &&
+            !view->capturedTimeFilter()->task, "calibration did not move the all-events slice or changed its filters");
+#endif
     restoreLinkedEventsFilters(eventTime);
     require(view->capturedTimeFilter()->task == taskScope->task, "undo did not restore the task scope");
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    require(view->capturedTimeFilter()->range == shiftedSlice && proxy->rowCount() == 1,
+            "undo restored the old timestamps for the task slice");
+    auto *includeAll = eventTime->menu()->findChild<QAction *>(QStringLiteral("trace-events-time-all-tasks"));
+    require(includeAll, "missing Include all tasks action");
+    includeAll->trigger();
+    sliceStore->setClockOffset(taskScope->task->first, 0);
+    require(!view->capturedTimeFilter()->task && view->capturedTimeFilter()->range == taskScope->range,
+            "clearing the slice task filter also dropped its clock binding");
+    waitFor([&] { return depth->isEnabled() && !graph->taskExtensionRect().isEmpty(); },
+            "the task timeline did not finish indexing after calibration");
+#endif
 #endif
     auto *clearTime = eventTime->menu()->findChild<QAction *>(QStringLiteral("trace-events-time-all"));
     require(clearTime, "missing clear Events time filter command");
@@ -22824,6 +22999,15 @@ void verifyPairedEventNavigation(KsMainWindow &window)
             view->localFilters() == filters && proxy->rowCount() == 1 && proxy->mapToSource(proxy->index(0, 0)).row() == entry,
             "warm call interval did not combine exact bounds and the entry-only filter");
     checkView();
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    const auto *original = rows[entry];
+    constexpr int64_t shift = 200000;
+    const_cast<KsDataStore *>(data)->setClockOffset(original->stream_id, shift);
+    require(view->capturedTimeFilter()->range == qMakePair(bounds.first + shift, bounds.second + shift) &&
+            view->localFilters() == filters && proxy->rowCount() == 1 &&
+            proxy->mapToSource(proxy->index(0, 0)).row() == data->rowOf(original),
+            "calibration did not keep the cross-CPU call interval on the original endpoints");
+#endif
     qInfo("PASS call interval from Events: cold and indexed, exact endpoints, CPU/type/task retained, one projection and undo");
 #endif
     qInfo("PASS paired Events: cold and indexed, same symbol, CPU migration, hidden preview and Fields, unchanged viewport and A/B");
@@ -37119,8 +37303,7 @@ done
         }
 #if defined(KS_HAS_TRACE_RANGE_EVENTS) && defined(KS_HAS_TRACE_DETAILS_LINK_HISTORY)
         if (option == QStringLiteral("--shared-call-tree-range")) {
-            verifySharedCallTreeRange(window);
-            window.close();
+            verifySharedCallTreeRange(window, QString::fromLocal8Bit(argv[2]));
             return;
         }
 #endif

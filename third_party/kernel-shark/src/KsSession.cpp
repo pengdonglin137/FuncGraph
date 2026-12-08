@@ -398,6 +398,12 @@ void KsSession::saveTable(const KsTraceViewer &view) {
 		json_object_object_add(time, "source", json_object_new_string(source));
 		json_object_object_add(time, "first", json_object_new_int64(captured->range.first));
 		json_object_object_add(time, "last", json_object_new_int64(captured->range.second));
+		if (captured->clock) {
+			auto *clock = json_object_new_object();
+			json_object_object_add(clock, "stream", json_object_new_int(captured->clock->stream));
+			json_object_object_add(clock, "offset", json_object_new_int64(captured->clock->offset));
+			json_object_object_add(time, "clock", clock);
+		}
 		if (captured->task) {
 			auto *task = json_object_new_object();
 			json_object_object_add(task, "stream", json_object_new_int(captured->task->first));
@@ -473,6 +479,16 @@ KsSession::TableFilters KsSession::tableFilters(const QVector<int> &loadedStream
 			filters.time = KsTraceViewer::CapturedTime{Source::Analysis, {start, end}};
 		else if (name == "custom")
 			filters.time = KsTraceViewer::CapturedTime{Source::Custom, {start, end}};
+	}
+	if (filters.time && (filters.time->source == Source::Timeline || filters.time->source == Source::Slice ||
+			     filters.time->source == Source::TrackColumn || filters.time->source == Source::Analysis)) {
+		auto *clock = json_object_object_get(time, "clock");
+		if (json_object_is_type(clock, json_type_object)) {
+			const int stream = restoredStreamId(json_object_object_get(clock, "stream"), streams, loadedStreams);
+			auto *offset = json_object_object_get(clock, "offset");
+			if (stream >= 0 && json_object_is_type(offset, json_type_int))
+				filters.time->clock = KsTraceViewer::CapturedTime::Clock{stream, json_object_get_int64(offset)};
+		}
 	}
 	return filters;
 }

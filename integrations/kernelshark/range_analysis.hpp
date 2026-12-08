@@ -28,6 +28,7 @@ public:
     struct Selection {
         Interval interval;
         std::optional<int> cpu;
+        std::optional<int> clockStream = {};
     };
     struct Ranges {
         std::optional<Interval> baseline, current;
@@ -70,13 +71,14 @@ public:
         std::function<Scan(int64_t, EventOrder)> makeOrderedEventScanFrom = {};
         std::function<Scan(Interval, const Category &)> makeStartScan = {};
         std::optional<TaskScope> taskScope = {};
+        std::optional<int> clockStream = {};
     };
     using Prepare = std::function<std::optional<Query>(Metric, Scope, std::optional<Selection>, int, QString &)>;
     using Locate = std::function<void(Metric, int64_t, Interval, Destination, std::optional<Selection>)>;
     using RangesChanged = std::function<void(Ranges)>;
     using DistributionHover = std::function<void(std::optional<Interval>)>;
     using ZoomInterval = std::function<void(Interval)>;
-    using BrowseInterval = std::function<void(Interval)>;
+    using BrowseInterval = std::function<void(Interval, std::optional<int>)>;
     using CanOpenCallTree = std::function<bool(const TaskScope &)>;
     using OpenCallTree = std::function<void(Interval, QWidget *)>;
 
@@ -94,7 +96,7 @@ public:
     void analyzeViewport(std::optional<Metric> preferredMetric = {});
     void analyzeEventCpu(int cpu, Scope scope);
     void analyzeSelection(Interval interval, const QString &label, std::optional<Metric> preferredMetric = {},
-                          std::optional<int> cpu = {});
+                          std::optional<int> cpu = {}, std::optional<int> clockStream = {});
 
 protected:
     void showEvent(QShowEvent *event) override;

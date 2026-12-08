@@ -1468,8 +1468,11 @@ KsTraceViewer::KsTraceViewer(QWidget *parent)
 	auto *custom = timeMenu->addAction(tr("Custom range…"), this, [this] { _editTimeFilter(); });
 	custom->setObjectName(QStringLiteral("trace-events-time-custom"));
 	auto *allTasks = timeMenu->addAction(tr("Include all tasks in this interval"), this, [this] {
-		if (_capturedTime && _capturedTime->task &&
-		    _syncScope(CapturedTime{_capturedTime->source, _capturedTime->range}))
+		auto time = _capturedTime;
+		if (!time || !time->task)
+			return;
+		time->task.reset();
+		if (_syncScope(time))
 			_refreshVisibility();
 	});
 	allTasks->setObjectName(QStringLiteral("trace-events-time-all-tasks"));
@@ -1961,10 +1964,44 @@ void KsTraceViewer::restoreBrowseOptions(const BrowseOptions &options)
 	_layout.activate();
 }
 
+static std::optional<KsTraceViewer::CapturedTime::Clock> eventRangeClock(int stream)
+{
+	kshark_context *context = nullptr;
+	if (stream < 0 || !kshark_instance(&context))
+		return {};
+	const auto *recording = kshark_get_data_stream(context, stream);
+	if (!recording)
+		return {};
+	return KsTraceViewer::CapturedTime::Clock{stream,
+		recording->calib_array && recording->calib_array_size > 0 ? recording->calib_array[0] : 0};
+}
+
+static bool updateEventRangeClock(std::optional<KsTraceViewer::CapturedTime> &time)
+{
+	if (!time || !time->clock)
+		return false;
+	const auto clock = eventRangeClock(time->clock->stream);
+	if (!clock || clock == time->clock)
+		return false;
+	auto &[first, last] = time->range;
+	const auto shift = std::clamp(__int128(clock->offset) - time->clock->offset,
+				     __int128(INT64_MIN) - first, __int128(INT64_MAX) - last);
+	first = int64_t(first + shift);
+	last = int64_t(last + shift);
+	time->clock = clock;
+	return true;
+}
+
 void KsTraceViewer::loadReorderedData(KsDataStore *data, const ReadingPosition &position)
 {
 	const auto searchColumn = _searchFSM._columnComboBox.currentText();
 	_data = data;
+	for (auto *history : {&_beforeLinkedFilters, &_beforeRowFilters, &_beforeRevealFilters})
+		if (*history)
+			updateEventRangeClock((*history)->time);
+	auto time = _capturedTime;
+	if (updateEventRangeClock(time))
+		_syncScope(time, _taskFilter);
 	const auto [cpu, types] = localFilters();
 	_populateLocalFilters(data, cpu, types, streamFilter());
 	_restoreEventColumns();
@@ -2030,6 +2067,11 @@ void KsTraceViewer::filterToEventType(size_t row)
 
 bool KsTraceViewer::filterToAnalysis(size_t row, int cpu, int64_t first, int64_t last)
 {
+	return filterToAnalysis(row, cpu, first, last, -1);
+}
+
+bool KsTraceViewer::filterToAnalysis(size_t row, int cpu, int64_t first, int64_t last, int clockStream)
+{
 	const int type = _eventTypeIndex(row);
 	if (type < 1 || first > last)
 		return false;
@@ -2038,7 +2080,7 @@ bool KsTraceViewer::filterToAnalysis(size_t row, int cpu, int64_t first, int64_t
 	const int cpuIndex = _cpuFilter.findData(cpu);
 	if (stream < 1 || cpuIndex < 0 || (cpu >= 0 && cpu != entry.cpu) || entry.ts < first || entry.ts > last)
 		return false;
-	_applyLinkedFilters({CapturedTime::Source::Analysis, {first, last}}, cpuIndex, type, stream, row);
+	_applyLinkedFilters({CapturedTime::Source::Analysis, {first, last}, {}, eventRangeClock(clockStream)}, cpuIndex, type, stream, row);
 	return true;
 }
 
@@ -3056,10 +3098,10 @@ std::optional<KsFilterProxyModel::TimeRange> KsTraceViewer::_markerTimeRange() c
 	return KsFilterProxyModel::TimeRange{std::min(firstTime, lastTime), std::max(firstTime, lastTime)};
 }
 
-void KsTraceViewer::filterToTimelineWindow(int64_t first, int64_t last)
+void KsTraceViewer::filterToTimelineWindow(int64_t first, int64_t last, int clockStream)
 {
 	if (_data && _data->size() > 0 && first <= last)
-		_captureTimeFilter(CapturedTime{CapturedTime::Source::Timeline, {first, last}});
+		_captureTimeFilter(CapturedTime{CapturedTime::Source::Timeline, {first, last}, {}, eventRangeClock(clockStream)});
 }
 
 bool KsTraceViewer::filterToTrackColumn(int64_t first, int64_t last, int stream, int cpu, int pid)
@@ -3070,7 +3112,7 @@ bool KsTraceViewer::filterToTrackColumn(int64_t first, int64_t last, int stream,
 	const int cpuIndex = cpu < 0 ? 0 : _cpuFilter.findData(cpu);
 	if (streamIndex < 0 || cpuIndex < 0)
 		return false;
-	CapturedTime time{CapturedTime::Source::TrackColumn, {first, last}};
+	CapturedTime time{CapturedTime::Source::TrackColumn, {first, last}, {}, eventRangeClock(stream)};
 	if (cpu < 0)
 		time.task = qMakePair(stream, pid);
 	_applyLinkedFilters(time, cpuIndex, -1, streamIndex);
@@ -3146,17 +3188,28 @@ void KsTraceViewer::_refreshTimelineWindow()
 
 void KsTraceViewer::filterToSlice(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task)
 {
+	filterToSlice(first, last, task, -1);
+}
+
+void KsTraceViewer::filterToSlice(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task, int clockStream)
+{
 	if (!_data || _data->size() <= 0 || first > last)
 		return;
-	_applyLinkedFilters({CapturedTime::Source::Slice, {first, last}, task},
+	_applyLinkedFilters({CapturedTime::Source::Slice, {first, last}, task, eventRangeClock(task ? task->first : clockStream)},
 			    _cpuFilter.currentIndex(), -1, _streamFilter.currentIndex());
 }
 
 void KsTraceViewer::filterToCallInterval(int64_t first, int64_t last)
 {
+	filterToCallInterval(first, last, -1);
+}
+
+void KsTraceViewer::filterToCallInterval(int64_t first, int64_t last, int clockStream)
+{
 	if (!_data || _data->size() <= 0 || first > last)
 		return;
-	_applyLinkedFilters({CapturedTime::Source::Slice, {first, last}, _capturedTime ? _capturedTime->task : std::nullopt},
+	_applyLinkedFilters({CapturedTime::Source::Slice, {first, last}, _capturedTime ? _capturedTime->task : std::nullopt,
+			     eventRangeClock(clockStream)},
 			    _cpuFilter.currentIndex(), -1, _streamFilter.currentIndex(), -1, _taskFilter);
 }
 
@@ -3329,7 +3382,8 @@ bool KsTraceViewer::_syncScope(std::optional<CapturedTime> time, std::optional<K
 	if (time && time->task)
 		task.reset();
 	const bool changed = time.has_value() != _capturedTime.has_value() ||
-			     (time && (time->range != _capturedTime->range || time->task != _capturedTime->task)) ||
+			     (time && (time->range != _capturedTime->range || time->task != _capturedTime->task ||
+				       !(time->clock == _capturedTime->clock))) ||
 			     task != _taskFilter;
 	if (changed) {
 		_resetCpuChoices();

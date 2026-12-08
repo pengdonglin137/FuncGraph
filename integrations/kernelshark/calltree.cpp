@@ -137,6 +137,7 @@ constexpr int completeCallRole = Qt::UserRole + 2;
 enum CallTreeColumn { functionColumn, durationColumn, pidColumn, entryCpuColumn, entryTimeColumn };
 enum Scope { Task, Cpu, All };
 struct CallTreeTarget { int stream, pid, cpu; };
+using TraceRange = std::pair<int64_t, int64_t>;
 enum class FunctionEndpoint { None, Entry, Return };
 enum CallContext : uint8_t { TaskContext, SoftIrq, HardIrq, Nmi, UnknownContext };
 enum RescheduleEndpoint : uint8_t { EntryReschedule = 1, ReturnReschedule = 2 };
@@ -146,6 +147,17 @@ constexpr unsigned int ambiguousReschedFlag = 0x02, needReschedFlag = 0x04, pree
 QString traceTimestamp(int64_t time)
 {
     return fg::traceSeconds(time) + QStringLiteral(" s");
+}
+
+int64_t streamClockOffset(const kshark_data_stream &recording)
+{
+    return recording.calib_array && recording.calib_array_size > 0 ? recording.calib_array[0] : 0;
+}
+
+TraceRange shiftViewRange(TraceRange range, __int128 offset)
+{
+    const auto delta = std::clamp(offset, __int128(INT64_MIN) - range.first, __int128(INT64_MAX) - range.second);
+    return {int64_t(range.first + delta), int64_t(range.second + delta)};
 }
 
 int64_t timelineColumn(const kshark_trace_histo *histo, int64_t width, int64_t time)
@@ -1429,12 +1441,16 @@ public:
 #ifdef KS_HAS_TRACE_RANGE_EVENTS
         rangeMenu->addAction(QStringLiteral("Browse range in Events"), this, [this] {
             if (capturedRange)
-                this->window->visitTraceRangeEvents(capturedRange->first, capturedRange->last, this);
+                this->window->visitTraceRangeEvents(capturedRange->interval.first, capturedRange->interval.second, this
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+                    , capturedRange->target.stream
+#endif
+                );
         });
 #endif
         auto *waitRange = rangeMenu->addAction(QStringLiteral("Analyze Off-CPU waits"), this, [this] {
             if (capturedRange && capturedRange->openWaits)
-                capturedRange->openWaits(rangeButton);
+                capturedRange->openWaits(rangeButton, capturedRange->interval);
         });
         connect(rangeMenu, &QMenu::aboutToShow, this, [this, waitRange] {
             waitRange->setVisible(capturedRange && capturedRange->waitsAvailable && capturedRange->waitsAvailable());
@@ -1731,7 +1747,8 @@ public:
         connect(window, &KsMainWindow::traceRowsLoading, this, [this, resetReading, invalidate] {
             loading = true;
             timer.stop();
-            clearCapturedRange();
+            if (!reorderingReading())
+                clearCapturedRange();
             resetReading();
             invalidate(75);
             pager->hide();
@@ -1792,15 +1809,13 @@ public:
             syncTimelineHover();
     }
 
-    void setCapturedRange(int64_t first, int64_t last, CallTreeTarget target, const QString &taskName,
-                          std::function<bool()> waitsAvailable, std::function<void(QWidget *)> openWaits)
+    void setCapturedRange(TraceRange interval, CallTreeTarget target, const QString &taskName,
+                          std::function<bool()> waitsAvailable, std::function<void(QWidget *, TraceRange)> openWaits)
     {
-        const bool same = capturedRange && capturedRange->first == first && capturedRange->last == last &&
+        const bool same = capturedRange && capturedRange->interval == interval &&
                           capturedRange->target.stream == target.stream && capturedRange->target.pid == target.pid;
-        capturedRange = CapturedRange{first, last, target, std::move(waitsAvailable), std::move(openWaits)};
-        const auto title = QStringLiteral("%1\n%2 – %3").arg(taskName, traceTimestamp(first), traceTimestamp(last));
-        rangeButton->setToolTip(title);
-        rangeButton->setAccessibleName(QStringLiteral("Captured Call Tree range: %1").arg(title));
+        capturedRange = CapturedRange{interval, target, taskName, std::move(waitsAvailable), std::move(openWaits)};
+        updateCapturedRangeLabel();
         scope->hide();
         rangeButton->show();
         if (!same) {
@@ -1935,6 +1950,15 @@ private:
 #else
         return false;
 #endif
+    }
+
+    void updateCapturedRangeLabel()
+    {
+        const auto &range = *capturedRange;
+        const auto title = QStringLiteral("%1\n%2 – %3").arg(range.taskName,
+            traceTimestamp(range.interval.first), traceTimestamp(range.interval.second));
+        rangeButton->setToolTip(title);
+        rangeButton->setAccessibleName(QStringLiteral("Captured Call Tree range: %1").arg(title));
     }
 
     using Endpoints = QHash<ssize_t, QTreeWidgetItem *>;
@@ -2091,6 +2115,7 @@ private:
         ssize_t selected, linked;
         bool cleared, follow;
         std::optional<BookmarkedPaging> paging = {};
+        std::optional<int64_t> rangeClock = {};
     };
 #endif
 
@@ -2472,10 +2497,20 @@ private:
         return {page.start == std::get<5>(page.view) ? std::nullopt : std::optional(page.start), page.entryFloor};
     }
 
+    std::optional<int64_t> capturedRangeClock() const
+    {
+        kshark_context *context = nullptr;
+        if (capturedRange && kshark_instance(&context))
+            if (const auto *recording = kshark_get_data_stream(context, capturedRange->target.stream))
+                return streamClockOffset(*recording);
+        return {};
+    }
+
     void captureReorderedReading()
     {
         auto &saved = reorderedReading.emplace(ReorderedReading{
             readingState ? *readingState : captureReadingState(), {}, selectedRow, linkedEvent, selectionCleared, followPending});
+        saved.rangeClock = capturedRangeClock();
         if (pagingAfterReorder) {
             saved.paging = std::exchange(pagingAfterReorder, {});
         } else if (focusPage || publishedPage) {
@@ -2542,6 +2577,12 @@ private:
         auto saved = std::exchange(reorderedReading, {});
         if (!saved)
             return;
+        if (saved->rangeClock && capturedRange) {
+            if (const auto clock = capturedRangeClock(); clock && clock != saved->rangeClock) {
+                capturedRange->interval = shiftViewRange(capturedRange->interval, __int128(*clock) - *saved->rangeClock);
+                updateCapturedRangeLabel();
+            }
+        }
         observedMarker = activeMarkerRow(window->traceMarkers());
         const auto *data = window->traceDataStore();
         QHash<ssize_t, ssize_t> relocated;
@@ -3188,12 +3229,12 @@ private:
         const auto *active = activeRow >= 0 ? rows[activeRow] : nullptr;
         const auto candidate = selectedRow >= 0 && selectedRow < size ? selectedRow : activeRow;
         const auto focusRow = capturedRange && (candidate < 0 || rows[candidate]->stream_id != capturedRange->target.stream ||
-                              rows[candidate]->pid != capturedRange->target.pid || rows[candidate]->ts < capturedRange->first ||
-                              rows[candidate]->ts > capturedRange->last) ? -1 : candidate;
+                              rows[candidate]->pid != capturedRange->target.pid || rows[candidate]->ts < capturedRange->interval.first ||
+                              rows[candidate]->ts > capturedRange->interval.second) ? -1 : candidate;
         const auto highlightRow = selectionCleared ? -1 : focusRow;
         const auto *histo = window->graphPtr()->glPtr()->model()->histo();
-        const auto low = capturedRange ? capturedRange->first : between ? std::min(rows[markA]->ts, rows[markB]->ts) : histo->min;
-        const auto high = capturedRange ? capturedRange->last : between ? std::max(rows[markA]->ts, rows[markB]->ts) : histo->max;
+        const auto low = capturedRange ? capturedRange->interval.first : between ? std::min(rows[markA]->ts, rows[markB]->ts) : histo->min;
+        const auto high = capturedRange ? capturedRange->interval.second : between ? std::max(rows[markA]->ts, rows[markB]->ts) : histo->max;
         const auto selection = capturedRange ? Task : static_cast<Scope>(scope->currentIndex());
         const auto *target = focusRow >= 0 ? rows[focusRow] : nullptr;
         std::optional<CallTreeTarget> scopeTarget;
@@ -3563,10 +3604,11 @@ private:
 
     KsMainWindow *window;
     struct CapturedRange {
-        int64_t first, last;
+        TraceRange interval;
         CallTreeTarget target;
+        QString taskName;
         std::function<bool()> waitsAvailable;
-        std::function<void(QWidget *)> openWaits;
+        std::function<void(QWidget *, TraceRange)> openWaits;
     };
     std::optional<CapturedRange> capturedRange;
     QWidget *toolbar, *toolbarActions;
@@ -10111,7 +10153,7 @@ private:
 #endif
 
 class Timeline : public QObject {
-    using SearchWindow = std::pair<int64_t, int64_t>;
+    using SearchWindow = TraceRange;
     using ViewPosition = std::pair<SearchWindow, int>;
     struct ViewFilters { std::optional<int> cpuId, depthLimit; };
     struct ViewClock { int stream; int64_t offset; };
@@ -10950,7 +10992,7 @@ public:
             const auto source = eventScopeCountStream();
             if (!scope || !source)
                 return;
-            countEventInterval({scope->range.first, scope->range.second}, tr("Events time range"), *source);
+            countEventInterval({scope->range.first, scope->range.second}, tr("Events time range"), *source, eventScopeClockStream());
         });
 #ifdef KS_HAS_TRACE_RANGE_EVENTS
         auto *taskAnalysisMenu = eventTimeMenu->addMenu(tr("Analyze expanded task in this range"));
@@ -10964,7 +11006,7 @@ public:
                     return;
                 auto *viewer = this->window->viewPtr();
                 showRangeAnalysis(viewer, viewer->eventTable());
-                rangeAnalysis->analyzeSelection(*interval, tr("Events time range"), metric);
+                rangeAnalysis->analyzeSelection(*interval, tr("Events time range"), metric, {}, eventScopeClockStream());
             });
         };
         auto *analyzeCalls = addTaskAnalysis(tr("Function calls"), Metric::Calls);
@@ -11264,7 +11306,13 @@ public:
                 [this](auto ranges) { updateAnalysisRanges(ranges); },
                 [this](auto interval) { zoomAnalysisRange(interval); }
 #ifdef KS_HAS_TRACE_RANGE_EVENTS
-                , [this](auto interval) { window->visitTraceRangeEvents(interval.first, interval.second, rangeAnalysis); }
+                , [this](auto interval, [[maybe_unused]] auto clockStream) {
+                    window->visitTraceRangeEvents(interval.first, interval.second, rangeAnalysis
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+                        , clockStream.value_or(-1)
+#endif
+                    );
+                }
 #endif
             );
             rangeAnalysis->setDistributionHover([this](auto interval) {
@@ -11304,12 +11352,13 @@ public:
 #endif
     }
 
-    void countEventInterval(fg::RangeAnalysis::Interval interval, const QString &label, int streamId)
+    void countEventInterval(fg::RangeAnalysis::Interval interval, const QString &label, int streamId,
+                            std::optional<int> clockStream)
     {
         auto *viewer = window->viewPtr();
         const auto cpu = viewer->localFilters().first;
         showRangeAnalysis(viewer, viewer->eventTable(), streamId);
-        rangeAnalysis->analyzeSelection(interval, label, fg::RangeAnalysis::Metric::Events, cpu);
+        rangeAnalysis->analyzeSelection(interval, label, fg::RangeAnalysis::Metric::Events, cpu, clockStream);
     }
 
     void clearEventAnalysis()
@@ -11439,6 +11488,7 @@ public:
         const int analysisStream = eventAnalysisStream.value_or(stream);
         const auto *histo = graph->model()->histo();
         auto first = histo->min, last = histo->max;
+        auto clockStream = scope == Analysis::Scope::Selection && selection ? selection->clockStream : std::nullopt;
         auto *markers = window->traceMarkers();
         if (scope == Analysis::Scope::Selection) {
             if (!selection) {
@@ -11465,6 +11515,7 @@ public:
                 if (const auto bounds = eventStreamBounds(analysisStream, data->size())) {
                     first = rows[bounds->begin]->ts;
                     last = rows[bounds->end - 1]->ts;
+                    clockStream = analysisStream;
                 } else if (eventAnalysisStream) {
                     error = QStringLiteral("The time bounds for this stream are unavailable. Choose a visible or marked range.");
                     return {};
@@ -11475,11 +11526,18 @@ public:
         if (metric == Analysis::Metric::CpuActivity) {
             const bool follow = analysisCpu == Analysis::FollowTimelineCpu;
             const auto resumeCpu = follow && scope == Analysis::Scope::Selection && selection ? selection->cpu : std::nullopt;
-            return prepareCpuActivity(rows, data->size(), {first, last}, follow ? resumeCpu.value_or(cpuFilter) : analysisCpu,
-                                      resumeCpu.has_value(), error);
+            auto query = prepareCpuActivity(rows, data->size(), {first, last}, follow ? resumeCpu.value_or(cpuFilter) : analysisCpu,
+                                            resumeCpu.has_value(), error);
+            if (query)
+                query->clockStream = clockStream;
+            return query;
         }
-        if (metric == Analysis::Metric::Events)
-            return prepareEventCounts(rows, data->size(), analysisStream, {first, last}, analysisCpu, error);
+        if (metric == Analysis::Metric::Events) {
+            auto query = prepareEventCounts(rows, data->size(), analysisStream, {first, last}, analysisCpu, error);
+            if (query)
+                query->clockStream = clockStream;
+            return query;
+        }
         const bool callMetric = metric == Analysis::Metric::Calls;
         const auto clockWarning = callMetric ? QString() : recordedTextClock(stream).crossCpuWarning;
         const auto description = QStringLiteral("%1 · %2 · %3 → %4%5")
@@ -11559,7 +11617,7 @@ public:
         return Analysis::Query{first, last, description, callMetric ? bool(calls.lost || calls.incomplete || partialCalls) : waits.partial,
             [makeScan, interval = Analysis::Interval{first, last}] { return makeScan(interval, false, {}); }, -1, {},
             [makeScan](Analysis::Interval bin, const Analysis::Category &category) { return makeScan(bin, true, category); },
-            Analysis::TaskScope{stream, pid, cpuFilter, callMetric ? levels() : -1}};
+            Analysis::TaskScope{stream, pid, cpuFilter, callMetric ? levels() : -1}, clockStream};
     }
 
     std::optional<fg::RangeAnalysis::Query> prepareEventCounts(kshark_entry *const *rows, ssize_t size, int streamId,
@@ -11774,7 +11832,11 @@ public:
             return;
         }
         if (destination == fg::RangeAnalysis::Destination::MatchingEvents) {
-            if (selection && window->viewPtr()->filterToAnalysis(row, selection->cpu.value_or(-1), selection->interval.first, selection->interval.second))
+            if (selection && window->viewPtr()->filterToAnalysis(row, selection->cpu.value_or(-1), selection->interval.first, selection->interval.second
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+                , selection->clockStream.value_or(-1)
+#endif
+                ))
                 visitOriginalEvent(row, rangeAnalysis);
             return;
         }
@@ -13830,11 +13892,6 @@ private:
         setViewHistory({});
     }
 
-    static int64_t streamClockOffset(const kshark_data_stream &recording)
-    {
-        return recording.calib_array && recording.calib_array_size > 0 ? recording.calib_array[0] : 0;
-    }
-
     std::optional<ViewClock> viewReturnClock() const
     {
         kshark_context *context = nullptr;
@@ -13857,14 +13914,18 @@ private:
         return ViewClock{source, streamClockOffset(*recording)};
     }
 
-    static SearchWindow shiftViewRange(SearchWindow range, __int128 offset)
-    {
-        const auto delta = std::clamp(offset, __int128(INT64_MIN) - range.first, __int128(INT64_MAX) - range.second);
-        return {int64_t(range.first + delta), int64_t(range.second + delta)};
-    }
-
 #ifdef KS_HAS_EVENT_TIME_MENU
 #ifdef KS_HAS_TRACE_DETAILS
+    std::optional<int> eventScopeClockStream() const
+    {
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+        const auto scope = window->viewPtr()->capturedTimeFilter();
+        if (scope && scope->clock)
+            return scope->clock->stream;
+#endif
+        return {};
+    }
+
 #ifdef KS_HAS_TRACE_RANGE_EVENTS
     std::optional<SearchWindow> taskAnalysisEventRange() const
     {
@@ -17769,7 +17830,11 @@ private:
         }
 #ifdef KS_HAS_TRACE_SLICE_EVENTS
         addAction(sliceMenu, QStringLiteral("Browse events in this interval"), [this, range] {
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+            window->visitTraceSliceEvents(range.first, range.second, stream);
+#else
             window->visitTraceSliceEvents(range.first, range.second);
+#endif
         });
 #endif
 #ifdef KS_HAS_TRACE_TASK_SLICE_EVENTS
@@ -18707,8 +18772,8 @@ private:
                 return false;
             return timeline->stream == target.stream && timeline->pid == target.pid && !timeline->waits.spans.empty();
         };
-        panel->setCapturedRange(interval.first, interval.second, *target, task->currentText(), waitsAvailable,
-            [this, panel, interval, waitsAvailable](QWidget *button) {
+        panel->setCapturedRange(interval, *target, task->currentText(), waitsAvailable,
+            [this, panel, waitsAvailable](QWidget *button, TraceRange interval) {
                 if (!waitsAvailable())
                     return;
                 showRangeAnalysis(panel, button);
@@ -18724,7 +18789,8 @@ private:
     }
 #endif
 
-    void chooseRangeDestination(SearchWindow interval, int first, int last, int top, const QPoint &anchor)
+    void chooseRangeDestination(SearchWindow interval, int first, int last, int top, const QPoint &anchor,
+                                [[maybe_unused]] int clockStream)
     {
         if (!rangeActions) {
             rangeActions = new QMenu(graph);
@@ -18746,8 +18812,16 @@ private:
             });
         };
 #ifdef KS_HAS_TRACE_RANGE_EVENTS
-        rangeActions->addAction(QStringLiteral("Browse Events in this range"), this, [this, interval] {
+        rangeActions->addAction(QStringLiteral("Browse Events in this range"), this, [this, interval
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+            , clockStream
+#endif
+        ] {
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+            window->visitTraceRangeEvents(interval.first, interval.second, nullptr, clockStream);
+#else
             window->visitTraceRangeEvents(interval.first, interval.second);
+#endif
         });
 #endif
         if (enabled && indexed) {
@@ -18786,7 +18860,8 @@ private:
                 point.x() < left || point.x() > right || point.y() < top)
                 return false;
             press.reset();
-            rangeDragOrigin = point.x();
+            const int clockStream = tracksAvailable() && graph->taskExtensionRect().contains(point) ? stream : -1;
+            rangeDragOrigin = RangeDragOrigin{point.x(), clockStream};
             hideHover();
             graph->setFocus(Qt::MouseFocusReason);
             return true;
@@ -18796,7 +18871,7 @@ private:
         if (rangeDragOrigin && (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonRelease)) {
             const auto *mouse = static_cast<QMouseEvent *>(event);
             const auto release = std::clamp(mouse->pos().x(), left, right);
-            const auto [first, last] = std::minmax(*rangeDragOrigin, release);
+            const auto [first, last] = std::minmax({rangeDragOrigin->column, release});
             if (event->type() == QEvent::MouseMove) {
                 if (!(mouse->buttons() & Qt::LeftButton)) {
                     cancelRangeDrag();
@@ -18810,9 +18885,10 @@ private:
             const auto start = ksmodel_bin_ts(histo, first - left);
             const auto end = last == right ? histo->max : ksmodel_bin_ts(histo, last - left);
             const bool valid = last - first >= QApplication::startDragDistance() && end > start;
+            const auto clockStream = rangeDragOrigin->clockStream;
             cancelRangeDrag();
             if (valid && canPickTimeRange())
-                chooseRangeDestination({start, end}, first, last, top, graph->mapToGlobal(mouse->pos()));
+                chooseRangeDestination({start, end}, first, last, top, graph->mapToGlobal(mouse->pos()), clockStream);
             return true;
         }
         if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
@@ -19795,7 +19871,12 @@ private:
         if (intent == PairedEventIntent::CallInterval) {
             auto **rows = window->traceDataStore()->rows();
             const auto bounds = std::minmax(rows[source]->ts, rows[target]->ts);
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+            const auto clockStream = rows[source]->stream_id == rows[target]->stream_id ? rows[source]->stream_id : -1;
+            view->filterToCallInterval(bounds.first, bounds.second, clockStream);
+#else
             view->filterToCallInterval(bounds.first, bounds.second);
+#endif
         } else
 #endif
             selectOriginalEvent(window, target);
@@ -19933,7 +20014,7 @@ private:
                     const auto *second = inspectableEntry(row);
                     if (!first || !second || first->stream_id != second->stream_id)
                         return;
-                    countEventInterval(std::minmax(first->ts, second->ts), tr("Between two events"), first->stream_id);
+                    countEventInterval(std::minmax(first->ts, second->ts), tr("Between two events"), first->stream_id, first->stream_id);
                 });
             action->setObjectName(QStringLiteral("funcgraph-count-between-events"));
             action->setToolTip(tr("Count recorded events between the selected and clicked rows. Only the Events CPU filter applies."));
@@ -20806,7 +20887,8 @@ private:
     QPointer<AnalysisRangeRuler> analysisRangeRuler;
     QPointer<QRubberBand> rangeBand;
     QPointer<QMenu> rangeActions;
-    std::optional<int> rangeDragOrigin;
+    struct RangeDragOrigin { int column, clockStream; };
+    std::optional<RangeDragOrigin> rangeDragOrigin;
     bool rangePickArmed = false;
     QToolButton *revealHiddenSelection;
     QToolButton *centerOffscreenSelection;

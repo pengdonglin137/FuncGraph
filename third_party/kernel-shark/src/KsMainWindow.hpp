@@ -166,8 +166,11 @@ public:
 	void visitTraceRowPreservingEventOrigin(size_t row, QWidget *origin, QWidget *returnFocus = nullptr);
 #define KS_HAS_TRACE_SLICE_EVENTS 1
 	void visitTraceSliceEvents(int64_t first, int64_t last);
+	void visitTraceSliceEvents(int64_t first, int64_t last, int clockStream);
 #define KS_HAS_TRACE_RANGE_EVENTS 1
 	void visitTraceRangeEvents(int64_t first, int64_t last, QWidget *origin = nullptr);
+#define KS_HAS_CLOCK_BOUND_EVENTS_RANGE 1
+	void visitTraceRangeEvents(int64_t first, int64_t last, QWidget *origin, int clockStream);
 #define KS_HAS_TRACE_TASK_SLICE_EVENTS 1
 	void visitTraceTaskSliceEvents(int64_t first, int64_t last, int stream, int pid);
 	void clearTraceDetailsReturn(QWidget *origin = nullptr);
@@ -309,7 +312,7 @@ private:
 	QTimer		_traceDetailsPreferenceWrite;
 	void _visitOriginalTraceRow(size_t row, QWidget *origin, bool moveViewport, bool preserveEventOrigin,
 				   QWidget *returnFocus = nullptr);
-	void _visitTraceSliceEvents(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task);
+	void _visitTraceSliceEvents(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task, int clockStream = -1);
 	void _focusEventsFromTimeline();
 	void _showLinkedTraceDetailsTab(QWidget *origin, QWidget *destination, QWidget *focus,
 					bool preserveEventOrigin, ssize_t row = -1);

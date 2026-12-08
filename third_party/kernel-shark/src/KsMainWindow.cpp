@@ -994,14 +994,24 @@ void KsMainWindow::visitTraceRowPreservingEventOrigin(size_t row, QWidget *origi
 
 void KsMainWindow::visitTraceSliceEvents(int64_t first, int64_t last)
 {
-	_visitTraceSliceEvents(first, last, {});
+	visitTraceSliceEvents(first, last, -1);
+}
+
+void KsMainWindow::visitTraceSliceEvents(int64_t first, int64_t last, int clockStream)
+{
+	_visitTraceSliceEvents(first, last, {}, clockStream);
 }
 
 void KsMainWindow::visitTraceRangeEvents(int64_t first, int64_t last, QWidget *origin)
 {
+	visitTraceRangeEvents(first, last, origin, -1);
+}
+
+void KsMainWindow::visitTraceRangeEvents(int64_t first, int64_t last, QWidget *origin, int clockStream)
+{
 	if (_data.size() <= 0 || first > last || _graph.isBusy())
 		return;
-	_view.filterToTimelineWindow(first, last);
+	_view.filterToTimelineWindow(first, last, clockStream);
 	if (!_view.isVisible()) {
 		if (origin && origin->isVisible())
 			showLinkedTraceDetailsTab(origin, &_view, QApplication::focusWidget());
@@ -1024,7 +1034,7 @@ void KsMainWindow::visitTraceTaskSliceEvents(int64_t first, int64_t last, int st
 		_visitTraceSliceEvents(first, last, qMakePair(stream, pid));
 }
 
-void KsMainWindow::_visitTraceSliceEvents(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task)
+void KsMainWindow::_visitTraceSliceEvents(int64_t first, int64_t last, std::optional<KsFilterProxyModel::TaskKey> task, int clockStream)
 {
 	if (_data.size() <= 0 || first > last || _graph.isBusy())
 		return;
@@ -1035,7 +1045,7 @@ void KsMainWindow::_visitTraceSliceEvents(int64_t first, int64_t last, std::opti
 		showLinkedTraceDetailsTab(origin, &_view, QApplication::focusWidget());
 	else
 		showTraceDetailsTab(&_view);
-	_view.filterToSlice(first, last, task);
+	_view.filterToSlice(first, last, task, clockStream);
 	_view.eventTable()->setFocus(Qt::OtherFocusReason);
 }
 

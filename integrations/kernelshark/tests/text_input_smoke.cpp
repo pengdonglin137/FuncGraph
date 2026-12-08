@@ -349,18 +349,70 @@ done
             decoded.context == KS_TEXT_CONTEXT_SOFTIRQ &&
             leafName && std::string(leafName) == "f",
             "trace-cmd report lost the leaf metadata");
-    expandTask(window, store->rows()[6]->stream_id, 12);
+    const auto reportStreamId = store->rows()[6]->stream_id;
+    constexpr int64_t sessionOffset = 50000, restoredOffset = 90000;
+    auto *sessionStore = const_cast<KsDataStore *>(store);
+    sessionStore->setClockOffset(reportStreamId, sessionOffset);
+    expandTask(window, reportStreamId, 12);
+    auto *sessionGraph = window.graphPtr()->glPtr();
+    auto *sessionHisto = sessionGraph->model()->histo();
+    const auto sessionLeafTime = store->rows()[6]->ts;
+    ksmodel_set_exact_binning(sessionHisto, sessionHisto->n_bins, sessionLeafTime - 300, sessionLeafTime + 300);
+    sessionGraph->model()->update();
+    sessionGraph->grabFramebuffer();
+    const auto dragPoint = [&](int64_t timestamp) {
+        return QPoint(sessionGraph->timePlotLeft() + ksmodel_time_to_bin(sessionHisto, timestamp),
+                      sessionGraph->taskExtensionRect().top() + 6);
+    };
+    const auto dragStart = dragPoint(sessionLeafTime - 60), dragEnd = dragPoint(sessionLeafTime + 170);
+    QMouseEvent rangePress(QEvent::MouseButtonPress, dragStart, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+    QMouseEvent rangeMove(QEvent::MouseMove, dragEnd, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+    QMouseEvent rangeRelease(QEvent::MouseButtonRelease, dragEnd, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+    QApplication::sendEvent(sessionGraph, &rangePress);
+    QApplication::sendEvent(sessionGraph, &rangeMove);
+    QApplication::sendEvent(sessionGraph, &rangeRelease);
+    auto *rangeMenu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    require(rangeMenu && rangeMenu->objectName() == QStringLiteral("funcgraph-timeline-range-actions"),
+            "could not brush a range on the text task track");
+    const auto rangeActions = rangeMenu->actions();
+    const auto browseRange = std::find_if(rangeActions.cbegin(), rangeActions.cend(), [](const QAction *action) {
+        return action->text() == QStringLiteral("Browse Events in this range");
+    });
+    require(browseRange != rangeActions.cend(), "missing Events action for the text task range");
+    rangeMenu->hide();
+    (*browseRange)->trigger();
+    const auto savedTime = viewer->capturedTimeFilter();
+    require(savedTime && savedTime->clock == KsTraceViewer::CapturedTime::Clock{reportStreamId, sessionOffset} &&
+            viewer->streamFilter() < 0 && !viewer->taskFilter() && !savedTime->task,
+            "the text task range did not follow its source clock without adding filters");
+    viewer->showRow(6, true);
     const auto sessionPath = directory.filePath("text session.json");
     KsSession session;
     session.saveDataStreams(context);
     session.saveGraphs(context, *window.graphPtr());
     session.saveVisModel(window.graphPtr()->glPtr()->model()->histo());
+    session.saveTable(*viewer);
     session.exportToFile(sessionPath);
     window.loadDataFile(binary);
     require(store->size() == binaryCount && kshark_is_tep(context->stream[0]), "binary reload failed");
     window.loadSession(sessionPath);
-    require(store->size() == 8 && context->n_streams == 2 && store->rows()[5]->ts == 31000004001 &&
+    require(store->size() == 8 && context->n_streams == 2 && store->rows()[5]->ts == 31000004001 + sessionOffset &&
             strcmp(context->stream[0]->file, text.toStdString().c_str()) == 0, "text session restore failed");
+    const auto restoredTime = viewer->capturedTimeFilter();
+    const auto *selectedReportEvent = store->rows()[6];
+    const auto restoredStream = selectedReportEvent->stream_id;
+    require(restoredTime && restoredTime->range == savedTime->range &&
+            restoredTime->clock == KsTraceViewer::CapturedTime::Clock{restoredStream, sessionOffset} &&
+            restoredStream != store->rows()[0]->stream_id && viewer->originalSelectedRow() == 6,
+            "restoring the text session lost the selected event or its clock-bound range");
+    sessionStore->setClockOffset(store->rows()[0]->stream_id, -80000);
+    require(viewer->capturedTimeFilter()->range == savedTime->range, "another text stream changed the restored range");
+    sessionStore->setClockOffset(restoredStream, restoredOffset);
+    constexpr auto difference = restoredOffset - sessionOffset;
+    require(viewer->capturedTimeFilter()->range == qMakePair(savedTime->range.first + difference, savedTime->range.second + difference) &&
+            selectedReportEvent->ts == sessionLeafTime + difference && viewer->readingPosition().selected == selectedReportEvent &&
+            viewer->selectedRow() == store->rowOf(selectedReportEvent), "recalibration lost the original text event or shifted the range twice");
+    qInfo("PASS clock-bound text task range: saved nonzero offset, restored selection and isolated recalibration");
 
     window.loadDataFile(palette);
     require(store->size() >= 5, "palette fixture failed to load");
