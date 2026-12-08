@@ -26,10 +26,14 @@ public:
     enum class WaitPhase { Blocked, Preempted, Runnable, Woken };
     using Category = std::variant<std::monostate, int, WaitPhase, QString>;
     using Interval = std::pair<int64_t, int64_t>;
+    struct TaskScope {
+        int stream, pid, cpu, depth;
+    };
     struct Selection {
         Interval interval;
         std::optional<int> cpu;
         std::optional<int> clockStream = {};
+        std::optional<TaskScope> taskScope = {};
     };
     struct Ranges {
         std::optional<Interval> baseline, current;
@@ -60,9 +64,6 @@ public:
         std::vector<Series> sources;
         std::function<Coverage()> coverage = {};
     };
-    struct TaskScope {
-        int stream, pid, cpu, depth;
-    };
     struct Query {
         int64_t start, end;
         QString description;
@@ -73,6 +74,8 @@ public:
         std::function<Scan(Interval, const Category &)> makeStartScan = {};
         std::optional<TaskScope> taskScope = {};
         std::optional<int> clockStream = {};
+        bool wholeTask = false;
+        bool resumeCpu = false;
     };
     using Prepare = std::function<std::optional<Query>(Metric, Scope, std::optional<Selection>, int, QString &)>;
     using Locate = std::function<void(Metric, int64_t, Interval, Destination, std::optional<Selection>)>;
@@ -84,7 +87,7 @@ public:
     using EventAnchor = std::function<const kshark_entry *(int64_t)>;
     using EventRow = std::function<int64_t(const kshark_entry *)>;
     using CanOpenCallTree = std::function<bool(const TaskScope &)>;
-    using OpenCallTree = std::function<void(Interval, QWidget *)>;
+    using OpenCallTree = std::function<void(Interval, std::optional<int>, QWidget *)>;
 
     RangeAnalysis(QWidget *parent, Prepare prepare, Locate locate, RangesChanged rangesChanged, ZoomInterval zoomInterval = {},
                   BrowseInterval browseInterval = {});
@@ -94,8 +97,8 @@ public:
     void setCallTreeNavigation(CanOpenCallTree available, OpenCallTree open);
     void clearTask(const QString &message);
     void setEventsOnly(bool enabled);
-    void prepareEventReorder(const ClockOffset &offset, const EventAnchor &anchor);
-    void restoreEventReorder(const ClockOffset &offset, const EventRow &row);
+    bool prepareReorder(const ClockOffset &offset, const EventAnchor &anchor);
+    void restoreReorder(const ClockOffset &offset, const EventRow &row);
     void setEventSources(const std::vector<EventSource> &sources, int selected, std::function<void(int)> select);
     void setEventCpus(int stream, const QVector<int> &cpus);
     void setActivityCpus(int stream, std::vector<int> cpus);

@@ -16271,7 +16271,8 @@ void verifySharedCallTreeRange(KsMainWindow &window, [[maybe_unused]] const QStr
     const auto other = std::find_if(data->rows(), data->rows() + data->size(),
         [primary](const kshark_entry *entry) { return entry->stream_id != primary; });
     require(other != data->rows() + data->size(), "appending did not create a separate stream");
-    store->setClockOffset((*other)->stream_id, -60000);
+    const int otherStream = (*other)->stream_id;
+    store->setClockOffset(otherStream, -60000);
     expectTree("adjusting another stream retargeted the captured Call Tree range");
     expectEvents(0);
     constexpr int64_t shift = 200000;
@@ -16315,8 +16316,14 @@ void verifySharedCallTreeRange(KsMainWindow &window, [[maybe_unused]] const QStr
     require(eventBounds(analysisOffset),
             "Off-CPU analysis passed different bounds to Events after reordering");
 #ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    const int waitGroupCount = groups->rowCount();
     store->setClockOffset(primary, analysisOffset + shift);
     require(eventBounds(analysisOffset + shift), "Events stayed at the old timestamps while its analyzed stream moved");
+    QTest::keyClick(viewer->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    waitFor([&] { return groups->isVisible() && groups->isEnabled() && groups->rowCount() == waitGroupCount && browse->isVisible(); },
+            "reindexing discarded the Off-CPU analysis behind Events");
+    browse->click();
+    require(eventBounds(analysisOffset + shift), "the refreshed Off-CPU analysis reused an old time range");
 #endif
     window.showTraceDetailsTab(panel);
     store->setClockOffset(primary, 0);
@@ -16324,9 +16331,155 @@ void verifySharedCallTreeRange(KsMainWindow &window, [[maybe_unused]] const QStr
     require(range->toolTip() == unshiftedLabel, "the range control did not restore its original timestamps");
     expectEvents(0);
 
+#ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
+    const auto analyzeDrag = [&](bool onTaskLane, const QString &action, int64_t endOffset = 355) {
+        waitFor([&] { return depth->isEnabled() && !window.graphPtr()->isBusy(); }, "the task did not finish indexing before range selection");
+        showRange(graph, base, base + std::max<int64_t>(800, endOffset + 400));
+        const auto laneRect = graph->taskExtensionRect();
+        const int dragY = onTaskLane ? laneRect.top() + 6 : graph->markerLineTop();
+        const QPoint dragStart(xAt(graph, base + 75), dragY), dragEnd(xAt(graph, base + endOffset), dragY);
+        require(laneRect.contains(dragStart) == onTaskLane, "could not distinguish global and task range selections");
+        const auto captured = qMakePair(ksmodel_bin_ts(histo, dragStart.x() - graph->timePlotLeft()),
+                                        ksmodel_bin_ts(histo, dragEnd.x() - graph->timePlotLeft()));
+        QMouseEvent press(QEvent::MouseButtonPress, dragStart, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+        QMouseEvent move(QEvent::MouseMove, dragEnd, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, dragEnd, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+        QApplication::sendEvent(graph, &press);
+        QApplication::sendEvent(graph, &move);
+        QApplication::sendEvent(graph, &release);
+        choose(qobject_cast<QMenu *>(QApplication::activePopupWidget()), action);
+        waitFor([&] { return groups->isVisible() && groups->isEnabled() && groups->rowCount() > 0 && browse->isVisible(); },
+                "the dragged analysis did not find any results");
+        return captured;
+    };
+    const auto verifyDraggedRangeClock = [&](bool onTaskLane, const QString &action) {
+        const auto captured = analyzeDrag(onTaskLane, action);
+        browse->click();
+        const auto at = [&](int64_t offset) {
+            const auto timeScope = viewer->capturedTimeFilter();
+            return viewer->isVisible() && timeScope &&
+                timeScope->range == qMakePair(captured.first + offset, captured.second + offset) &&
+                (onTaskLane ? timeScope->clock && timeScope->clock->stream == primary : !timeScope->clock);
+        };
+        require(at(0), "the analysis did not pass the dragged bounds and clock to Events");
+        QTest::keyClick(viewer->eventTable(), Qt::Key_Left, Qt::AltModifier);
+        require(openTree->isVisible(), "the dragged analysis did not offer to open Call Tree");
+        openTree->click();
+        waitFor([&] { return tree->isVisible() && range->isVisible(); }, "the analysis range did not open in Call Tree");
+        const auto initialLabel = range->toolTip();
+        openTreeMenu(QStringLiteral("Browse range in Events"));
+        require(at(0), "the clock binding changed after passing through Call Tree");
+        store->setClockOffset(otherStream, -80000);
+        require(at(0), "the analysis range followed an unrelated recording clock");
+        store->setClockOffset(primary, shift);
+        require(at(onTaskLane ? shift : 0), "the dragged analysis passed the wrong clock binding to Events");
+        require((range->toolTip() != initialLabel) == onTaskLane, "Call Tree updated the wrong kind of time range");
+        store->setClockOffset(primary, 0);
+        store->setClockOffset(otherStream, -60000);
+        require(at(0), "the dragged analysis range did not return to its original bounds");
+    };
+    verifyDraggedRangeClock(false, QStringLiteral("Analyze function calls"));
+    verifyDraggedRangeClock(true, QStringLiteral("Analyze off-CPU waits"));
+    qInfo("PASS dragged analysis clock provenance: global and task ranges remain distinct across Analysis, Call Tree and Events");
+
+    const auto callsLabel = QStringLiteral("Analyze function calls");
+    analyzeDrag(false, callsLabel);
+    auto *pinCallRange = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-baseline"));
+    auto *callFilter = analysis->findChild<QLineEdit *>(QStringLiteral("funcgraph-analysis-filter"));
+    auto *callInstances = analysis->findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+    auto *browseCalls = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse"));
+    auto *backToCallGroups = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-back-to-groups"));
+    auto *analysisSide = analysis->findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-instance-side"));
+    require(pinCallRange && callFilter && callInstances && browseCalls && backToCallGroups && analysisSide, "missing call comparison controls");
+    pinCallRange->click();
+    waitFor([&] { return pinCallRange->isEnabled() && pinCallRange->text() == QStringLiteral("Clear baseline"); }, "could not pin the global call range");
+    analyzeDrag(true, callsLabel, 20500);
+    callFilter->setText(QStringLiteral("=child"));
+    waitFor([&] { return groups->isEnabled() && groups->rowCount() == 1 && groups->columnCount() == 4 &&
+                         groups->item(0, 0)->text() == QStringLiteral("child"); }, "could not compare the child calls");
+    const auto currentTotal = groups->item(0, 2)->data(Qt::UserRole).toULongLong();
+    require(groups->item(0, 1)->data(Qt::UserRole).toULongLong() > 0 && currentTotal > 0, "comparison fixture did not contain both sides");
+    groups->setCurrentCell(0, 2);
+    browseCalls->click();
+    waitFor([&] { return callInstances->isVisible() && callInstances->isEnabled() && callInstances->rowCount() > 1; }, "could not browse current calls");
+    const auto instanceEntry = [&] {
+        const auto *item = callInstances->item(callInstances->currentRow(), 0);
+        const auto row = item ? item->data(Qt::UserRole + 1).toLongLong() : -1;
+        return row >= 0 && row < data->size() ? data->rows()[row] : nullptr;
+    };
+    callInstances->selectRow(1);
+    const auto *savedCall = instanceEntry();
+    require(savedCall && savedCall->stream_id == primary, "could not record the selected call entry");
+    auto *timelineCpu = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-cpu"));
+    require(timelineCpu && timelineCpu->findData(1) >= 0, "missing alternate timeline CPU");
+    timelineCpu->setCurrentIndex(timelineCpu->findData(1));
+    store->setClockOffset(primary, shift);
+    waitFor([&] { return callInstances->isVisible() && callInstances->isEnabled() && callInstances->rowCount() > 1; }, "reindexing discarded the call instances");
+    require(!analysisSide->currentData().toBool() && instanceEntry() == savedCall, "reindexing changed the selected call or comparison side");
+    backToCallGroups->click();
+    require(timelineCpu->currentData().toInt() == 1 && callFilter->text() == QStringLiteral("=child") &&
+            pinCallRange->text() == QStringLiteral("Clear baseline") &&
+            groups->rowCount() == 1 && groups->item(0, 1)->data(Qt::UserRole).toULongLong() == 0 &&
+            groups->item(0, 2)->data(Qt::UserRole).toULongLong() == currentTotal,
+            "reindexing did not recount the fixed baseline and preserve the clock-bound current results");
+    timelineCpu->setCurrentIndex(timelineCpu->findData(-1));
+    store->setClockOffset(primary, 0);
+    qInfo("PASS task analysis recount: Off-CPU results, fixed baseline, bound current range and original call after reindexing");
+#endif
+
+    auto *eventTypes = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-analyze-events"));
+    auto *analyze = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-run"));
+    auto *filter = analysis->findChild<QLineEdit *>(QStringLiteral("funcgraph-analysis-filter"));
+    auto *instances = analysis->findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+    auto *openInstances = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse"));
+    auto *locateEvent = analysis->findChild<QToolButton *>(QStringLiteral("funcgraph-analysis-instance-locate"));
+    require(eventTypes && analyze && filter && instances && openInstances && locateEvent, "missing timeline event count controls");
+    waitFor([&] { return depth->isEnabled() && !window.graphPtr()->isBusy(); }, "the task did not finish indexing before counting events");
+    eventTypes->trigger();
+    require(metric->currentText() == QStringLiteral("Trace events"), "the timeline action did not open event counts");
+    analysisScope->setCurrentText(QStringLiteral("Whole stream"));
+    analyze->click();
+    waitFor([&] { return filter->isEnabled(); }, "timeline event counts did not finish");
+    filter->setText(QStringLiteral("sched:sched_switch"));
+    waitFor([&] { return groups->isEnabled() && groups->rowCount() == 1 && openInstances->isEnabled(); },
+            "timeline counts did not find the switch group");
+    openInstances->click();
+    waitFor([&] { return instances->rowCount() > 1 && locateEvent->isEnabled(); }, "timeline event instances did not finish");
+    const int switchCount = instances->rowCount();
+    instances->selectRow(1);
+    const auto visitSwitch = [&] {
+        QTest::mouseClick(locateEvent, Qt::LeftButton, Qt::NoModifier, QPoint(8, locateEvent->height() / 2));
+        require(viewer->isVisible(), "the counted switch did not open Events");
+        const auto row = viewer->originalSelectedRow();
+        require(row >= 0 && row < data->size(), "Events did not select the counted switch");
+        return data->rows()[row];
+    };
+    const auto *selectedSwitch = visitSwitch();
+    require(selectedSwitch->stream_id == primary, "timeline event counts used the wrong stream");
+    QTest::keyClick(viewer->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    require(instances->isVisible(), "could not return to counted switches");
+    const auto expectRestoredSwitch = [&](const char *message) {
+        waitFor([&] { return instances->isVisible() && locateEvent->isEnabled(); }, message);
+        require(depth->isEnabled() && analysisScope->currentText() == QStringLiteral("Whole stream") &&
+                filter->text() == QStringLiteral("sched:sched_switch") && instances->rowCount() == switchCount && instances->currentRow() == 1,
+                "timeline event recount did not restore its filter, exact group count or reading position");
+        require(visitSwitch() == selectedSwitch, "the restored timeline result opened a different event");
+        QTest::keyClick(viewer->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    };
+    store->setClockOffset(primary, shift);
+    store->setClockOffset(primary, shift * 2);
+    expectRestoredSwitch("consecutive clock offsets discarded the timeline event counts");
+    const auto additional = recordings.filePath(QStringLiteral("additional.dat"));
+    require(QFile::copy(path, additional), "could not prepare an additional recording for timeline counts");
+    window.appendDataFile(additional);
+    require(data->size() == 3 * originalSize, "could not append an additional recording while viewing timeline counts");
+    expectRestoredSwitch("appending a recording discarded the timeline event counts");
+    qInfo("PASS timeline event counts: whole stream, exact selection and original record after consecutive clock offsets and append");
+
     window.loadDataFile(replacement);
     require(data->size() == originalSize && range->isHidden() && !scope->isHidden(),
             "opening a different recording kept the previous captured Call Tree range");
+    require(groups->rowCount() == 0 && !instances->isVisible(), "opening a different recording kept the timeline event results");
     qInfo("PASS shared range: exact bounds, keyboard return, append, clock offsets and replacement");
 #else
     qInfo("PASS shared range: exact bounds, no rebuild on pan or round trip, keyboard return and automatic range restore");
@@ -19514,6 +19667,31 @@ void verifyEventCountsFromEvents(KsMainWindow &window, const QString &path)
     QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
     require(view->isVisible() && view->readingPosition().selected == baselineSelection, "the relocated baseline selection opened the wrong event");
     qInfo("PASS comparison event re-ranking: independent active and inactive pages, original events and side switches after calibration");
+
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    back->click();
+    groups->setCurrentCell(0, 1);
+    const auto onGroups = [&] { return settled() && groups->isVisible() && browse->isEnabled(); };
+    require(onGroups(), "could not return to the comparison groups");
+    data->setClockOffset(textStream, clockOffset - 20 * spacing);
+    waitFor(onGroups, "recalibration unexpectedly left the groups page");
+    data->setClockOffset(textStream, clockOffset - 40 * spacing);
+    waitFor(onGroups, "consecutive recalibration unexpectedly left the groups page");
+    require(groups->currentColumn() == 1, "recalibration changed the selected comparison column on the groups page");
+    browse->click();
+    waitFor([&] { return instances->isVisible() && locate->isEnabled(); }, "could not reopen the saved baseline instances");
+    require(side->currentData().toBool() && onShortSecondPage() && instances->currentRow() == 80,
+            "recalibration while viewing groups lost the baseline instance page or selection");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == baselineSelection, "the reopened baseline page linked to a different event");
+    QTest::keyClick(view->eventTable(), Qt::Key_Left, Qt::AltModifier);
+    side->setCurrentIndex(side->findData(false));
+    waitFor([&] { return !side->currentData().toBool() && locate->isEnabled(); }, "could not reopen the saved current instances");
+    require(onThirdPage() && instances->currentRow() == 7,
+            "recalibration while viewing groups lost the current instance page or selection");
+    QTest::mouseClick(locate, Qt::LeftButton, Qt::NoModifier, QPoint(8, locate->height() / 2));
+    require(view->isVisible() && view->readingPosition().selected == currentSelection, "the reopened current page linked to a different event");
+    qInfo("PASS comparison event reading from groups: consecutive calibration, deferred reopening and exact events on both sides");
 #endif
     qInfo("PASS Events context counts: recording and buffer labels, narrow source switch, shifted counts and rates, preserved view, distribution and exact return");
 }
@@ -19834,6 +20012,40 @@ void verifyCpuActivity(KsMainWindow &window, const QString &mode, const QString 
         QTest::mouseClick(detailTabs, Qt::LeftButton, Qt::NoModifier, detailTabs->tabRect(0).center());
         require(events->isVisible() && backToDetails->isHidden(), "manual tab switch kept unrelated return steps");
         qInfo("PASS linked details history: filtered Events preview, exact instance and wait phase, manual tab reset");
+#ifdef KS_HAS_ROW_REORDER_NOTIFICATION
+        const auto *resumeStart = rows[start1];
+#ifdef KS_HAS_TRACE_RANGE_EVENTS
+        const auto *waitStart = rows[wake];
+        const auto *waitEnd = rows[resume];
+#endif
+        auto *store = const_cast<KsDataStore *>(data);
+        constexpr int64_t resumeOffset = 400000;
+        store->setClockOffset(resumeStart->stream_id, resumeOffset);
+        window.showTraceDetailsTab(analysis);
+        const auto expectResume = [&](const char *message) {
+            waitFor([&] { return run->text() == QStringLiteral("Analyze") && table->isVisible() && table->rowCount() == 1; }, message);
+            require(activityCpu->currentText() == QStringLiteral("Resume CPU 1") &&
+                    status->text().contains(QStringLiteral("CPU 1 (resume CPU)")) &&
+                    scope->currentText() == QStringLiteral("Selected wait phase"), "reindexing changed the resume CPU or wait scope");
+            const auto group = check(QStringLiteral("CPU 1 · "), QStringLiteral("(PID 57)"), duration);
+            require(table->item(group, 0)->data(Qt::UserRole + 1).toLongLong() == data->rowOf(resumeStart),
+                    "the refreshed resume CPU result did not refer to the same switch");
+        };
+        expectResume("reindexing discarded the wait phase CPU activity");
+#ifdef KS_HAS_TRACE_RANGE_EVENTS
+        auto *browseResume = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse-range"));
+        require(browseResume && browseResume->isVisible(), "the resumed CPU analysis does not link to its range");
+        browseResume->click();
+        const auto captured = events->capturedTimeFilter();
+        require(captured && captured->range == qMakePair(waitStart->ts, waitEnd->ts),
+                "the refreshed resume CPU analysis did not follow the original recording clock");
+        QTest::keyClick(events->eventTable(), Qt::Key_Left, Qt::AltModifier);
+#endif
+        store->setClockOffset(resumeStart->stream_id, 0);
+        expectResume("restoring the original clock discarded the wait phase CPU activity");
+        rows = data->rows();
+        qInfo("PASS resume CPU recount: original CPU, exact switch, wait bounds and duration after recalibration");
+#endif
 #endif
         window.resize(wide);
         window.showTraceDetailsTab(window.findChild<QWidget *>(QStringLiteral("funcgraph-range-analysis")));
@@ -19854,13 +20066,25 @@ void verifyCpuActivity(KsMainWindow &window, const QString &mode, const QString 
         const auto streamId = rows[start0]->stream_id;
         const auto baseSize = data->size();
         const auto ending = rowAt(270, 0);
-        check(QStringLiteral("CPU 0 · "), QStringLiteral("(PID 43)"), rows[ending]->ts - rows[start0]->ts);
+        const auto group = check(QStringLiteral("CPU 0 · "), QStringLiteral("(PID 43)"), rows[ending]->ts - rows[start0]->ts);
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+        const auto *originalSwitch = rows[start0];
+        table->selectRow(group);
+#endif
         window.appendDataFile(path);
         waitFor([&] { return data->size() == 2 * baseSize && toolbar->isEnabled(); }, "appended scheduler stream was not indexed");
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+        waitFor([&] { return run->text() == QStringLiteral("Analyze") && table->rowCount() > 0; }, "append discarded whole-stream CPU activity");
+        const auto refreshed = check(QStringLiteral("CPU 0 · "), QStringLiteral("(PID 43)"), 70000);
+        require(table->currentRow() == refreshed && table->item(refreshed, 0)->data(Qt::UserRole + 1).toLongLong() == data->rowOf(originalSwitch),
+                "append discarded the selected CPU group or reused an obsolete row coordinate");
+#else
+        Q_UNUSED(group);
         require(table->rowCount() == 0, "appending left CPU results pointing at obsolete original rows");
         scope->setCurrentText(QStringLiteral("Whole stream"));
         analyze();
         check(QStringLiteral("CPU 0 · "), QStringLiteral("(PID 43)"), 70000);
+#endif
         require(status->text().startsWith(QStringLiteral("Stream %1 ·").arg(streamId)),
                 "appending changed the source stream of CPU activity");
         auto *task = window.findChild<QComboBox *>(QStringLiteral("funcgraph-timeline-task"));

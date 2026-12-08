@@ -1443,7 +1443,7 @@ public:
             if (capturedRange)
                 this->window->visitTraceRangeEvents(capturedRange->interval.first, capturedRange->interval.second, this
 #ifdef KS_HAS_CLOCK_BOUND_EVENTS_RANGE
-                    , capturedRange->target.stream
+                    , capturedRange->clockStream.value_or(-1)
 #endif
                 );
         });
@@ -1809,12 +1809,12 @@ public:
             syncTimelineHover();
     }
 
-    void setCapturedRange(TraceRange interval, CallTreeTarget target, const QString &taskName,
+    void setCapturedRange(TraceRange interval, CallTreeTarget target, const QString &taskName, std::optional<int> clockStream,
                           std::function<bool()> waitsAvailable, std::function<void(QWidget *, TraceRange)> openWaits)
     {
         const bool same = capturedRange && capturedRange->interval == interval &&
                           capturedRange->target.stream == target.stream && capturedRange->target.pid == target.pid;
-        capturedRange = CapturedRange{interval, target, taskName, std::move(waitsAvailable), std::move(openWaits)};
+        capturedRange = CapturedRange{interval, target, taskName, clockStream, std::move(waitsAvailable), std::move(openWaits)};
         updateCapturedRangeLabel();
         scope->hide();
         rangeButton->show();
@@ -2500,8 +2500,8 @@ private:
     std::optional<int64_t> capturedRangeClock() const
     {
         kshark_context *context = nullptr;
-        if (capturedRange && kshark_instance(&context))
-            if (const auto *recording = kshark_get_data_stream(context, capturedRange->target.stream))
+        if (capturedRange && capturedRange->clockStream && kshark_instance(&context))
+            if (const auto *recording = kshark_get_data_stream(context, *capturedRange->clockStream))
                 return streamClockOffset(*recording);
         return {};
     }
@@ -3607,6 +3607,7 @@ private:
         TraceRange interval;
         CallTreeTarget target;
         QString taskName;
+        std::optional<int> clockStream;
         std::function<bool()> waitsAvailable;
         std::function<void(QWidget *, TraceRange)> openWaits;
     };
@@ -11014,7 +11015,7 @@ public:
         auto *openTree = taskAnalysisMenu->addAction(tr("Call Tree"), this, [this] {
             if (const auto interval = taskAnalysisEventRange()) {
                 auto *viewer = this->window->viewPtr();
-                openRangeCallTree(*interval, viewer, viewer->eventTable());
+                openRangeCallTree(*interval, eventScopeClockStream(), viewer, viewer->eventTable());
             }
         });
         openTree->setObjectName(QStringLiteral("funcgraph-events-range-call-tree"));
@@ -11164,8 +11165,10 @@ public:
             clearEventPointer();
             hideHover();
 #ifdef KS_HAS_TRACE_DETAILS
-            if (!reorderingRows)
+            if (!reorderingRows) {
+                timelineAnalysisTask.reset();
                 clearEventAnalysis();
+            }
 #endif
             clearCatalog();
             clearRecentTasks();
@@ -11214,8 +11217,10 @@ public:
 #ifdef KS_HAS_TRACE_DETAILS
             resetEventInspector();
             pendingEvent.reset();
-            if (!reorderingRows)
+            if (!reorderingRows) {
+                timelineAnalysisTask.reset();
                 clearEventAnalysis();
+            }
 #endif
             clearCatalog();
             clearRecentTasks();
@@ -11324,7 +11329,7 @@ public:
             window->addTraceDetailsTab(rangeAnalysis, QStringLiteral("Analysis"));
             rangeAnalysis->setCallTreeNavigation([this](const fg::RangeAnalysis::TaskScope &source) {
                 return tracksAvailable() && !lanes.empty() && source.stream == stream && source.pid == pid && callTreePanel();
-            }, [this](auto interval, QWidget *focus) { openRangeCallTree(interval, rangeAnalysis, focus); });
+            }, [this](auto interval, auto clockStream, QWidget *focus) { openRangeCallTree(interval, clockStream, rangeAnalysis, focus); });
 #ifdef KS_HAS_ADAPTIVE_TRACE_DETAILS
             window->setTraceDetailsFillSpace(rangeAnalysis);
 #endif
@@ -11333,6 +11338,7 @@ public:
 #endif
         }
         if (eventAnalysisStream != eventStream) {
+            timelineAnalysisTask.reset();
             eventAnalysisStream = eventStream;
             rangeAnalysis->setEventsOnly(eventStream.has_value());
         }
@@ -11378,6 +11384,14 @@ public:
             if (const auto *recording = kshark_get_data_stream(context, streamId))
                 return streamClockOffset(*recording);
         return {};
+    }
+
+    void restoreAnalysisRows()
+    {
+        const auto *data = window->traceDataStore();
+        rangeAnalysis->restoreReorder(eventRangeClockOffset, [data](const kshark_entry *entry) {
+            return entry ? data->rowOf(entry) : -1;
+        });
     }
 
     void updateAnalysisRanges(fg::RangeAnalysis::Ranges ranges)
@@ -11533,14 +11547,22 @@ public:
                 }
             }
         }
-        const int cpuFilter = cpu->currentData().toInt();
+        const auto taskScope = selection ? selection->taskScope : std::nullopt;
+        if (taskScope && (taskScope->stream != stream || taskScope->pid != pid)) {
+            error = QStringLiteral("The original FuncGraph task is no longer selected.");
+            return {};
+        }
+        const int cpuFilter = taskScope ? taskScope->cpu : cpu->currentData().toInt();
         if (metric == Analysis::Metric::CpuActivity) {
             const bool follow = analysisCpu == Analysis::FollowTimelineCpu;
             const auto resumeCpu = follow && scope == Analysis::Scope::Selection && selection ? selection->cpu : std::nullopt;
             auto query = prepareCpuActivity(rows, data->size(), {first, last}, follow ? resumeCpu.value_or(cpuFilter) : analysisCpu,
                                             resumeCpu.has_value(), error);
-            if (query)
+            if (query) {
                 query->clockStream = clockStream;
+                query->wholeTask = scope == Analysis::Scope::Task;
+                query->resumeCpu = resumeCpu.has_value();
+            }
             return query;
         }
         if (metric == Analysis::Metric::Events) {
@@ -11550,11 +11572,14 @@ public:
             return query;
         }
         const bool callMetric = metric == Analysis::Metric::Calls;
+        const auto depthLimit = callMetric ? (taskScope ? taskScope->depth : levels()) : -1;
         const auto clockWarning = callMetric ? QString() : recordedTextClock(stream).crossCpuWarning;
+        const auto cpuLabel = !taskScope ? cpu->currentText() : cpuFilter < 0 ? QStringLiteral("All CPUs") : QStringLiteral("CPU %1").arg(cpuFilter);
+        const auto depthLabel = !taskScope || depthLimit == levels() ? depth->currentText() : QStringLiteral("First %1 levels").arg(depthLimit);
         const auto description = QStringLiteral("%1 · %2 · %3 → %4%5")
-            .arg(task->currentText(), cpu->currentText(), traceTimestamp(first), traceTimestamp(last),
-                 callMetric ? QStringLiteral(" · ") + depth->currentText() : QString());
-        auto makeScan = [this, rows, cpuFilter, depthLimit = levels(), callMetric, clockWarning](Analysis::Interval range,
+            .arg(task->currentText(), cpuLabel, traceTimestamp(first), traceTimestamp(last),
+                 callMetric ? QStringLiteral(" · ") + depthLabel : QString());
+        auto makeScan = [this, rows, cpuFilter, depthLimit, callMetric, clockWarning](Analysis::Interval range,
                 bool startsOnly, const Analysis::Category &category) {
             const auto [start, finish] = range;
             Analysis::Scan scan{};
@@ -11628,7 +11653,7 @@ public:
         return Analysis::Query{first, last, description, callMetric ? bool(calls.lost || calls.incomplete || partialCalls) : waits.partial,
             [makeScan, interval = Analysis::Interval{first, last}] { return makeScan(interval, false, {}); }, -1, {},
             [makeScan](Analysis::Interval bin, const Analysis::Category &category) { return makeScan(bin, true, category); },
-            Analysis::TaskScope{stream, pid, cpuFilter, callMetric ? levels() : -1}, clockStream};
+            Analysis::TaskScope{stream, pid, cpuFilter, depthLimit}, clockStream, scope == Analysis::Scope::Task};
     }
 
     std::optional<fg::RangeAnalysis::Query> prepareEventCounts(kshark_entry *const *rows, ssize_t size, int streamId,
@@ -14170,6 +14195,7 @@ private:
             rangeActions->close();
         cancelRangeDrag();
         analyzeRange->setEnabled(false);
+        timelineAnalysisTask.reset();
         if (rangeAnalysis && !eventAnalysisStream)
             rangeAnalysis->clearTask(QStringLiteral("Reopen the FuncGraph Timeline to analyze a task."));
 #endif
@@ -14417,7 +14443,7 @@ private:
             rangeActions->close();
         cancelRangeDrag();
         analyzeRange->setEnabled(false);
-        if (rangeAnalysis && !eventAnalysisStream)
+        if (rangeAnalysis && !eventAnalysisStream && !timelineAnalysisTask)
             rangeAnalysis->clearTask(QStringLiteral("Expand a FuncGraph task and wait for indexing, then click Analyze."));
 #endif
         invalidateHits();
@@ -14577,10 +14603,14 @@ private:
     {
         reorderingRows = true;
 #ifdef KS_HAS_TRACE_DETAILS
-        if (eventAnalysisStream)
-            rangeAnalysis->prepareEventReorder(eventRangeClockOffset, [this](int64_t row) {
-                return workspaceEntry(row, *eventAnalysisStream);
+        if (rangeAnalysis && (eventAnalysisStream || (enabled && stream >= 0 && pid >= 0))) {
+            const auto recording = eventAnalysisStream.value_or(stream);
+            const bool preserved = rangeAnalysis->prepareReorder(eventRangeClockOffset, [this, recording](int64_t row) {
+                return workspaceEntry(row, recording);
             });
+            if (preserved && !eventAnalysisStream)
+                timelineAnalysisTask = qMakePair(stream, pid);
+        }
 #endif
         reorderedView.reset();
         auto workspace = captureWorkspace();
@@ -14667,10 +14697,7 @@ private:
             if (eventAnalysisStream) {
                 updateAnalysisSources(*eventAnalysisStream);
                 updateAnalysisCpus();
-                auto *data = window->traceDataStore();
-                rangeAnalysis->restoreEventReorder(eventRangeClockOffset, [data](const kshark_entry *entry) {
-                    return entry ? data->rowOf(entry) : -1;
-                });
+                restoreAnalysisRows();
             }
 #endif
         }
@@ -15106,6 +15133,10 @@ private:
     {
         const auto choice = task->currentData().toList();
         if (!enabled || loading || choice.size() != 2) {
+#ifdef KS_HAS_TRACE_DETAILS
+            if (!loading && std::exchange(timelineAnalysisTask, {}))
+                rangeAnalysis->clearTask(QStringLiteral("Choose a FuncGraph task to analyze its recording."));
+#endif
             notifyCallTreeContext();
             if (enabled && !loading && window->traceDataStore()->size() > 0)
                 setTimelineStatus(QStringLiteral("No selectable tasks in this recording"), TimelineNotice::Empty);
@@ -15141,6 +15172,10 @@ private:
             clearViewOrigin();
 #if defined(KS_HAS_TRACE_DETAILS) && defined(KS_HAS_SESSION_EXTENSIONS)
         const auto followAfterRebuild = sessionTask == key ? pendingFollowRow : std::nullopt;
+#endif
+#ifdef KS_HAS_TRACE_DETAILS
+        if (timelineAnalysisTask && *timelineAnalysisTask != key)
+            timelineAnalysisTask.reset();
 #endif
         clearIndex(!indexed);
 #if defined(KS_HAS_TRACE_DETAILS) && defined(KS_HAS_SESSION_EXTENSIONS)
@@ -15537,6 +15572,8 @@ private:
 #ifdef KS_HAS_TRACE_DETAILS
         analyzeRange->setEnabled(true);
         updateAnalysisCpus();
+        if (std::exchange(timelineAnalysisTask, {}) == qMakePair(stream, pid))
+            restoreAnalysisRows();
 #endif
         updateSearchModes();
         restartSearch();
@@ -17842,7 +17879,7 @@ private:
         addAction(sliceMenu, QStringLiteral("Analyze this interval"), [this, range, metric = call ?
                   fg::RangeAnalysis::Metric::Calls : fg::RangeAnalysis::Metric::Waits] {
             showRangeAnalysis();
-            rangeAnalysis->analyzeSelection(range, QStringLiteral("Timeline slice"), metric);
+            rangeAnalysis->analyzeSelection(range, QStringLiteral("Timeline slice"), metric, {}, stream);
         });
         if (const auto resume = wait ? resumeCpuPhase(*wait, waitHit->woken, window->traceDataStore()->rows()) : std::nullopt)
             addAction(sliceMenu, QStringLiteral("Analyze resume CPU"), [this, resume = *resume] {
@@ -18789,7 +18826,7 @@ private:
     }
 
 #ifdef KS_HAS_TRACE_DETAILS
-    void openRangeCallTree(SearchWindow interval, QWidget *origin = nullptr, QWidget *focus = nullptr)
+    void openRangeCallTree(SearchWindow interval, std::optional<int> clockStream, QWidget *origin = nullptr, QWidget *focus = nullptr)
     {
         auto *panel = callTreePanel();
         const auto target = callTreeTarget();
@@ -18800,12 +18837,12 @@ private:
                 return false;
             return timeline->stream == target.stream && timeline->pid == target.pid && !timeline->waits.spans.empty();
         };
-        panel->setCapturedRange(interval, *target, task->currentText(), waitsAvailable,
-            [this, panel, waitsAvailable](QWidget *button, TraceRange interval) {
+        panel->setCapturedRange(interval, *target, task->currentText(), clockStream, waitsAvailable,
+            [this, panel, waitsAvailable, clockStream](QWidget *button, TraceRange interval) {
                 if (!waitsAvailable())
                     return;
                 showRangeAnalysis(panel, button);
-                rangeAnalysis->analyzeSelection(interval, QStringLiteral("Call Tree range"), fg::RangeAnalysis::Metric::Waits);
+                rangeAnalysis->analyzeSelection(interval, QStringLiteral("Call Tree range"), fg::RangeAnalysis::Metric::Waits, {}, clockStream);
             });
 #ifdef KS_HAS_TRACE_DETAILS_LINK_HISTORY
         if (origin)
@@ -18817,8 +18854,7 @@ private:
     }
 #endif
 
-    void chooseRangeDestination(SearchWindow interval, int first, int last, int top, const QPoint &anchor,
-                                [[maybe_unused]] int clockStream)
+    void chooseRangeDestination(SearchWindow interval, int first, int last, int top, const QPoint &anchor, int clockStream)
     {
         if (!rangeActions) {
             rangeActions = new QMenu(graph);
@@ -18831,12 +18867,13 @@ private:
         rangeActions->clear();
         rangeActions->addSection(QStringLiteral("%1 – %2").arg(traceTimestamp(interval.first), traceTimestamp(interval.second)));
         using Metric = fg::RangeAnalysis::Metric;
+        const auto clock = clockStream < 0 ? std::nullopt : std::optional{clockStream};
         const auto addAnalysis = [&](const QString &label, Metric metric) {
-            rangeActions->addAction(label, this, [this, interval, metric] {
+            rangeActions->addAction(label, this, [this, interval, metric, clock] {
                 if (!canPickTimeRange() || !enabled || !indexed)
                     return;
                 showRangeAnalysis();
-                rangeAnalysis->analyzeSelection(interval, QStringLiteral("Timeline selection"), metric);
+                rangeAnalysis->analyzeSelection(interval, QStringLiteral("Timeline selection"), metric, {}, clock);
             });
         };
 #ifdef KS_HAS_TRACE_RANGE_EVENTS
@@ -18857,8 +18894,8 @@ private:
                 addAnalysis(QStringLiteral("Analyze function calls"), Metric::Calls);
 #ifdef KS_HAS_TRACE_DETAILS
                 if (callTreePanel())
-                    rangeActions->addAction(QStringLiteral("Open range in Call Tree"), this, [this, interval] {
-                        openRangeCallTree(interval);
+                    rangeActions->addAction(QStringLiteral("Open range in Call Tree"), this, [this, interval, clock] {
+                        openRangeCallTree(interval, clock);
                     });
 #endif
             }
@@ -19116,13 +19153,13 @@ private:
         showRangeAnalysis(details, focus);
         rangeAnalysis->analyzeSelection(inspection.range, inspection.wait ? QStringLiteral("Selected wait phase")
                                                                            : QStringLiteral("Selected call"),
-                                        inspection.wait ? Metric::Waits : Metric::Calls);
+                                        inspection.wait ? Metric::Waits : Metric::Calls, {}, stream);
     }
 
     void analyzeResumeCpu(const ResumeCpuPhase &phase, const QString &scope, QWidget *focus = nullptr)
     {
         showRangeAnalysis(focus ? details : nullptr, focus);
-        rangeAnalysis->analyzeSelection(phase.interval, scope, fg::RangeAnalysis::Metric::CpuActivity, phase.cpu);
+        rangeAnalysis->analyzeSelection(phase.interval, scope, fg::RangeAnalysis::Metric::CpuActivity, phase.cpu, stream);
     }
 
     void analyzeInspectedResumeCpu(QWidget *focus)
@@ -20908,6 +20945,7 @@ private:
     FunctionDetails *details;
     fg::RangeAnalysis *rangeAnalysis = nullptr;
     std::optional<int> eventAnalysisStream;
+    std::optional<QPair<int, int>> timelineAnalysisTask;
     QAction *analyzeRange = nullptr;
     QAction *pickOverviewRange = nullptr;
     QAction *zoomCurrentRange, *zoomBaselineRange, *zoomBothRanges;
