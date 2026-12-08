@@ -1218,6 +1218,8 @@ The timeline keeps zooming past **1 ns/px**, down to a **1 ns window**. Double-c
 
 在明细左上角可直接切换到已经算好的其他指标，无需先返回总览。每项保留自己的文本和类别筛选、排序、页码、选中组及滚动位置；只有在重新捕获区间时才开始新的结果视图。
 
+追加录制或调整时钟偏移后，总览会按原区间和筛选重算四项指标。全局区间保持原时间，绑定区间只跟随自己的录制流。重算后返回原来的总览或分组；仍匹配的实例继续链接到原始事件。重算不会切换当前详情页签，打开替代录制则清除旧总览。
+
 分组结果超过 300 条时，表格底部的 **Previous page / Next page** 可以浏览全部结果，并显示当前名次和匹配总数。翻看相邻页会复用近期的排序结果，不重读 trace，也不移动时间轴或 A/B 标记。排序和筛选作用于全部分组并从第一页开始。区间对比同样支持分页，包括仅在其中一侧出现的分组。
 
 **Function calls** 表与时间轴一样省略已知编译器后缀，但同名变体仍分开统计。悬停或复制表格可查看原始符号；在 **Filter** 输入 `=完整符号`（例如 `=worker.isra.0`），可区分大小写、只看该变体。
@@ -1238,6 +1240,8 @@ The timeline keeps zooming past **1 ns/px**, down to a **1 ns window**. Double-c
 - 不用逐根比较柱子：点 **Peak** 选择计数最高的时间桶。并列时选最早一桶。它只筛选实例，不缩放时间轴，也不改 A/B。
 - 调用、Off-CPU 等待阶段和 CPU 运行段也支持 **Distribution**。图表统计每段的开始次数，不是这一段内的总耗时。原分析区间开始前已在进行的实例单独提示，仍可在 **Entire range** 查看。选择柱子后直接定位到对应时段的开始记录，不必从分析区间开头重扫；列表中的耗时仍按原分析区间计算。
 - 想知道同一段时间还发生了什么，点 **Analyze bin**。它只分析选中柱子的时间段，显示函数调用、等待、CPU 活动和事件总览；事件总览统计该记录流的所有 CPU。用 **Back to distribution** 返回原分布图，不改变选中的实例、时间窗、A/B 或已固定的基线。在同一次下钻中，再次打开最近分析的桶会恢复原页面；未完成的扫描从离开处继续，不从头读取。
+
+追加录制或校时后，若分布区间相对被分析录制流的时钟不变，**Analyze bin** 会按新索引重算，保留原桶、桶内页面和筛选；双区间两侧分别恢复。若校时改变了对应分布区间的相对位置，则退回该区间的实例列表，不沿用旧桶。
 - 在 **Analysis** 内，`Alt+←` 可逐层返回到当前页的上一级，恢复之前的控件焦点。若顶部仍显示从 **Events** 或 **Selection Details** 返回的入口，快捷键优先执行那条跨页返回。
 - 在结果区，用 **All phases** 选等待阶段、**All CPUs** 选要显示的 CPU 活动组，或用 **All subsystems** 选 `sched`、`ftrace` 等事件子系统。可以同时用 **Filter groups…** 搜索组名。例如：选 `sched` 后输入 `wakeup`，只看该子系统中的唤醒事件。结果筛选只过滤已分析出的组，与上方的扫描 CPU 范围不同；对比模式会列出任一侧出现的类别。
 - 想排除只有短调用或短等待的组，用 **Filter…** 旁边的 **Duration** 选择门槛，例如 **≥ 100 µs**。只要组内有一个实例在分析范围内的耗时达到门槛，就保留该组；总耗时、次数和实例列表不变，也不用重新点 **Analyze**。对比时任一侧达到门槛即可；如果只有基线达到，**Show longest** 和 **Instances…** 会先打开基线。
@@ -1322,6 +1326,8 @@ Call, Off-CPU wait phase and CPU execution groups also have a **Distribution** c
 Right-click a non-empty bar, or select it and press `Enter`, to inspect the longest call or wait that starts there, show it on the timeline, or open its raw event. For CPU execution, use the timeline or Events actions. The chart ranks durations within the original analysis range, not the bin; opening details does not rescan the trace, move the timeline or change A/B. Press `Alt+←` to return to the same chart and instance list. / 右击非空柱，或选中后按 `Enter`，可直接检查从该桶开始的最长调用或等待，也可定位时间轴或打开原始事件。CPU 运行段支持后两项。时长按原分析区间计算，不按桶截断；打开详情不会重扫、移动时间轴或改动 A/B，按 `Alt+←` 回到原图和实例列表。
 
 Use **Analyze bin** to see what else happened in that exact interval: function calls, waits, CPU activity and recorded events across the stream's CPUs. **Back to distribution** restores the selected bin and instance row without changing the viewport, A/B markers or pinned baseline. Reopen the most recently analyzed bin in the same drill-down to return to the same page and resume any unfinished scan from where it paused.
+
+After an append or clock change, the bin analysis rebuilds from the new index and restores its page and filters if the distribution range is unchanged relative to the analyzed recording's clock. In a comparison, each side is restored independently. If a clock change alters that relative range, the instance list opens without the old bin.
 
 Press `Alt+←` to go back one level inside **Analysis** and restore focus. If the details header offers a return to another tab, that linked return takes priority.
 
@@ -1577,7 +1583,7 @@ Run `--analysis-layout` on the same fixture to check visible Events and Call Tre
 
 Use `container(root_on_second_cpu=True, args=False)` with `--analysis-filtered-return` to verify jumps from groups and instances when either or both timeline filters hide the result. Check exact row selection, restoration of filters and focus, and explicit reanalysis rather than changing the captured snapshot. / 用分属两个 CPU 的嵌套调用验证临时揭示、原筛选和焦点恢复，以及显式重算前保留分析快照。
 
-用 `--analysis-comparison` 验证双区间总量与归一化差值、标尺色带与区间缩放、仅一侧出现的组、窄窗口下直接点击两侧分布柱、桶内直接切换、准确定位与返回，以及取消查询后保留基线。可用 360 或 10,000 组样本。
+用 `--analysis-comparison` 验证双区间总量与归一化差值、标尺色带与区间缩放、仅一侧出现的组、窄窗口下直接点击两侧分布柱、桶内直接切换、准确定位与返回，以及取消查询后保留基线。可用 360 或 10,000 组样本。`--analysis-comparison=reorder` 还检查追加录制后两侧的桶内页面、原始记录和双向切换。
 
 验证 CPU 运行统计：用 `container(sched=True, sched_only=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity='complete')` 和 `--cpu-activity=complete`。将 `complete` 换成 `mismatch` 或 `lost` 同时更新测试参数，验证不计入切换不符或丢失的区间。`container(sched=True, sched_only=True, dense_wait_pages=1600)` 配合 `--cpu-activity=dense` 检查密集扫描的耗时、UI 心跳和取消，并测量末尾分布柱的首次预览，验证准确的原始行、耗时和缓存复用。
 
@@ -1622,6 +1628,8 @@ The same test times **Distribution** across the large trace and checks a middle 
 生成上述两组样本时去掉 `sched_only=True`，用相同参数检查子系统筛选和双区间对比：`ftrace` 只出现在整流基线，`sched` 出现在两侧。也可用 `--cpu-activity=complete` 和 `--range-analysis=waits` 分别验证 CPU 活动和等待阶段结果筛选。
 
 混合样本用 `--range-overview=complete` / `--range-overview=lost` 验证四项汇总、数据缺口、平移后仍使用原时间范围，以及明细跳转和返回。仅含函数调用的样本用 `--range-overview=calls` 验证不会把缺失的调度事件当作零 CPU 活动；密集调度样本用 `--range-overview=dense` 验证可以提前打开明细、返回后续扫或取消。
+
+用 `container(sched=True, blocked_reason=True, migrate_wait=True, sched_scale=1000, cpu_activity='complete')` 生成混合样本，运行 `--range-overview=reorder` 验证追加录制、全局区间及绑定区间校时、实例重新排序和原始事件跳转，以及替换录制后的清理。该用例也检查有效的桶内页面恢复，以及相对范围变化后的回退。`range-analysis-smoke` 另验证在单项已重算、总览尚未发布时撤销校时，仍能回到原桶、筛选和选中调用。
 
 启用 `-DFG_KERNELSHARK_SMOKE=ON` 后，运行插件构建目录下的 `range-analysis-smoke`（无显示环境可设 `QT_QPA_PLATFORM=offscreen`）。测试逐条核对暂停和续扫的记录次数，检查切换指标时能否恢复筛选、排序及阅读位置，也验证超过 4096 组缓存上限后仍可按需查看完整结果。
 

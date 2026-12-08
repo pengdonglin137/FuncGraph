@@ -2012,6 +2012,178 @@ void verifyComparisonInstanceReading()
     qInfo("PASS distribution peak: disabled while loading, exact shorter-bin rates, cross-side navigation and no repeated scans");
 }
 
+void verifyInterruptedOverviewReorder()
+{
+    using Analysis = fg::RangeAnalysis;
+    using Metric = Analysis::Metric;
+    constexpr Analysis::Interval range{0, 319};
+    constexpr std::array<int64_t, 3> starts{21, 27, 120};
+    std::array<int64_t, starts.size()> identities{};
+    int64_t clockOffset = 0;
+    std::function<void()> onWaitScan;
+    const auto offset = [&](int stream) -> std::optional<int64_t> { return stream == 0 ? std::optional{clockOffset} : std::nullopt; };
+    const auto anchor = [&](int64_t row) -> const kshark_entry * {
+        return row >= 0 && size_t(row) < identities.size() ? reinterpret_cast<const kshark_entry *>(&identities[row]) : nullptr;
+    };
+    const auto originalRow = [&](const kshark_entry *entry) -> int64_t {
+        for (size_t row = 0; row < identities.size(); ++row)
+            if (entry == anchor(row))
+                return row;
+        return -1;
+    };
+    Analysis panel(nullptr, [&](Metric mode, Analysis::Scope scope, std::optional<Analysis::Selection> captured,
+                               int, QString &) -> std::optional<Analysis::Query> {
+        const auto bounds = scope == Analysis::Scope::Selection ? captured->interval : range;
+        if (mode == Metric::CpuActivity)
+            return {};
+        return Analysis::Query{bounds.first, bounds.second, QStringLiteral("Reorder fixture"), false, [&, mode, bounds] {
+            if (mode == Metric::Waits && bounds == range && onWaitScan)
+                QTimer::singleShot(0, &panel, std::exchange(onWaitScan, {}));
+            return Analysis::Scan{{{starts.size(), [&, mode, shift = clockOffset](size_t index) {
+                const auto ts = starts[index] + shift;
+                return Analysis::Sample{mode == Metric::Events ? QStringLiteral("ftrace:funcgraph_entry") : QStringLiteral("root"),
+                    ts, ts + (mode == Metric::Events ? 0 : 1), int64_t(index)};
+            }}}};
+        }};
+    }, [](auto, auto, auto, auto, auto) {}, [](auto) {});
+    panel.setEventCpus(0, {0});
+    panel.resize(900, 600);
+    panel.show();
+    const auto button = [](QWidget &root, const QString &name) {
+        return root.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-") + name);
+    };
+    auto *openCalls = button(panel, QStringLiteral("overview-open-0"));
+    auto *openEvents = button(panel, QStringLiteral("overview-open-3"));
+    auto *browse = button(panel, QStringLiteral("browse"));
+    auto *distribution = button(panel, QStringLiteral("distribution"));
+    auto *analyzeBin = button(panel, QStringLiteral("analyze-event-bin"));
+    auto *bins = panel.findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-distribution-bin"));
+    auto *instances = panel.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+    require(openCalls && openEvents && browse && distribution && analyzeBin && bins && instances, "missing interrupted reorder controls");
+    panel.analyzeViewport(Metric::Overview);
+    waitFor([&] { return openEvents->isEnabled(); }, "the original overview did not finish");
+    openCalls->click();
+    waitFor([&] { return browse->isEnabled(); }, "the original overview did not open call groups");
+    browse->click();
+    distribution->click();
+    waitFor([&] { return bins->count() == 3; }, "the original overview did not fill both bins");
+    bins->setCurrentIndex(1);
+    waitFor([&] { return instances->isEnabled() && instances->rowCount() == 2; }, "the first bin did not show both calls");
+    instances->selectRow(1);
+    const auto selected = instances->item(1, 0)->data(Qt::UserRole + 1);
+    const auto bin = bins->currentData();
+    analyzeBin->click();
+    auto *binPanel = panel.findChild<QWidget *>(QStringLiteral("funcgraph-analysis-event-bin-overview"));
+    require(binPanel && binPanel->isVisible(), "the original bin overview did not open");
+    auto *binEvents = button(*binPanel, QStringLiteral("overview-open-3"));
+    auto *returnToDistribution = button(*binPanel, QStringLiteral("back-to-distribution"));
+    auto *binFilter = binPanel->findChild<QLineEdit *>(QStringLiteral("funcgraph-analysis-filter"));
+    require(binEvents && returnToDistribution && binFilter, "missing interrupted bin controls");
+    waitFor([&] { return binEvents->isEnabled(); }, "the first bin did not scan events");
+    binEvents->click();
+    waitFor([&] { return binFilter->isVisible() && binFilter->isEnabled(); }, "the first bin's groups did not finish");
+    binFilter->setText(QStringLiteral("funcgraph_entry"));
+
+    const auto calibrate = [&](int64_t nextOffset) {
+        require(panel.prepareReorder(offset, anchor), "the overview did not capture its reading state");
+        clockOffset = nextOffset;
+        panel.restoreReorder(offset, originalRow);
+    };
+    bool interrupted = false;
+    onWaitScan = [&] {
+        require(openCalls->isEnabled() && !openEvents->isEnabled() && !binPanel->isVisible(),
+                "the test did not interrupt between the call scan and overview publication");
+        interrupted = true;
+        calibrate(0);
+    };
+    calibrate(11);
+    waitFor([&] { return interrupted && binPanel->isVisible() && binFilter->isVisible() && binFilter->isEnabled(); },
+            "undoing an offset during an unpublished recount lost the original bin page");
+    require(binFilter->text() == QStringLiteral("funcgraph_entry"), "an interrupted recount lost the bin filter");
+    returnToDistribution->click();
+    waitFor([&] { return instances->isVisible() && instances->isEnabled(); }, "could not return to the restored distribution");
+    require(bins->currentData() == bin && instances->currentRow() == 1 && instances->item(1, 0)->data(Qt::UserRole + 1) == selected,
+            "an interrupted recount lost the original bucket or selected call");
+    qInfo("PASS interrupted overview reorder: restored the original bin, filter and exact call after undoing an unpublished calibration");
+}
+
+void verifyOverviewGroupPositionAfterReorder()
+{
+    using Analysis = fg::RangeAnalysis;
+    using Metric = Analysis::Metric;
+    constexpr Analysis::Interval range{50, 500};
+    constexpr size_t groupCount = 4500, missingGroup = 300, selectedGroup = 465;
+    constexpr int64_t selectedRow = selectedGroup;
+    int64_t clockOffset = 0, locatedRow = -1;
+    const auto name = [](size_t index) { return QStringLiteral("function %1").arg(index, 4, 10, QLatin1Char('0')); };
+    const auto *selectedEntry = reinterpret_cast<const kshark_entry *>(&clockOffset);
+    Analysis panel(nullptr, [&](Metric mode, Analysis::Scope scope, std::optional<Analysis::Selection> captured,
+                               int, QString &) -> std::optional<Analysis::Query> {
+        const auto bounds = scope == Analysis::Scope::Selection ? captured->interval : range;
+        if (mode != Metric::Calls && mode != Metric::Events)
+            return {};
+        return Analysis::Query{bounds.first, bounds.second, QStringLiteral("Large overview fixture"), false, [&, mode] {
+            const auto count = mode == Metric::Calls ? groupCount : size_t{1};
+            return Analysis::Scan{{{count, [&, mode, shift = clockOffset](size_t index) {
+                const int64_t ts = (index == missingGroup ? 60 : 200) + shift;
+                return Analysis::Sample{mode == Metric::Calls ? name(index) : QStringLiteral("ftrace:funcgraph_entry"),
+                    ts, ts + (mode == Metric::Calls ? 10 : 0), int64_t(index)};
+            }}}};
+        }};
+    }, [&](auto, int64_t row, auto, auto, auto) { locatedRow = row; }, [](auto) {});
+    panel.setEventCpus(0, {0});
+    panel.resize(900, 600);
+    panel.show();
+    const auto button = [&](const QString &name) { return panel.findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-") + name); };
+    auto *openCalls = button(QStringLiteral("overview-open-0"));
+    auto *openEvents = button(QStringLiteral("overview-open-3"));
+    auto *browse = button(QStringLiteral("browse"));
+    auto *next = button(QStringLiteral("next-groups"));
+    auto *previous = button(QStringLiteral("previous-groups"));
+    auto *back = button(QStringLiteral("back-to-groups"));
+    auto *table = panel.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-results"));
+    auto *instances = panel.findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+    auto *locate = panel.findChild<QToolButton *>(QStringLiteral("funcgraph-analysis-instance-locate"));
+    auto *page = panel.findChild<QLabel *>(QStringLiteral("funcgraph-analysis-group-page-status"));
+    require(openCalls && openEvents && browse && next && previous && back && table && instances && locate && page, "missing overview paging controls");
+    const auto atPage = [&](const QString &label) { return table->isVisible() && table->isEnabled() && page->text() == label; };
+    const auto originalInstance = [&] {
+        return instances->isVisible() && instances->isEnabled() && locate->isEnabled() && instances->rowCount() == 1 &&
+            instances->currentRow() == 0 && instances->item(0, 0)->data(Qt::UserRole + 1).toLongLong() == selectedRow;
+    };
+    panel.analyzeViewport(Metric::Overview);
+    waitFor([&] { return openEvents->isEnabled(); }, "the large overview did not finish");
+    openCalls->click();
+    waitFor([&] { return atPage(QStringLiteral("1–300 of 4500")); }, "the oversized call summary did not open its first group page");
+    next->click();
+    waitFor([&] { return atPage(QStringLiteral("301–600 of 4500")); }, "the original second call page did not open");
+    require(table->item(0, 0)->text() == name(missingGroup) && table->item(165, 0)->text() == name(selectedGroup),
+            "the original group order did not put the selected call on the expected page");
+    table->selectRow(165);
+    browse->click();
+    waitFor([&] { return instances->isVisible() && locate->isEnabled(); }, "could not open the original call instance");
+    instances->selectRow(0);
+    require(originalInstance(), "the original call did not have its exact instance selected");
+
+    const auto offset = [&](int stream) -> std::optional<int64_t> { return stream == 0 ? std::optional{clockOffset} : std::nullopt; };
+    require(panel.prepareReorder(offset, [=](int64_t row) { return row == selectedRow ? selectedEntry : nullptr; }),
+            "the paged overview did not capture its reading state");
+    clockOffset = -40;
+    panel.restoreReorder(offset, [=](const kshark_entry *entry) { return entry == selectedEntry ? selectedRow : -1; });
+    waitFor(originalInstance, "the group page lost its selected instance after the original page boundary disappeared");
+    locate->click();
+    require(locatedRow == selectedRow, "the restored call linked to the wrong original record");
+    back->click();
+    require(atPage(QStringLiteral("301–600 of 4499")) && table->currentRow() == 164 && table->item(0, 0)->text() == name(missingGroup + 1),
+            "the selected group did not return to its new page and correct rank");
+    previous->click();
+    waitFor([&] { return atPage(QStringLiteral("1–300 of 4499")); }, "the rebuilt page did not link back to its predecessor");
+    next->click();
+    waitFor([&] { return atPage(QStringLiteral("301–600 of 4499")); }, "could not revisit the rebuilt page");
+    require(table->item(0, 0)->text() == name(missingGroup + 1), "revisiting the rebuilt page skipped a group");
+    qInfo("PASS oversized overview reorder: selected group and original instance after its page boundary disappeared");
+}
+
 }
 
 int main(int argc, char **argv)
@@ -2203,4 +2375,6 @@ int main(int argc, char **argv)
     qInfo("PASS interval start distributions: Calls, Waits and CPU activity, clipped ranges, exact bin boundaries and cached revisit");
     qInfo("PASS interval instance pages: Calls, Waits and CPU activity, clipped ranks, eviction, cached revisit and bin scope");
     verifyComparisonInstanceReading();
+    verifyInterruptedOverviewReorder();
+    verifyOverviewGroupPositionAfterReorder();
 }

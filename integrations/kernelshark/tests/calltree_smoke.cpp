@@ -17506,7 +17506,7 @@ void verifyAnalysisInstancePages(KsMainWindow &window)
           data->size() / 2, pageTime);
 }
 
-void verifyAnalysisComparison(KsMainWindow &window)
+void verifyAnalysisComparison(KsMainWindow &window, [[maybe_unused]] const QString &appendPath)
 {
     const auto *data = window.traceDataStore();
     auto **rows = data->rows();
@@ -17804,6 +17804,50 @@ void verifyAnalysisComparison(KsMainWindow &window)
     require(currentOverview.page->isVisible() && currentOverview.events->isEnabled() && side->currentText() == QStringLiteral("Current") &&
             range() == resized && markerRows() == selectedMarkers, "Current bin lost its overview or moved the trace");
     require(currentOverview.page->isAncestorOf(QApplication::focusWidget()), "peer jump did not focus the restored bin page");
+#ifdef KS_HAS_TRACE_APPEND_NOTIFICATION
+    if (!appendPath.isEmpty()) {
+        const auto *currentCallRecord = rows[currentCall];
+        const auto openGroups = [&](const BinOverviewControls &controls) {
+            controls.events->click();
+            auto *groups = controls.page->findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-results"));
+            waitFor([&] { return groups->isVisible() && groups->isEnabled() && groups->rowCount(); }, "could not open comparison bin groups");
+            return groups;
+        };
+        QTest::mouseClick(currentOverview.peer, Qt::LeftButton);
+        auto *baselineGroups = openGroups(baselineOverview);
+        baselineGroups->selectRow(0);
+        const auto *baselineRecord = data->rows()[baselineGroups->item(0, 0)->data(Qt::UserRole + 1).toLongLong()];
+        QTest::mouseClick(baselineOverview.peer, Qt::LeftButton);
+        auto *currentGroups = openGroups(currentOverview);
+        currentGroups->selectRow(0);
+        const auto *currentRecord = data->rows()[currentGroups->item(0, 0)->data(Qt::UserRole + 1).toLongLong()];
+        QTemporaryDir recordings;
+        const auto appended = recordings.filePath(QStringLiteral("comparison-append.dat"));
+        require(recordings.isValid() && QFile::copy(appendPath, appended), "could not prepare comparison append recording");
+        const auto originalSize = data->size();
+        const auto exact = [&](QTableWidget *groups, const kshark_entry *record) {
+            return groups->isVisible() && groups->isEnabled() && groups->currentRow() == 0 && groups->item(0, 0) &&
+                groups->item(0, 0)->data(Qt::UserRole + 1).toLongLong() == data->rowOf(record);
+        };
+        window.appendDataFile(appended);
+        require(data->size() == 2 * originalSize, "could not append to the comparison recording");
+        waitFor([&] { return exact(currentGroups, currentRecord) && currentOverview.peer->isVisible(); },
+                "append did not reopen the current bin or retain the baseline bin");
+        QTest::mouseClick(currentOverview.peer, Qt::LeftButton);
+        waitFor([&] { return exact(baselineGroups, baselineRecord) && baselineOverview.peer->isVisible(); },
+                "could not rebuild the baseline bin after an append");
+        QTest::mouseClick(baselineOverview.peer, Qt::LeftButton);
+        waitFor([&] { return exact(currentGroups, currentRecord); }, "could not return to the rebuilt current bin");
+        currentOverview.back->click();
+        waitFor([&] { return instances->isVisible() && locate->isEnabled() && instances->rowCount() == 1; },
+                "returning from the rebuilt bin did not restore the current distribution");
+        require(side->currentText() == QStringLiteral("Current") &&
+                instances->item(0, 0)->data(Qt::UserRole + 1).toLongLong() == data->rowOf(currentCallRecord),
+                "the rebuilt comparison distribution pointed to a different instance");
+        qInfo("PASS comparison bin reorder: append, exact nested groups, two-way peer navigation and original distribution");
+        return;
+    }
+#endif
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Left, Qt::AltModifier);
     require(instances->isVisible(), "keyboard return after a peer jump did not show the distribution");
     require(analyzeBin->hasFocus(), "keyboard return after a peer jump did not focus Analyze bin");
@@ -17836,7 +17880,7 @@ void verifyAnalysisComparison(KsMainWindow &window)
     qInfo("PASS analysis comparison: range guides and zoom, clickable rate lanes, direct bin switches, preserved A/B and exact drill-down");
 }
 
-void verifyRangeOverview(KsMainWindow &window, const QString &mode)
+void verifyRangeOverview(KsMainWindow &window, const QString &mode, [[maybe_unused]] const QString &path)
 {
     const auto *data = window.traceDataStore();
     auto **rows = data->rows();
@@ -17870,6 +17914,201 @@ void verifyRangeOverview(KsMainWindow &window, const QString &mode)
             !table->isVisible() && zoom->isEnabled() && run->text() == QStringLiteral("Cancel"), "overview did not capture the visible range");
     const auto body = [&](int index) { return overview->findChild<QLabel *>(QStringLiteral("funcgraph-analysis-overview-result-%1").arg(index)); };
     const auto open = [&](int index) { return overview->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-overview-open-%1").arg(index)); };
+#if defined(KS_HAS_TRACE_APPEND_NOTIFICATION) && defined(KS_HAS_ROW_REORDER_NOTIFICATION) && defined(KS_HAS_CLOCK_BOUND_EVENTS_RANGE)
+    if (mode == QStringLiteral("reorder")) {
+        const auto allReady = [&] {
+            return overview->isVisible() && open(0)->isEnabled() && open(1)->isEnabled() && open(2)->isEnabled() && open(3)->isEnabled();
+        };
+        const auto summaries = [&] { return std::array{body(0)->text(), body(1)->text(), body(2)->text(), body(3)->text()}; };
+        const auto originalSize = data->size();
+        const auto primary = rows[0]->stream_id;
+        const auto span = last - first;
+        auto *store = const_cast<KsDataStore *>(data);
+        auto *viewer = window.viewPtr();
+        auto *analysis = window.findChild<QWidget *>(QStringLiteral("funcgraph-range-analysis"));
+        auto *browseRange = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse-range"));
+        auto *detailsBack = window.findChild<QToolButton *>(QStringLiteral("trace-details-return"));
+        require(browseRange && detailsBack, "missing overview Events range or return action");
+        waitFor(allReady, "expected a mixed recording with all four overview metrics");
+        const auto fixedTitle = summary->text();
+        const auto fixedSummaries = summaries();
+        showRange(graph, last - span / 4, last);
+        window.showTraceDetailsTab(viewer);
+        QTemporaryDir recordings;
+        const auto appended = recordings.filePath(QStringLiteral("other.dat"));
+        require(recordings.isValid() && QFile::copy(path, appended), "could not prepare overview append recording");
+        window.appendDataFile(appended);
+        require(data->size() == 2 * originalSize && viewer->isVisible(), "append changed the active details tab");
+        window.showTraceDetailsTab(analysis);
+        waitFor(allReady, "appending a stream discarded the captured overview");
+        require(summary->text() == fixedTitle && summaries() == fixedSummaries, "append changed the captured overview range or metrics");
+        const auto other = std::find_if(data->rows(), data->rows() + data->size(),
+            [primary](const kshark_entry *event) { return event->stream_id != primary; });
+        require(other != data->rows() + data->size(), "missing appended overview stream");
+        const auto secondary = (*other)->stream_id;
+        store->setClockOffset(primary, 2 * span);
+        waitFor([&] { return overview->isVisible() && run->text() == QStringLiteral("Analyze") &&
+            body(3)->text().startsWith(QStringLiteral("No matching records")); }, "fixed overview did not recount after its stream moved away");
+        require(summary->text() == fixedTitle && !open(0)->isEnabled() && !open(3)->isEnabled(),
+                "the global overview followed a recording clock or retained obsolete groups");
+        store->setClockOffset(primary, 0);
+        waitFor(allReady, "fixed overview did not repopulate at the original offset");
+        browseRange->click();
+        const auto fixedFilter = viewer->capturedTimeFilter();
+        require(fixedFilter && !fixedFilter->clock && detailsBack->isVisible(), "the fixed overview was bound to a stream");
+        detailsBack->click();
+
+        auto *browse = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-browse"));
+        auto *backToGroups = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-back-to-groups"));
+        auto *filter = analysis->findChild<QLineEdit *>(QStringLiteral("funcgraph-analysis-filter"));
+        auto *instances = analysis->findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-instances"));
+        auto *instanceLocate = analysis->findChild<QToolButton *>(QStringLiteral("funcgraph-analysis-instance-locate"));
+        auto *distribution = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-distribution"));
+        auto *bins = analysis->findChild<QComboBox *>(QStringLiteral("funcgraph-analysis-distribution-bin"));
+        auto *analyzeBin = analysis->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-analyze-event-bin"));
+        require(browse && backToGroups && filter && instances && instanceLocate && distribution && bins && analyzeBin,
+                "missing overview event drill-down controls");
+        const auto openInstances = [&](const QString &group) {
+            open(3)->click();
+            waitFor([&] { return table->rowCount() > 0 && table->isEnabled(); }, "could not open the captured event groups");
+            const auto matches = table->findItems(group, Qt::MatchExactly);
+            require(matches.size() == 1, "could not find the requested overview event group");
+            table->selectRow(matches.front()->row());
+            browse->click();
+            waitFor([&] { return instances->rowCount() > 1 && instanceLocate->isEnabled(); }, "could not open overview event instances");
+        };
+        const auto selectInstance = [&](int index) {
+            instances->selectRow(index);
+            return data->rows()[instances->item(index, 0)->data(Qt::UserRole + 1).toLongLong()];
+        };
+        const auto atInstance = [&](int index, const kshark_entry *event) {
+            return instances->isVisible() && instanceLocate->isEnabled() && instances->currentRow() == index &&
+                instances->item(index, 0)->data(Qt::UserRole + 1).toLongLong() == data->rowOf(event);
+        };
+        const auto openFirstBin = [&] {
+            distribution->click();
+            waitFor([&] { return bins->count() > 1; }, "overview group did not build a distribution");
+            bins->setCurrentIndex(1);
+            waitFor([&] { return instanceLocate->isEnabled() && analyzeBin->isEnabled(); }, "overview group did not open a bin");
+            analyzeBin->click();
+            auto *page = analysis->findChild<QWidget *>(QStringLiteral("funcgraph-analysis-event-bin-overview"));
+            require(page && page->isVisible(), "the bin overview did not open");
+            return page;
+        };
+        openInstances(QStringLiteral("ftrace:funcgraph_entry"));
+        const auto *precedingCall = selectInstance(0);
+        const auto *selectedCall = selectInstance(1);
+        const auto leaveRange = fixedFilter->range.first - precedingCall->ts - 1;
+        require(selectedCall->ts + leaveRange >= fixedFilter->range.first, "the fixture cannot shift only the preceding event out of range");
+        auto *fixedBinPage = openFirstBin();
+        require(instances->currentRow() >= 0 && instances->item(instances->currentRow(), 0)->data(Qt::UserRole + 1).toLongLong() ==
+                data->rowOf(selectedCall), "opening the fixed bin did not keep the selected call");
+        store->setClockOffset(primary, leaveRange);
+        waitFor([&] { return atInstance(0, selectedCall); }, "fixed overview did not re-rank the selected event when its predecessor left the range");
+        require(!fixedBinPage->isVisible() && bins->currentData().toInt() == -1, "a bin survived a change to its relative scope");
+        backToGroups->click();
+        back->click();
+        require(allReady() && summary->text() == fixedTitle && body(3)->text() != fixedSummaries[3],
+                "the fixed time range did not publish refreshed event counts");
+        store->setClockOffset(primary, 0);
+        waitFor(allReady, "could not reset the clock for the bound overview");
+
+        showRange(graph, first - span / 2, last + span / 2);
+        const QPoint start(xAt(graph, first - span / 4), graph->taskExtensionRect().top() + 6);
+        const QPoint end(xAt(graph, last + span / 4), start.y());
+        QMouseEvent press(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+        QMouseEvent move(QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+        QApplication::sendEvent(graph, &press);
+        QApplication::sendEvent(graph, &move);
+        QApplication::sendEvent(graph, &release);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        auto *calls = menu ? sliceMenuAction(menu, QStringLiteral("Analyze function calls")) : nullptr;
+        require(calls && calls->isEnabled(), "could not select an overview range on the task track");
+        chooseSliceAction(menu, calls);
+        metric->setCurrentText(QStringLiteral("Range overview"));
+        run->click();
+        waitFor(allReady, "bound overview did not finish");
+        const auto boundTitle = summary->text();
+        const auto boundSummaries = summaries();
+        browseRange->click();
+        const auto initial = viewer->capturedTimeFilter();
+        require(initial && initial->clock && initial->clock->stream == primary && detailsBack->isVisible(),
+                "overview did not preserve the selection's clock source or return path");
+        detailsBack->click();
+        open(0)->click();
+        waitFor([&] { return table->rowCount() > 0 && table->isEnabled(); }, "could not open the captured call groups");
+        filter->setText(QStringLiteral("=root"));
+        waitFor([&] { return table->rowCount() == 1 && table->isEnabled(); }, "could not filter the captured call groups");
+        back->click();
+        openInstances(QStringLiteral("sched:sched_switch"));
+        const auto *selectedEvent = selectInstance(1);
+        const auto expectInstances = [&] { return atInstance(1, selectedEvent); };
+        store->setClockOffset(secondary, -4 * span);
+        waitFor(expectInstances, "an unrelated clock offset lost the overview instance selection");
+        store->setClockOffset(primary, 3 * span);
+        store->setClockOffset(primary, 4 * span);
+        waitFor(expectInstances, "consecutive bound clock offsets lost the overview instance selection");
+        openAnalysisEvent(instanceLocate);
+        require(viewer->isVisible() && viewer->readingPosition().selected == selectedEvent && detailsBack->isVisible(),
+                "the rebuilt overview instance no longer links to the original event or offers a return");
+        detailsBack->click();
+        require(expectInstances(), "returning from Events lost the rebuilt overview instance");
+        auto *binPage = openFirstBin();
+        auto *binEvents = binPage->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-overview-open-3"));
+        auto *binTitle = binPage->findChild<QLabel *>(QStringLiteral("funcgraph-analysis-event-bin-title"));
+        auto *binGroups = binPage->findChild<QTableWidget *>(QStringLiteral("funcgraph-analysis-results"));
+        auto *binFilter = binPage->findChild<QLineEdit *>(QStringLiteral("funcgraph-analysis-filter"));
+        auto *binLocate = binPage->findChild<QToolButton *>(QStringLiteral("funcgraph-analysis-locate"));
+        auto *backToDistribution = binPage->findChild<QPushButton *>(QStringLiteral("funcgraph-analysis-back-to-distribution"));
+        require(binEvents && binTitle && binGroups && binFilter && binLocate && backToDistribution, "missing nested overview controls");
+        waitFor([&] { return binEvents->isEnabled(); }, "bin overview did not scan events");
+        binEvents->click();
+        waitFor([&] { return binGroups->isVisible() && binGroups->isEnabled() && binGroups->rowCount(); }, "bin groups did not load");
+        binFilter->setText(QStringLiteral("sched_switch"));
+        waitFor([&] { return binGroups->isEnabled() && binGroups->rowCount() == 1; }, "could not filter the bin's event types");
+        binGroups->selectRow(0);
+        const auto *binEvent = data->rows()[binGroups->item(0, 0)->data(Qt::UserRole + 1).toLongLong()];
+        const auto binNumber = bins->currentData();
+        const auto titleBeforeBinShift = binTitle->text();
+        const auto binRestored = [&] {
+            return binPage->isVisible() && binGroups->isVisible() && binGroups->isEnabled() && binGroups->rowCount() == 1 &&
+                binGroups->currentRow() == 0 && binFilter->text() == QStringLiteral("sched_switch") && binLocate->isEnabled() &&
+                binGroups->item(0, 0)->data(Qt::UserRole + 1).toLongLong() == data->rowOf(binEvent);
+        };
+        store->setClockOffset(secondary, -5 * span);
+        waitFor(binRestored, "an unrelated clock offset lost the open bin analysis or its selected group");
+        require(binTitle->text() == titleBeforeBinShift, "the bin followed an unrelated recording clock");
+        store->setClockOffset(primary, 5 * span);
+        waitFor(binRestored, "the bound bin analysis or its selected group did not survive calibration");
+        require(binTitle->text() != titleBeforeBinShift, "the bin did not follow its recording clock");
+        openAnalysisEvent(binLocate);
+        require(viewer->readingPosition().selected == binEvent && detailsBack->isVisible(), "the restored bin linked to the wrong original event");
+        detailsBack->click();
+        require(binRestored(), "return from Events did not reopen the restored bin page");
+        backToDistribution->click();
+        require(instances->isVisible() && bins->currentData() == binNumber, "return from the restored bin lost the parent distribution");
+        backToGroups->click();
+        require(back->isVisible(), "could not return from overview instances to groups");
+        back->click();
+        require(allReady() && summary->text() != boundTitle && summaries() == boundSummaries,
+                "returning to the bound overview lost its rebuilt summaries");
+        browseRange->click();
+        const auto shifted = viewer->capturedTimeFilter();
+        require(shifted && shifted->clock && shifted->clock->stream == primary && shifted->range ==
+            qMakePair(initial->range.first + 5 * span, initial->range.second + 5 * span),
+            "the bound overview range did not follow only its own stream");
+        window.showTraceDetailsTab(analysis);
+        open(0)->click();
+        waitFor([&] { return table->rowCount() == 1 && table->isEnabled(); }, "could not reopen the filtered call group");
+        require(filter->text() == QStringLiteral("=root"), "rebuilding overview lost another metric's filter");
+        window.loadDataFile(appended);
+        require(data->size() == originalSize && table->rowCount() == 0 && !back->isVisible() && !zoom->isEnabled(),
+                "replacement retained the old overview or its drill-down");
+        qInfo("PASS range overview reorder: captured global and stream clocks, four metrics, bin drill-down, original events and replacement");
+        return;
+    }
+#endif
     if (dense) {
         int beats = 0;
         QTimer heartbeat;
@@ -37875,8 +38114,8 @@ done
             window.close();
             return;
         }
-        if (option == QStringLiteral("--analysis-comparison")) {
-            verifyAnalysisComparison(window);
+        if (option == QStringLiteral("--analysis-comparison") || option == QStringLiteral("--analysis-comparison=reorder")) {
+            verifyAnalysisComparison(window, option.endsWith(QStringLiteral("=reorder")) ? QString::fromLocal8Bit(argv[2]) : QString());
             window.close();
             return;
         }
@@ -37913,7 +38152,7 @@ done
             return;
         }
         if (option.startsWith(QStringLiteral("--range-overview="))) {
-            verifyRangeOverview(window, option.section(QLatin1Char('='), 1));
+            verifyRangeOverview(window, option.section(QLatin1Char('='), 1), QString::fromLocal8Bit(argv[2]));
             window.close();
             return;
         }
