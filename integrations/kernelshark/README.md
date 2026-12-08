@@ -757,6 +757,12 @@ In the **Events** table, select a supported event and press `Enter` or click **I
 
 索引重建期间从 **Events** 点 **Inspect**，再次重排后仍会检查原始事件，并保留 **Back to Events**。如果在检查完成前改选其他事件，旧请求不会再打开。 / **Inspect** requests made from **Events** while indexing survive another reorder and keep **Back to Events**. Selecting a different event before the inspection finishes cancels the earlier request.
 
+从 **Call Tree** 点 **Inspect** 后，如果时间轴还在索引，追加记录或调整时钟偏移仍会打开原来的调用入口或返回事件，并保留 **Back to Call Tree**。改选事件或切走页签会取消尚未完成的检查。 / **Inspect** from **Call Tree** keeps the original call entry or return and **Back to Call Tree** when a recording is appended or a clock offset changes during timeline indexing. Selecting a different event or leaving the Call Tree tab cancels the pending inspection.
+
+追加记录或调整时钟偏移后，**Call Tree** 按原始事件恢复仍在当前查询范围内的分页位置和 **Earlier** 历史，并保留已缓存页面的聚焦分支、展开项、选中调用及滚动位置。重建期间的新选择优先；打开另一份记录会清除这一阅读状态。 / After appending a recording or changing a clock offset, **Call Tree** keeps the current page and **Earlier** history for anchors still in the current range. It restores the focused branch, expanded items, selected call, and scroll position on cached pages by original event. A newer event selection takes precedence; replacing the recording clears this reading state.
+
+唤醒跳转和返回需要等待目标任务索引时，追加记录或调整时钟偏移不会丢掉目标原始事件、已查看的唤醒请求和返回路径。改选事件、切走页签或收起详情会取消待处理跳转；切回来也不会再触发。 / Appending a recording or changing a clock offset preserves pending wake jumps and returns, including the original event, the wake request being viewed, and the return path. Selecting a different event, switching away from Selection Details, or collapsing the panel cancels the pending navigation. Switching back does not restart it.
+
 从 **Call Stack** 或 **Call Graph** 跳转后，即使追加记录或调整时钟偏移，**Back to previous call** 仍能逐步返回原调用、原始入口或返回事件，以及所读页签和页码。打开另一份记录会清除这条路径。 / After following a Call Stack or Call Graph link, **Back to previous call** still restores the original invocation, entry or return event, and reading tab and page after append or a clock offset. Replacing the recording clears this path.
 
 首次展开任务时分批建立索引。切回任务会恢复该任务的 CPU、深度、时间轴纵向位置、上次检查的函数或等待段，以及当时打开的详情子页。**Call Stack** 也会回到上次的页码和滚动位置，打开时才加载。不会改动水平时间范围、原始事件选中行、A/B 标记或详情面板的开合。调用和等待索引最多缓存三个非当前任务，估算上限 64 MiB；索引被淘汰后返回该任务，查看状态仍会在重新索引后恢复。切换任务时还会复用同一记录中已验证的调度切换 PID，避免重复读取无关切换；缓存满后仍会读取后续事件。重载记录会清空这些状态。
@@ -1418,7 +1424,7 @@ When the range spans multiple pages, **Later** and **Earlier** browse it without
 
 焦点在 **Call Tree** 列表时，`Alt+Page Up` / `Alt+Page Down` 切换记录页，新页就绪后焦点仍在列表。普通 `Page Up` / `Page Down` 只在当前页翻屏。 / With focus in the call list, `Alt+Page Up` / `Alt+Page Down` switches recording pages and keeps focus in the list. Unmodified page keys browse the current page.
 
-手动翻到其他页后，点列表右下角的 **Return to selected call**，可直接回到选中调用所在的页并定位到该行。它保留 Events 原始行、A/B 和时间窗。 / After browsing away from a selected call, **Return to selected call** reopens its page and reveals the call without changing the Events row, markers, or time window.
+手动翻到其他页后，点列表右下角的 **Return to selected call**，可直接回到选中调用所在的页并定位到该行。追加记录或调整时钟偏移后，只要原目标仍在查询范围内，返回链接仍可用；改选事件后不再返回旧调用。返回不会改变 Events 原始行、A/B 或时间窗。 / After browsing away from a selected call, **Return to selected call** reopens its page and reveals the call without changing the Events row, markers, or time window. The link survives append and clock offsets if the original target is still in range, and new event selections replace the old target.
 
 Within the same recording, range and scope, revisiting a recent page restores that page's scroll position, expanded calls and focused branch. New pages start at the top. Selecting a different event still follows that event.
 

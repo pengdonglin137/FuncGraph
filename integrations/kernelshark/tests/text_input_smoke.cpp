@@ -1487,7 +1487,8 @@ done
     auto *later = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-tree-later"));
     auto *page = window.findChild<QLabel *>(QStringLiteral("funcgraph-call-tree-page"));
     require(earlier && later && page, "missing Call Tree page controls");
-    const auto verifyTailPage = [&](int first, int count, const QString &label, bool hasEarlier, bool hasLater) {
+    const auto verifyTailPage = [&](int first, int count, const QString &label, bool hasEarlier, bool hasLater,
+                                    const kshark_entry *selectedEvent = nullptr) {
         waitFor([&] {
             return tailTree->isEnabled() && tailTree->topLevelItemCount() == count && page->text() == label &&
                 tailTree->topLevelItem(0)->data(0, Qt::UserRole).toLongLong() == first;
@@ -1498,7 +1499,8 @@ done
                     !item->data(0, Qt::UserRole + 1).isValid(), "paging lost a leaf identity or invented a return event");
         }
         require(earlier->isEnabled() == hasEarlier && later->isEnabled() == hasLater &&
-                std::make_pair(pagedHisto->min, pagedHisto->max) == pagedRange && viewer->originalSelectedRow() == originalRow &&
+                std::make_pair(pagedHisto->min, pagedHisto->max) == pagedRange &&
+                viewer->originalSelectedRow() == (selectedEvent ? store->rowOf(selectedEvent) : originalRow) &&
                 window.traceMarkers()->markerAPos() < 0 && window.traceMarkers()->markerBPos() < 0,
                 "paging changed the viewport, selection, or marker state, or offered the wrong continuation");
     };
@@ -1513,6 +1515,89 @@ done
     earlier->click();
     verifyTailPage(0, 5000, QStringLiteral("Page 1"), false, true);
     qInfo("PASS Call Tree pages through all folded leaves in an event-free viewport, without skips or duplicates");
+
+    auto *pageScroll = tailTree->verticalScrollBar();
+    const auto topPageEvent = [&]() -> const kshark_entry * {
+        const auto *item = tailTree->itemAt(QPoint(4, 1));
+        const auto row = item ? item->data(0, Qt::UserRole).toLongLong() : -1;
+        return row >= 0 && row < store->size() ? store->rows()[row] : nullptr;
+    };
+    const auto *pageFirst = store->rows()[0];
+    const auto *pageSecond = store->rows()[5000];
+    const auto *pageThird = store->rows()[10000];
+    pageScroll->setValue(25);
+    const auto *firstPageTop = topPageEvent();
+    later->click();
+    verifyTailPage(5000, 5000, QStringLiteral("Page 2"), true, true);
+    pageScroll->setValue(45);
+    const auto *secondPageTop = topPageEvent();
+    require(firstPageTop && secondPageTop && firstPageTop != pageFirst && secondPageTop != pageSecond,
+            "both Call Tree pages must be scrolled away from their first entry");
+    const auto pagePeer = sample(directory, "paged tree clock peer.txt",
+        "  45.000000 | 0) peer-179 | ...1. | 1.000 us |  page_peer();\n");
+    window.appendDataFile(pagePeer);
+    require(store->rowOf(pageSecond) != 5000, "appending a stream did not relocate the second page's first event");
+    mutableStore->setClockOffset(1, 3000000000);
+    mutableStore->setClockOffset(1, 0);
+    verifyTailPage(store->rowOf(pageSecond), 5000, QStringLiteral("Page 2"), true, true);
+    require(topPageEvent() == secondPageTop, "reordering kept the second page but lost its scrolled reading position");
+    earlier->click();
+    verifyTailPage(store->rowOf(pageFirst), 5000, QStringLiteral("Page 1"), false, true);
+    require(topPageEvent() == firstPageTop, "Earlier did not restore the first page's saved reading position after reordering");
+    later->click();
+    verifyTailPage(store->rowOf(pageSecond), 5000, QStringLiteral("Page 2"), true, true);
+    require(topPageEvent() == secondPageTop, "Later did not restore the second page's saved reading position after reordering");
+    later->click();
+    require(!later->isEnabled() && page->text() == QStringLiteral("Page 2"),
+            "the clock offset must arrive after requesting, but before showing, the third page");
+    mutableStore->setClockOffset(1, 3000000000);
+    verifyTailPage(store->rowOf(pageThird), 5, QStringLiteral("Page 3 (end)"), true, false);
+    earlier->click();
+    verifyTailPage(store->rowOf(pageSecond), 5000, QStringLiteral("Page 2"), true, true);
+    require(topPageEvent() == secondPageTop, "reordering while paging lost the previous page's reading position");
+    qInfo("PASS Call Tree keeps the later page, exact continuation and both scroll anchors across append and clock offsets");
+
+    auto *returnPagedCall = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-tree-return-selection"));
+    require(returnPagedCall, "missing Call Tree page return button");
+    const auto canReturnToPagedCall = [&] {
+        return returnPagedCall->isVisible() && returnPagedCall->text() == QStringLiteral("Return to selected call");
+    };
+    const auto *selectedPagedCall = store->rows()[store->rowOf(pageSecond) + 700];
+    const auto treeSelectedEvent = [&](const kshark_entry *event) {
+        const auto *item = tailTree->currentItem();
+        return item && item->isSelected() && item->data(0, Qt::UserRole).toLongLong() == store->rowOf(event);
+    };
+    window.selectTraceRow(store->rowOf(selectedPagedCall));
+    waitFor([&] { return treeSelectedEvent(selectedPagedCall); }, "could not select the original call on Page 2");
+    pageScroll->setValue(45);
+    earlier->click();
+    verifyTailPage(store->rowOf(pageFirst), 5000, QStringLiteral("Page 1"), false, true, selectedPagedCall);
+    waitFor(canReturnToPagedCall, "could not establish a return to the selected call on Page 2");
+    const auto selectedBeforeOffset = store->rowOf(selectedPagedCall);
+    mutableStore->setClockOffset(1, 0);
+    require(store->rowOf(selectedPagedCall) != selectedBeforeOffset, "clock offset did not move the saved selected call");
+    window.appendDataFile(pagePeer);
+    verifyTailPage(store->rowOf(pageFirst), 5000, QStringLiteral("Page 1"), false, true, selectedPagedCall);
+    waitFor(canReturnToPagedCall, "clock offset or append removed Return to selected call");
+    returnPagedCall->click();
+    require(!later->isEnabled() && page->text() == QStringLiteral("Page 1"), "the call return must still be waiting for Page 2");
+    mutableStore->setClockOffset(1, 3000000000);
+    verifyTailPage(store->rowOf(pageSecond), 5000, QStringLiteral("Page 2"), true, true, selectedPagedCall);
+    require(treeSelectedEvent(selectedPagedCall) && tailTree->visualItemRect(tailTree->currentItem()).intersects(tailTree->viewport()->rect()),
+            "return during reordering did not reveal the original selected call on its page");
+    qInfo("PASS Call Tree selected-call return survives append and clock offsets before and during the return");
+
+    earlier->click();
+    verifyTailPage(store->rowOf(pageFirst), 5000, QStringLiteral("Page 1"), false, true, selectedPagedCall);
+    waitFor(canReturnToPagedCall, "could not establish a page return before changing the selection");
+    mutableStore->setClockOffset(1, 0);
+    require(tailTree->topLevelItemCount() == 0, "the latest selection must arrive before Call Tree finishes rebuilding");
+    window.selectTraceRow(store->rowOf(pageFirst));
+    mutableStore->setClockOffset(1, 3000000000);
+    verifyTailPage(store->rowOf(pageFirst), 5000, QStringLiteral("Page 1"), false, true, pageFirst);
+    waitFor([&] { return treeSelectedEvent(pageFirst) && !canReturnToPagedCall(); },
+            "reordering kept the old selected-call return instead of following the latest selected event");
+    qInfo("PASS changing the selection during rebuild drops the previous Call Tree page return");
 
     const auto contextTail = sample(directory, "event inside text leaf.txt",
         "  47.000000 | 2) worker-180 | ...1. |           |  enclosing_parent() {\n"
@@ -2138,8 +2223,16 @@ done
     const auto *chainFirstRequest = store->rows()[firstRequest];
     const auto *chainFirstWakeup = store->rows()[firstWakeup];
     const auto *chainSecondRequest = store->rows()[secondRequest];
-    window.markEntry(ssize_t(0), DualMarkerState::A);
-    window.markEntry(lastSwitch, DualMarkerState::B);
+    const auto *chainMissingWait = store->rows()[missingWait];
+    const auto wakeIndexPeer = sample(directory, "wake navigation clock peer.txt",
+        "  49.500000 | 0) peer-196 | ...1. | 3.000 us |  peer_call();\n");
+    window.appendDataFile(wakeIndexPeer);
+    auto *chainClock = window.findChild<KsDataStore *>();
+    auto *chainFind = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-find"));
+    require(chainClock && chainFind, "missing clock or index readiness control for wake navigation");
+    waitFor([&] { return chainFind->isEnabled() && waitDetails->isVisible(); }, "append did not restore the original wakee's wait");
+    window.markEntry(store->rowOf(chainMarkerA), DualMarkerState::A);
+    window.markEntry(store->rowOf(chainMarkerB), DualMarkerState::B);
     auto *returnView = window.findChild<QAction *>(QStringLiteral("funcgraph-timeline-return-view"));
     require(returnView, "missing Back to view action");
     if (returnView->isVisible())
@@ -2149,14 +2242,22 @@ done
     const auto lastSwitchTime = chainMarkerB->ts;
     require(graph->zoomToTimeRange(lastSwitchTime - 1000, lastSwitchTime), "could not narrow the viewport before the wake chain");
     const auto preWakeView = viewport();
-    viewer->showInTimeline(firstWakeup);
-    require(viewport() != preWakeView && returnView->isVisible() && viewer->originalSelectedRow() == firstWakeup &&
+    viewer->showInTimeline(store->rowOf(chainFirstWakeup));
+    require(viewport() != preWakeView && returnView->isVisible() && viewer->originalSelectedRow() == store->rowOf(chainFirstWakeup) &&
             badge->text() == QStringLiteral("Woken · runnable"),
             "locating the first wake completion did not select the phase and save a return point");
     const auto chainedWaitBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
-    clickWakeCall(firstRequest);
+    const auto reorderDuringWakeIndex = [&](const kshark_entry *target, int64_t offset) {
+        require(!chainFind->isEnabled(), "wake navigation must still be waiting for the target task index");
+        const auto row = store->rowOf(target);
+        chainClock->setClockOffset(1, offset);
+        require(store->rowOf(target) >= 0 && store->rowOf(target) != row, "clock adjustment did not reorder the requested wake event");
+    };
+    clickWakeCall(store->rowOf(chainFirstRequest));
+    reorderDuringWakeIndex(chainFirstRequest, -1000000000);
     waitFor([&] { return contextTitle->text() == QStringLiteral("wake_source") && backToWait->isVisible(); },
-            "could not reach the shared waker from the first wait");
+            "reordering cancelled the deferred jump from the first wait to the shared waker");
+    require(viewer->originalSelectedRow() == store->rowOf(chainFirstRequest), "deferred jump did not select the original wake request");
     callTabs->setCurrentIndex(0);
     QTimer::singleShot(0, requestMenu, [requestMenu] {
         const auto actions = requestMenu->actions();
@@ -2169,22 +2270,21 @@ done
     waitFor([&] { return timing->isVisible() && timing->toPlainText().contains(QStringLiteral("Followed wake request")); },
             "the short wake list did not open Context & Timing with its followed request");
     const auto chainedCallBounds = std::make_pair(wakeHisto->min, wakeHisto->max);
-    followWakeLink(QStringLiteral("Inspect wait · PID 194"), QStringLiteral("trace-wake-wait:%1").arg(missingWait));
+    followWakeLink(QStringLiteral("Inspect wait · PID 194"), QStringLiteral("trace-wake-wait:%1").arg(store->rowOf(chainMissingWait)));
     waitFor([&] { return timing->isVisible() && window.statusBar()->currentMessage().contains(QStringLiteral("No complete recorded wait")); },
             "a known target without a matching wait did not return to the waker with an explanation");
     require(backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wait") &&
-            viewer->originalSelectedRow() == firstRequest && std::make_pair(wakeHisto->min, wakeHisto->max) == chainedCallBounds,
+            viewer->originalSelectedRow() == store->rowOf(chainFirstRequest) && std::make_pair(wakeHisto->min, wakeHisto->max) == chainedCallBounds,
             "a failed jump lost the original return path, request or viewport");
-    followWakeLink(QStringLiteral("Inspect wait · PID 192"), QStringLiteral("trace-wake-wait:%1").arg(secondRequest));
-    waitFor([&] { return waitDetails->isVisible() && viewer->originalSelectedRow() == secondRequest &&
-                         backToWait->accessibleName() == QStringLiteral("Back to wake call"); }, "could not open the second wakee's wait");
-    const auto secondPhase = badge->text();
+    followWakeLink(QStringLiteral("Inspect wait · PID 192"), QStringLiteral("trace-wake-wait:%1").arg(store->rowOf(chainSecondRequest)));
+    reorderDuringWakeIndex(chainSecondRequest, 0);
+    require(!chainFind->isEnabled(), "the append must occur before the second wakee's index is ready");
     window.appendDataFile(chainedWake);
-    waitFor([&] { return waitDetails->isVisible() && badge->text() == secondPhase &&
-                         backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wake call"); },
-            "append dropped the second wait or its return to the shared waker");
+    waitFor([&] { return waitDetails->isVisible() && viewer->originalSelectedRow() == store->rowOf(chainSecondRequest) &&
+                         backToWait->accessibleName() == QStringLiteral("Back to wake call"); },
+            "clock offset or append cancelled the deferred jump to the second wakee's wait");
+    const auto secondPhase = badge->text();
     constexpr int64_t chainOffset = 1000000000;
-    auto *chainClock = window.findChild<KsDataStore *>();
     chainClock->setClockOffset(0, chainOffset / 2);
     chainClock->setClockOffset(0, chainOffset);
     waitFor([&] { return waitDetails->isVisible() && badge->text() == secondPhase &&
@@ -2193,6 +2293,7 @@ done
     require(viewer->originalSelectedRow() == store->rowOf(chainSecondRequest) && store->rowOf(chainSecondRequest) > secondRequest,
             "the second wake request was not relocated after reordering");
     backToWait->click();
+    reorderDuringWakeIndex(chainFirstRequest, 2000000000);
     waitFor([&] { return timing->isVisible() && viewer->originalSelectedRow() == store->rowOf(chainFirstRequest); },
             "could not return to the original shared waker after reordering");
     require(backToWait->isVisible() && backToWait->accessibleName() == QStringLiteral("Back to wait") &&
@@ -2201,6 +2302,7 @@ done
             timing->toHtml().contains(QStringLiteral("href=\"trace-event:%1\"").arg(store->rowOf(chainFirstRequest))),
             "returning from the second wait lost the followed request or original return path");
     backToWait->click();
+    reorderDuringWakeIndex(chainFirstWakeup, -1000000000);
     waitFor([&] { return waitDetails->isVisible() && backToWait->isHidden(); }, "could not return to the first wakee's wait");
     require(badge->text() == QStringLiteral("Woken · runnable") && viewer->originalSelectedRow() == store->rowOf(chainFirstWakeup),
             "returning to the first wait did not restore its phase and exact wake completion");
@@ -2216,7 +2318,53 @@ done
                static_cast<long long>(wakeHisto->min), static_cast<long long>(wakeHisto->max),
                static_cast<long long>(shiftedWakeView.first), static_cast<long long>(shiftedWakeView.second), returnView->isVisible());
     require(viewer->originalSelectedRow() == store->rowOf(chainFirstWakeup), "Back to view changed the selected wake completion");
-    qInfo("PASS chained wake navigation: failed lookup keeps the earlier return; append and clock offsets preserve both return steps");
+    qInfo("PASS chained wake navigation: append and clock offsets preserve jumps and both return steps, even during target indexing");
+
+    auto *detailsToggle = window.findChild<QToolButton *>(QStringLiteral("trace-details-toggle"));
+    require(detailsToggle, "missing details collapse button");
+    enum class WakeInterruption { ReselectEvent, SwitchPage, CollapseDetails, ChangeEvent };
+    for (const auto &[interruption, description] : {
+             std::pair{WakeInterruption::ReselectEvent, "leaving and reselecting the original event"},
+             std::pair{WakeInterruption::SwitchPage, "switching away and back to Selection Details"},
+             std::pair{WakeInterruption::CollapseDetails, "collapsing and reopening Selection Details"},
+             std::pair{WakeInterruption::ChangeEvent, "selecting a different event"}}) {
+        inspectWakee(chainedWake, firstWakeup);
+        const auto *request = store->rows()[firstRequest];
+        const auto *wakeup = store->rows()[firstWakeup];
+        const auto *otherEvent = store->rows()[lastSwitch];
+        window.appendDataFile(wakeIndexPeer);
+        waitFor([&] { return chainFind->isEnabled() && waitDetails->isVisible(); }, "could not restore the wakee for the cancellation case");
+        clickWakeCall(store->rowOf(request));
+        waitFor([&] { return chainFind->isEnabled() && viewer->originalSelectedRow() == store->rowOf(request) && backToWait->isVisible(); },
+                "could not open the waker for the cancellation case");
+        chainClock->setClockOffset(1, -1000000000);
+        waitFor([&] { return chainFind->isEnabled() && backToWait->isVisible(); }, "could not restore the waker without a cached wakee index");
+        backToWait->click();
+        require(!chainFind->isEnabled(), "the return must still be waiting for the wakee index");
+        if (interruption == WakeInterruption::SwitchPage) {
+            window.showTraceDetailsTab(viewer);
+            require(viewer->isVisible() && !selectionDetails->isVisible(), "could not leave Selection Details during the deferred return");
+            window.showTraceDetailsTab(selectionDetails);
+            require(selectionDetails->isVisible(), "could not reopen Selection Details before indexing finished");
+        } else if (interruption == WakeInterruption::CollapseDetails) {
+            detailsToggle->click();
+            require(!selectionDetails->isVisible(), "could not collapse Selection Details during the deferred return");
+            detailsToggle->click();
+            require(selectionDetails->isVisible(), "could not expand Selection Details before indexing finished");
+        } else {
+            window.selectTraceRow(store->rowOf(otherEvent));
+            require(viewer->originalSelectedRow() == store->rowOf(otherEvent), "could not change the selected event during the deferred return");
+            if (interruption == WakeInterruption::ReselectEvent)
+                window.selectTraceRow(store->rowOf(request));
+        }
+        const auto *expected = interruption == WakeInterruption::ChangeEvent ? otherEvent : request;
+        require(viewer->originalSelectedRow() == store->rowOf(expected), "the interruption did not leave the intended Events selection");
+        reorderDuringWakeIndex(wakeup, 0);
+        waitFor([&] { return chainFind->isEnabled(); }, "the wakee index did not finish after interrupting the deferred return");
+        if (viewer->originalSelectedRow() != store->rowOf(expected))
+            qFatal("a deferred wake return resumed after %s", description);
+    }
+    qInfo("PASS deferred wake return stays cancelled after reselecting an event, switching tabs or collapsing details across a clock offset");
 
     const auto viewTrace = sample(directory, "timeline return.txt",
         "  51.000000 | 2) worker-196 | ...1. | 3.000 us |  first_call();\n"
@@ -2362,6 +2510,163 @@ done
     waitFor([&] { return contextTitle->text() == QStringLiteral("last_call"); },
             "the detail page did not follow the latest selected event after cancelling Inspect");
     qInfo("PASS changing the selected event cancels a deferred Inspect, even across a reorder");
+
+    const auto treeInspectTrace = sample(directory, "deferred tree inspection.txt",
+        "  56.000000 | 2) worker-197 | ...1. |           |  tree_parent() {\n"
+        "  56.000002 | 2) worker-197 | ...1. |           |    tree_child() {\n"
+        "  56.000008 | 2) worker-197 | ...1. |  6.000 us |    } /* tree_child */\n"
+        "  56.000011 | 2) worker-197 | ...1. | 11.000 us |  } /* tree_parent */\n");
+    window.loadDataFile(treeInspectTrace);
+    require(store->size() == 4, "missing Call Tree inspection fixture");
+    const auto *treeEntry = store->rows()[1];
+    const auto *treeReturn = store->rows()[2];
+    const auto *treeMarkerA = store->rows()[0];
+    const auto *treeMarkerB = store->rows()[3];
+    if (timelineToggle->isChecked())
+        timelineToggle->trigger();
+    window.appendDataFile(treeInspectTrace);
+    window.markEntry(store->rowOf(treeMarkerA), DualMarkerState::A);
+    window.markEntry(store->rowOf(treeMarkerB), DualMarkerState::B);
+    auto *deferredTree = openTree(window);
+    auto *treeInspect = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-tree-inspect"));
+    auto *treePanel = window.findChild<QWidget *>(QStringLiteral("funcgraph-call-tree"));
+    require(treeInspect && treePanel, "missing Call Tree panel or Inspect button");
+    treeScope->setCurrentText(QStringLiteral("Selected task"));
+    const auto treeHasOriginalChild = [&] {
+        const auto *item = deferredTree->currentItem();
+        return deferredTree->isVisible() && deferredTree->isEnabled() && item && item->text(0) == QStringLiteral("tree_child") &&
+            item->data(0, Qt::UserRole).toLongLong() == store->rowOf(treeEntry);
+    };
+    const auto queueTreeInspect = [&] {
+        window.selectTraceRow(store->rowOf(treeReturn));
+        waitFor([&] { return treeHasOriginalChild() && treeInspect->isEnabled(); }, "Call Tree did not select the original child before Inspect");
+        treeInspect->setFocus(Qt::OtherFocusReason);
+        treeInspect->click();
+        require(!timelineFind->isEnabled() && deferredTree->isVisible(), "the Call Tree request must be deferred until timeline indexing finishes");
+    };
+    queueTreeInspect();
+    const auto entryBefore = store->rowOf(treeEntry), returnBefore = store->rowOf(treeReturn);
+    viewClock->setClockOffset(1, -1000000000);
+    require(store->rowOf(treeEntry) != entryBefore && store->rowOf(treeReturn) != returnBefore,
+            "the second stream did not reorder both endpoints of the deferred tree inspection");
+    require(!timelineFind->isEnabled(), "the append must occur before the deferred Call Tree request finishes");
+    window.appendDataFile(treeInspectTrace);
+    const auto treeViewport = viewport();
+    waitFor([&] { return selectionDetails->isVisible() && contextTitle->text() == QStringLiteral("tree_child") &&
+                         pendingInspectBack->isVisible() && pendingInspectBack->accessibleName() == QStringLiteral("Back to Call Tree"); },
+            "clock adjustment or append cancelled the deferred Call Tree Inspect or dropped its return link");
+    require(viewer->originalSelectedRow() == store->rowOf(treeReturn) && viewport() == treeViewport &&
+            window.traceMarkers()->markerAPos() == store->rowOf(treeMarkerA) && window.traceMarkers()->markerBPos() == store->rowOf(treeMarkerB),
+            "deferred Call Tree Inspect did not preserve the exact return, viewport or A/B");
+    pendingInspectBack->click();
+    waitFor(treeHasOriginalChild, "Back to Call Tree did not find the original child after reordering");
+    require(viewer->originalSelectedRow() == store->rowOf(treeReturn) && !pendingInspectBack->isVisible(),
+            "Back to Call Tree lost the original return or retained a consumed link");
+    require(treePanel->isAncestorOf(window.focusWidget()), "Back to Call Tree did not restore keyboard focus to the tree page");
+    qInfo("PASS deferred Call Tree Inspect and its return survive clock offsets and append with both call endpoints relocated");
+
+    for (const bool switchPage : {false, true}) {
+        require(timelineToggle->isChecked(), "the timeline must be open before its index is evicted");
+        timelineToggle->trigger();
+        viewClock->setClockOffset(1, 0);
+        queueTreeInspect();
+        if (switchPage) {
+            window.showTraceDetailsTab(viewer);
+            require(viewer->isVisible() && !deferredTree->isVisible(), "could not switch away from the origin Call Tree");
+            window.showTraceDetailsTab(treePanel);
+        } else {
+            window.selectTraceRow(store->rowOf(treeMarkerA));
+            require(viewer->originalSelectedRow() == store->rowOf(treeMarkerA), "could not change the selected event during Call Tree Inspect");
+            window.selectTraceRow(store->rowOf(treeReturn));
+        }
+        viewClock->setClockOffset(1, -1000000000);
+        waitFor([&] { return timelineFind->isEnabled(); }, "the timeline did not finish rebuilding after cancelling Call Tree Inspect");
+        require(deferredTree->isVisible() && !pendingInspectBack->isVisible() && viewer->originalSelectedRow() == store->rowOf(treeReturn),
+                "the deferred Call Tree Inspect resumed after dismissing its origin or changing the selection");
+    }
+    qInfo("PASS deferred Call Tree Inspect stays cancelled after reselecting an event or switching tabs across a clock offset");
+
+    QByteArray readingTraceRows =
+        "  57.000000 | 2) worker-198 | ...1. |           |  reading_outer() {\n"
+        "  57.000001 | 2) worker-198 | ...1. |           |    reading_branch() {\n"
+        "  57.000002 | 2) worker-198 | ...1. |           |      reading_group() {\n";
+    for (int leaf = 0; leaf < 100; ++leaf) {
+        readingTraceRows += QStringLiteral("  57.%1 | 2) worker-198 | ...1. |  1.000 us |        reading_leaf_%2();\n")
+            .arg(3 + 2 * leaf, 6, 10, QLatin1Char('0')).arg(leaf).toLatin1();
+    }
+    readingTraceRows +=
+        "  57.000203 | 2) worker-198 | ...1. | 201.000 us |      } /* reading_group */\n"
+        "  57.000204 | 2) worker-198 | ...1. | 203.000 us |    } /* reading_branch */\n"
+        "  57.000205 | 2) worker-198 | ...1. | 205.000 us |  } /* reading_outer */\n";
+    const auto readingTrace = sample(directory, "call tree reading state.txt", readingTraceRows);
+    window.loadDataFile(readingTrace);
+    require(store->size() == 106, "missing Call Tree reading fixture");
+    const auto *readingFirst = store->rows()[0];
+    const auto *readingBranch = store->rows()[1];
+    const auto *readingGroup = store->rows()[2];
+    const auto *readingSelection = store->rows()[83];
+    const auto *readingNewSelection = store->rows()[28];
+    const auto *readingLast = store->rows()[105];
+    window.appendDataFile(treeInspectTrace);
+    window.markEntry(store->rowOf(readingFirst), DualMarkerState::A);
+    window.markEntry(store->rowOf(readingLast), DualMarkerState::B);
+    treeScope->setCurrentText(QStringLiteral("Selected task"));
+    openTree(window);
+    const auto currentTreeRow = [&] {
+        const auto *current = deferredTree->currentItem();
+        return current && current->data(0, Qt::UserRole).isValid() ? current->data(0, Qt::UserRole).toLongLong() : -1;
+    };
+    window.selectTraceRow(store->rowOf(readingBranch));
+    waitFor([&] { return treeInspect->isEnabled() && currentTreeRow() == store->rowOf(readingBranch); },
+            "could not select the original reading branch");
+    QTest::keyClick(deferredTree, Qt::Key_Return, Qt::ControlModifier | Qt::ShiftModifier);
+    const auto focusedBranch = window.findChild<QPushButton *>(QStringLiteral("funcgraph-call-tree-full-tree"));
+    require(focusedBranch && focusedBranch->isVisible(), "could not focus the original reading branch");
+    window.selectTraceRow(store->rowOf(readingSelection));
+    waitFor([&] { return currentTreeRow() == store->rowOf(readingSelection); }, "could not select a call deep in the reading branch");
+    auto *treeScroll = deferredTree->verticalScrollBar();
+    require(treeScroll->maximum() > 40, "Call Tree must have enough rows to test its reading position");
+    treeScroll->setValue(20);
+    const auto *topItem = deferredTree->itemAt(QPoint(4, 1));
+    require(topItem && topItem != deferredTree->currentItem(), "expected the viewport to be scrolled away from the selected call");
+    const auto *readingTop = store->rows()[topItem->data(0, Qt::UserRole).toLongLong()];
+    const auto beforeReadingRow = store->rowOf(readingTop);
+    viewClock->setClockOffset(1, 2000000000);
+    require(store->rowOf(readingTop) != beforeReadingRow, "clock offset did not move the Call Tree's saved top event");
+    viewClock->setClockOffset(1, 1500000000);
+    window.appendDataFile(treeInspectTrace);
+    waitFor([&] { return deferredTree->topLevelItemCount() > 0 && deferredTree->isEnabled(); }, "Call Tree did not rebuild after reordering");
+    require(focusedBranch->isVisible() && deferredTree->rootIndex().data(Qt::UserRole).toLongLong() == store->rowOf(readingFirst),
+            "reordering lost the focused Call Tree branch");
+    const auto *restoredTop = deferredTree->itemAt(QPoint(4, 1));
+    require(restoredTop && restoredTop->data(0, Qt::UserRole).toLongLong() == store->rowOf(readingTop) && restoredTop->parent() &&
+            restoredTop->parent()->data(0, Qt::UserRole).toLongLong() == store->rowOf(readingGroup) && restoredTop->parent()->isExpanded(),
+            "reordering lost the original top event or its expanded parent branch");
+    require(currentTreeRow() == store->rowOf(readingSelection) && viewer->originalSelectedRow() == store->rowOf(readingSelection) &&
+            window.traceMarkers()->markerAPos() == store->rowOf(readingFirst) && window.traceMarkers()->markerBPos() == store->rowOf(readingLast),
+            "reordering changed the original Call Tree or Events selection or A/B");
+    qInfo("PASS Call Tree keeps the original branch, selection and scrolled reading position across consecutive reorders");
+
+    window.showTraceDetailsTab(viewer);
+    viewClock->setClockOffset(1, 2000000000);
+    require(deferredTree->topLevelItemCount() == 0, "the new event selection must arrive before Call Tree rebuilds");
+    window.selectTraceRow(store->rowOf(readingNewSelection));
+    viewClock->setClockOffset(1, 0);
+    require(viewer->isVisible() && viewer->originalSelectedRow() == store->rowOf(readingNewSelection),
+            "reordering reopened a hidden Call Tree or changed the newer Events selection");
+    window.showTraceDetailsTab(treePanel);
+    waitFor([&] { return treeInspect->isEnabled() && currentTreeRow() == store->rowOf(readingNewSelection); },
+            "the rebuilt Call Tree did not follow the latest selected event");
+    require(focusedBranch->isVisible() && deferredTree->rootIndex().data(Qt::UserRole).toLongLong() == store->rowOf(readingFirst),
+            "hidden Call Tree lost its original branch while the user selected a new event within it");
+
+    window.loadDataFile(treeInspectTrace);
+    openTree(window);
+    window.selectTraceRow(2);
+    waitFor([&] { return treeInspect->isEnabled() && currentTreeRow() == 1; }, "Call Tree did not show the replacement recording");
+    require(!focusedBranch->isVisible() && !deferredTree->rootIndex().isValid(),
+            "opening a replacement recording carried over a focused branch from the previous one");
+    qInfo("PASS hidden Call Tree keeps its branch, follows newer selections and clears reading state on replacement");
 #endif
 
     for (int index = 2; index < std::min(argc, 4); ++index) {
